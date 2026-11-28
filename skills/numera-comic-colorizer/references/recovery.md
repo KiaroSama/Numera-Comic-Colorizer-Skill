@@ -20,4 +20,6 @@ $colorizerProject = 'G:\Comics\Chapter 01 Color\work\project.json'
 & $colorizerExe resume --project $colorizerProject --json
 ```
 
-Check each exit status before proceeding. If you cannot recover the required state, keep the working artifacts for diagnosis and label any preview unfinished. Keep credentials, private URLs, and raw image bytes out of shared diagnostics.
+Check each exit status before proceeding. `jobs begin-attempt` and `jobs ingest` hash the current canonical PNG under the workspace lock. If the PNG is missing, unreadable, or changed, begin-attempt does not spend an attempt and ingest quarantines the result without replacing accepted artifacts. Resolve the source issue before retrying.
+
+Keep `work/references/search-rounds.json` and `work/review/<page>.repair-rounds.json`. Resume does not reset the three-round limits for searches or repairs. If you cannot recover the required state, keep the working artifacts for diagnosis and label any preview unfinished. Keep credentials, private URLs, and raw image bytes out of shared diagnostics.

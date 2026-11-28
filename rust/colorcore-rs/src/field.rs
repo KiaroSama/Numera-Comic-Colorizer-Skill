@@ -1,15 +1,29 @@
+use crate::local_tone::{FEATHER_PIXELS, ToneRange, baseline_luminance, visit_local_regions};
 use crate::*;
 use std::collections::BTreeMap;
+
+pub const COMPOSE_ALGORITHM_VERSION: &str = "compose-v2";
 pub fn build_region_flat_field(
     masks: &MaskBuffers,
     plan: &RegionColorPlan,
 ) -> CoreResult<ColorLayer> {
     let n = masks.validate()?;
-    let colors = plan
-        .regions
+    let colors = material_factors(plan)?;
+    Ok(region_flat_field(masks, n, &colors))
+}
+
+pub(crate) fn material_factors(plan: &RegionColorPlan) -> CoreResult<BTreeMap<u16, [f32; 3]>> {
+    plan.regions
         .iter()
-        .map(|(&id, c)| Ok((id, c.factor()?)))
-        .collect::<CoreResult<BTreeMap<_, _>>>()?;
+        .map(|(&id, color)| Ok((id, color.factor()?)))
+        .collect()
+}
+
+fn region_flat_field(
+    masks: &MaskBuffers,
+    n: usize,
+    colors: &BTreeMap<u16, [f32; 3]>,
+) -> ColorLayer {
     let mut alpha = masks.a.clone();
     let mut field_linear_rgb = vec![[0.0; 3]; n];
     for (i, a) in alpha.iter_mut().enumerate() {
@@ -21,15 +35,15 @@ pub fn build_region_flat_field(
             }
         }
     }
-    Ok(ColorLayer {
+    ColorLayer {
         width: masks.width,
         height: masks.height,
         mode: ColorMode::RegionFlat,
-        algorithm_version: "1".into(),
+        algorithm_version: COMPOSE_ALGORITHM_VERSION.into(),
         field_linear_rgb,
         alpha,
         region_ids: masks.r.clone(),
-    })
+    }
 }
 #[derive(Clone, Copy, Debug)]
 pub struct SmoothFieldConfig {
@@ -68,7 +82,9 @@ pub fn extract_smooth_field(
     {
         return Err(CoreError::Invalid("smooth field thresholds"));
     }
-    let mut layer = build_region_flat_field(masks, plan)?;
+    let n = masks.validate()?;
+    let colors = material_factors(plan)?;
+    let mut layer = region_flat_field(masks, n, &colors);
     layer.mode = ColorMode::SmoothField;
     let raw: Vec<_> = layer
         .alpha
@@ -121,8 +137,51 @@ pub fn extract_smooth_field(
             *field = sum.map(|x| x / weight);
         }
     }
+    drop(raw);
     retain_source_shading(source, masks, &mut layer, config.epsilon);
+    restore_local_shading(source, masks, &mut layer, &colors);
     Ok(layer)
+}
+
+fn restore_local_shading(
+    source: &CanonicalImage,
+    masks: &MaskBuffers,
+    layer: &mut ColorLayer,
+    colors: &BTreeMap<u16, [f32; 3]>,
+) {
+    let (width, height) = (masks.width as usize, masks.height as usize);
+    let mut weights = Vec::new();
+    visit_local_regions(masks, |window, pixels| {
+        let Some(&factor) = colors.get(&masks.r[pixels[0]]) else {
+            return;
+        };
+        let mut range = ToneRange::default();
+        for &i in pixels {
+            let rgb = source.linear_rgb(i);
+            let y = relative_luminance(rgb);
+            let a = layer.alpha[i];
+            range.add([
+                y,
+                baseline_luminance(rgb, y, factor, a),
+                baseline_luminance(rgb, y, layer.field_linear_rgb[i], a),
+            ]);
+        }
+        // Restore more contrast than QA requires, leaving room for output quantization.
+        if range.lost(0.5) {
+            if weights.is_empty() {
+                weights.resize(layer.alpha.len(), 0u8);
+            }
+            for &i in pixels {
+                weights[i] = weights[i].max(window.blend_weight(i, width, height));
+            }
+        }
+    });
+    for (i, weight) in weights.into_iter().enumerate().filter(|&(_, w)| w != 0) {
+        let factor = colors[&masks.r[i]];
+        let t = f32::from(weight) / FEATHER_PIXELS as f32;
+        let field = &mut layer.field_linear_rgb[i];
+        *field = std::array::from_fn(|c| field[c] + t * (factor[c] - field[c]));
+    }
 }
 
 #[derive(Default)]

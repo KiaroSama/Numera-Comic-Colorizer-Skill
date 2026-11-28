@@ -7,7 +7,6 @@ use colorizer_ir::{
     Sha256Digest, StyleLock, ValidatedCandidate, WorkRoot,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::files::{self, invalid, json, path, timestamp};
 
@@ -227,7 +226,15 @@ pub(crate) fn load_masks(root: &WorkRoot, page: &Page) -> ColorizerResult<(MaskS
         return Err(invalid("mask geometry, source, or revision is stale"));
     }
     let rasters = files::mask_buffers(root, &masks)?;
-    if mask_digest(page, masks.revision, &rasters)? != masks.mask_sha256 {
+    let auto_p = files::auto_protection(root, page, &masks)?;
+    if colorizer_ir::mask_digest(
+        page,
+        masks.revision,
+        [&rasters.p, &rasters.e, &rasters.u, &rasters.a],
+        &rasters.r,
+        auto_p.as_deref(),
+    )? != masks.mask_sha256
+    {
         return Err(ColorizerError::DigestMismatch("mask rasters".into()));
     }
     let counts =
@@ -251,33 +258,13 @@ pub fn mask_digest(
     revision: u64,
     buffers: &MaskBuffers,
 ) -> ColorizerResult<Sha256Digest> {
-    let planes =
-        [&buffers.p, &buffers.e, &buffers.u, &buffers.a].map(|v| Sha256Digest::from_bytes(v));
-    let mut labels = Sha256::new();
-    for chunk in buffers.r.chunks(4096) {
-        let bytes: Vec<_> = chunk.iter().flat_map(|v| v.to_le_bytes()).collect();
-        labels.update(bytes);
-    }
-    let labels = hex_digest(labels.finalize().as_slice())?;
-    Ok(Sha256Digest::from_bytes(&serde_json::to_vec(&(
-        &page.page_id,
-        &page.canonical_sha256,
+    colorizer_ir::mask_digest(
+        page,
         revision,
-        buffers.width,
-        buffers.height,
-        planes,
-        labels,
-    ))?))
-}
-
-fn hex_digest(bytes: &[u8]) -> ColorizerResult<Sha256Digest> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut digest = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        digest.push(char::from(HEX[usize::from(byte >> 4)]));
-        digest.push(char::from(HEX[usize::from(byte & 15)]));
-    }
-    Sha256Digest::new(digest)
+        [&buffers.p, &buffers.e, &buffers.u, &buffers.a],
+        &buffers.r,
+        None,
+    )
 }
 
 pub fn layer_digest(root: &WorkRoot, layer: &ColorLayer) -> ColorizerResult<Sha256Digest> {
@@ -349,6 +336,7 @@ impl EditInputs {
         regions.validate(page)?;
         let layer: ColorLayer = json(&path(root, format!("layers/{}.json", page.page_id))?)?;
         if layer.page_id != page.page_id
+            || layer.algorithm_version != colorcore_rs::COMPOSE_ALGORITHM_VERSION
             || layer.source_sha256 != page.canonical_sha256
             || Some(layer.revision) != page.layer_rev
             || layer.mask_rev != manifest.revision

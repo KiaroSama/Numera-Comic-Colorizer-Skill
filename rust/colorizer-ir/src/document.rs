@@ -37,6 +37,23 @@ pub struct SourceSpec {
     pub kind: SourceKind,
     pub original_name: String,
     pub page_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter_metadata: Option<ChapterMetadata>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChapterMetadata {
+    pub title: Option<String>,
+    pub series: Option<String>,
+    pub number: Option<String>,
+    pub volume: Option<String>,
+    pub summary: Option<String>,
+    pub writer: Option<String>,
+    pub penciller: Option<String>,
+    pub colorist: Option<String>,
+    pub language_iso: Option<String>,
+    pub manga: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,9 +80,30 @@ pub enum ProjectStatus {
 pub struct PdfTransform {
     pub dpi: f32,
     pub media_box: [f32; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop_box: Option<[f32; 4]>,
     pub rotation_deg: u16,
     pub scale_x: f32,
     pub scale_y: f32,
+}
+
+impl PdfTransform {
+    pub fn effective_box(&self) -> [f32; 4] {
+        let [x0, y0, x1, y1] = self.media_box;
+        self.crop_box.map_or(self.media_box, |[a, b, c, d]| {
+            [x0.max(a), y0.max(b), x1.min(c), y1.min(d)]
+        })
+    }
+
+    pub fn effective_display_size_pt(&self) -> (f32, f32) {
+        let [x0, y0, x1, y1] = self.effective_box();
+        let (w, h) = (x1 - x0, y1 - y0);
+        if self.rotation_deg % 180 == 90 {
+            (h, w)
+        } else {
+            (w, h)
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -198,8 +236,13 @@ impl Project {
                     .into_iter()
                     .all(|n| n.is_finite() && n > 0.)
                     || !pdf.media_box.into_iter().all(f32::is_finite)
-                    || pdf.media_box[2] <= pdf.media_box[0]
-                    || pdf.media_box[3] <= pdf.media_box[1]
+                    || pdf
+                        .crop_box
+                        .is_some_and(|b| !b.into_iter().all(f32::is_finite))
+                    || {
+                        let (w, h) = pdf.effective_display_size_pt();
+                        ![w, h].into_iter().all(|n| n.is_finite() && n > 0.0)
+                    }
                     || !matches!(pdf.rotation_deg, 0 | 90 | 180 | 270))
             {
                 return Err(ColorizerError::Validation("invalid PDF transform".into()));

@@ -1,6 +1,6 @@
 # Quality review and delivery
 
-Run `qa check --project <path>` and `qa review-pack --project <path>` on the current composite. Use the machine report and actual image comparisons. Zoomed-out contact sheets help locate work; they do not replace inspection of every full rendered page and every required crop.
+Run `qa check --project <path>` and `qa review-pack --project <path>` on the current composite. Review requires `compose-v2`; recompose older layers before collecting fresh receipts. Use the machine report and inspect every full rendered page and required crop. Use contact sheets to locate the work.
 
 ## Stage 5a: Inspect and record
 
@@ -16,7 +16,7 @@ The coordinator records receipts in `work/review/ledger.json`. Each receipt bind
 
 ## Stage 5b: Recheck repaired items
 
-Use `repair plan --project <path>` for failed items only, with at most three rounds per region. Fix the smallest cause and rebuild affected artifacts. Generate a fresh machine report and review pack and send the changed evidence to Stage 5a. Stage 5b cannot approve its own repair. If the budget runs out, report the unresolved defects and stop publication.
+Use `qa repair --project <path>` or `repair plan --project <path>` for failed items only. Planning does not spend a round. After you fix and recompose a page, `qa check` records a round when it validates a new post-repair render. Keep `work/review/<page>.repair-rounds.json`; it tracks the three-round limit per region across resumes. Send the new report and review pack to Stage 5a. Stage 5b cannot approve its own repair. If the budget runs out, report the unresolved defects and stop publication.
 
 ## Stage 6: Verify continuity and package
 

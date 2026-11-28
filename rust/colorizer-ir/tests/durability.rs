@@ -8,6 +8,7 @@ fn project() -> Project {
             kind: SourceKind::Folder,
             original_name: "chapter".into(),
             page_count: 0,
+            chapter_metadata: None,
         },
         "0.1.0",
     )

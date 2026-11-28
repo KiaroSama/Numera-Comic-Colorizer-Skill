@@ -1,0 +1,360 @@
+#[path = "support/rar.rs"]
+mod rar;
+
+use colorizer_io::{
+    ExportFormat, ExportSpec, ImportOptions, InputSpec, export_project, import_project,
+    verify_package,
+};
+use colorizer_ir::{Project, WorkRoot, load_project};
+use image::{DynamicImage, ImageFormat};
+use lopdf::{Document, Object};
+use pdf_writer::{Content, Finish, Pdf, Rect, Ref};
+use std::{
+    fs,
+    io::{Cursor, Read, Write},
+    path::Path,
+};
+
+const COMIC_INFO: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<ComicInfo xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <!-- <Title>Incorrect</Title> -->
+  <Title>A &amp; B &#x2605;</Title><Series><![CDATA[Series <One>]]></Series><Number>2.5</Number>
+  <Volume>7</Volume><Summary>A &lt; B &apos;C&apos; &quot;D&quot;</Summary>
+  <Writer>Writer</Writer><Penciller>Penciller</Penciller><Colorist>Colorist</Colorist>
+  <PageCount>99</PageCount><LanguageISO>ja</LanguageISO><BlackAndWhite>Yes</BlackAndWhite>
+  <Manga>YesAndRightToLeft</Manga>
+</ComicInfo>"#;
+
+fn cropped_pdf(path: &Path, origin: (f32, f32), rotation: i32, inherited: bool) {
+    let (x, y) = origin;
+    let (x0, y0, x1, y1) = (x + 18.0, y + 27.0, x + 90.0, y + 135.0);
+    let crop = Rect::new(x0, y0, x1, y1);
+    let mut pdf = Pdf::new();
+    let [catalog, tree, page, content] = [1, 2, 3, 4].map(Ref::new);
+    pdf.catalog(catalog).pages(tree);
+    let mut tree_node = pdf.pages(tree);
+    tree_node.kids([page]).count(1);
+    if inherited {
+        tree_node.media_box(Rect::new(x, y, x + 144.0, y + 216.0));
+        tree_node.pair(pdf_writer::Name(b"CropBox"), crop);
+        tree_node.pair(pdf_writer::Name(b"Rotate"), rotation);
+    }
+    tree_node.finish();
+    let mut page_node = pdf.page(page);
+    page_node
+        .parent(tree)
+        .contents(content)
+        .resources()
+        .finish();
+    if !inherited {
+        page_node
+            .media_box(Rect::new(x, y, x + 144.0, y + 216.0))
+            .crop_box(crop)
+            .rotate(rotation);
+    }
+    page_node.finish();
+    let mut art = Content::new();
+    art.set_fill_rgb(0.0, 0.0, 1.0)
+        .rect(x, y, 144.0, 216.0)
+        .fill_nonzero()
+        .set_fill_rgb(1.0, 0.0, 0.0)
+        .rect(x0, y0, 18.0, 18.0)
+        .fill_nonzero();
+    pdf.stream(content, &art.finish());
+    fs::write(path, pdf.finish()).unwrap();
+}
+
+fn import_pdf(path: &Path, dpi: f32, root: &WorkRoot) -> Project {
+    import_project(
+        &InputSpec::Pdf(path.into()),
+        &ImportOptions {
+            pdf_dpi: dpi,
+            ..ImportOptions::default()
+        },
+        root,
+    )
+    .unwrap()
+}
+
+#[test]
+fn cropped_pdf_round_trip_keeps_size_and_corner() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("source.pdf");
+    for (i, (origin, rotation, inherited, dpi, dimensions, red_corner)) in [
+        ((0.0, 0.0), 0, false, 144.0, (144, 216), 2),
+        ((-33.0, 12.0), 90, true, 72.0, (108, 72), 0),
+        ((-33.0, 12.0), 180, false, 144.0, (144, 216), 1),
+        // Hayro truncates the f32-scaled width at 300 DPI.
+        ((-33.0, 12.0), 270, true, 300.0, (449, 300), 3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        cropped_pdf(&input, origin, rotation, inherited);
+        let root = WorkRoot::create(temp.path().join(format!("input-{i}"))).unwrap();
+        let source = import_pdf(&input, dpi, &root);
+        let output = temp.path().join(format!("output-{i}.pdf"));
+        let report =
+            export_project(&source, &root, &ExportSpec::new(ExportFormat::Pdf, &output)).unwrap();
+        assert!(report.lossless_verified);
+        let again = WorkRoot::create(temp.path().join(format!("again-{i}"))).unwrap();
+        let copy = import_pdf(&output, dpi, &again);
+        let [x, y] = [origin.0, origin.1];
+        for (project, work) in [(&source, &root), (&copy, &again)] {
+            let page = &project.pages[0];
+            assert_eq!(
+                (page.width, page.height),
+                dimensions,
+                "rotation: {rotation}"
+            );
+            let transform = page.pdf_transform.as_ref().unwrap();
+            assert_eq!(transform.media_box, [x, y, x + 144.0, y + 216.0]);
+            assert_eq!(
+                transform.crop_box,
+                Some([x + 18.0, y + 27.0, x + 90.0, y + 135.0])
+            );
+            assert_eq!(transform.rotation_deg, rotation as u16);
+            let (width_pt, height_pt) = transform.effective_display_size_pt();
+            assert_eq!(transform.scale_x, page.width as f32 / width_pt);
+            assert_eq!(transform.scale_y, page.height as f32 / height_pt);
+            let raster = image::open(work.resolve(&page.canonical_relpath).unwrap())
+                .unwrap()
+                .to_rgba8();
+            let (w, h) = dimensions;
+            for (corner, (x, y)) in [(3, 3), (w - 4, 3), (3, h - 4), (w - 4, h - 4)]
+                .into_iter()
+                .enumerate()
+            {
+                let expected = if corner == red_corner {
+                    [255, 0, 0, 255]
+                } else {
+                    [0, 0, 255, 255]
+                };
+                assert_eq!(raster.get_pixel(x, y).0, expected, "rotation: {rotation}");
+            }
+        }
+    }
+}
+
+#[test]
+fn pdf_verifier_rejects_changed_crop_or_scale_with_same_image() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = WorkRoot::create(temp.path()).unwrap();
+    let input = temp.path().join("source.pdf");
+    cropped_pdf(&input, (0.0, 0.0), 0, true);
+    let project = import_pdf(&input, 144.0, &root);
+    let output = temp.path().join("output.pdf");
+    export_project(
+        &project,
+        &root,
+        &ExportSpec::new(ExportFormat::Pdf, &output),
+    )
+    .unwrap();
+    for change_crop in [true, false] {
+        let mut doc = Document::load(&output).unwrap();
+        let page = doc.get_pages()[&1];
+        if change_crop {
+            let dict = doc.get_dictionary_mut(page).unwrap();
+            let parent = dict.get(b"Parent").unwrap().as_reference().unwrap();
+            dict.remove(b"CropBox");
+            doc.get_dictionary_mut(parent).unwrap().set(
+                "CropBox",
+                Object::Array([19, 27, 90, 135].map(Object::from).to_vec()),
+            );
+        } else {
+            let mut content = doc.get_and_decode_page_content(page).unwrap();
+            let matrix = content
+                .operations
+                .iter_mut()
+                .find(|op| op.operator == "cm")
+                .unwrap();
+            matrix.operands[0] = (matrix.operands[0].as_float().unwrap() + 1.0).into();
+            doc.change_page_content(page, content.encode().unwrap())
+                .unwrap();
+        }
+        let path = temp.path().join(format!("modified-{change_crop}.pdf"));
+        doc.save(&path).unwrap();
+        let error = verify_package(&project, &root, &path).unwrap_err();
+        let expected = if change_crop { "crop box" } else { "placement" };
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
+fn chapter_files() -> Vec<(&'static str, Vec<u8>)> {
+    let mut png = Cursor::new(Vec::new());
+    DynamicImage::ImageRgb8(image::RgbImage::from_pixel(8, 8, image::Rgb([255, 0, 0])))
+        .write_to(&mut png, ImageFormat::Png)
+        .unwrap();
+    vec![
+        ("001.png", png.into_inner()),
+        ("COMICINFO.XML", COMIC_INFO.as_bytes().to_vec()),
+    ]
+}
+
+fn write_zip(path: &Path, files: &[(&str, Vec<u8>)]) {
+    let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    for (name, bytes) in files {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+#[test]
+fn comic_info_round_trip_with_reading_direction() {
+    let temp = tempfile::tempdir().unwrap();
+    let files = chapter_files();
+    let cbz = temp.path().join("source.cbz");
+    write_zip(&cbz, &files);
+    let cbr = temp.path().join("source.cbr");
+    let rar_files: Vec<_> = files.iter().map(|(n, b)| (*n, b.as_slice())).collect();
+    fs::write(&cbr, rar::build_rar4(&rar_files)).unwrap();
+    let folder = temp.path().join("chapter");
+    fs::create_dir(&folder).unwrap();
+    for (name, bytes) in files {
+        fs::write(folder.join(name), bytes).unwrap();
+    }
+    for (i, input) in [
+        InputSpec::Cbz(cbz),
+        InputSpec::Cbr(cbr),
+        InputSpec::Folder(folder),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let root = WorkRoot::create(temp.path().join(format!("root-{i}"))).unwrap();
+        let project = import_project(input, &ImportOptions::default(), &root).unwrap();
+        assert_eq!(project.reading_direction.as_deref(), Some("right-to-left"));
+        let metadata = project.source_spec.chapter_metadata.as_ref().unwrap();
+        assert_eq!(metadata.title.as_deref(), Some("A & B ★"));
+        assert_eq!(metadata.series.as_deref(), Some("Series <One>"));
+        assert_eq!(metadata.number.as_deref(), Some("2.5"));
+        assert_eq!(
+            &load_project(&root).unwrap().source_spec,
+            &project.source_spec
+        );
+        let output = temp.path().join(format!("output-{i}.cbz"));
+        export_project(
+            &project,
+            &root,
+            &ExportSpec::new(ExportFormat::Cbz, &output),
+        )
+        .unwrap();
+        let mut zip = zip::ZipArchive::new(fs::File::open(&output).unwrap()).unwrap();
+        assert_eq!(zip.len(), 2);
+        let mut actual = String::new();
+        zip.by_name("ComicInfo.xml")
+            .unwrap()
+            .read_to_string(&mut actual)
+            .unwrap();
+        for field in [
+            "<Title>A &amp; B ★</Title>",
+            "<Series>Series &lt;One&gt;</Series>",
+            "<Number>2.5</Number>",
+            "<Volume>7</Volume>",
+            "<Summary>A &lt; B &apos;C&apos; &quot;D&quot;</Summary>",
+            "<Writer>Writer</Writer>",
+            "<Penciller>Penciller</Penciller>",
+            "<Colorist>Colorist</Colorist>",
+            "<LanguageISO>ja</LanguageISO>",
+            "<Manga>YesAndRightToLeft</Manga>",
+            "<BlackAndWhite>No</BlackAndWhite>",
+            "<PageCount>1</PageCount>",
+        ] {
+            assert!(actual.contains(field), "missing {field}: {actual}");
+        }
+        assert!(
+            verify_package(&project, &root, &output)
+                .unwrap()
+                .lossless_verified
+        );
+    }
+}
+
+#[test]
+fn explicit_direction_wins_and_tampered_comic_info_fails_verification() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("source.cbz");
+    write_zip(&input, &chapter_files());
+    let root = WorkRoot::create(temp.path()).unwrap();
+    let project = import_project(
+        &InputSpec::Cbz(input),
+        &ImportOptions {
+            reading_direction_explicit: true,
+            ..ImportOptions::default()
+        },
+        &root,
+    )
+    .unwrap();
+    assert_eq!(project.reading_direction.as_deref(), Some("left-to-right"));
+    assert_eq!(
+        project
+            .source_spec
+            .chapter_metadata
+            .as_ref()
+            .unwrap()
+            .manga
+            .as_deref(),
+        Some("YesAndRightToLeft")
+    );
+
+    let output = temp.path().join("output.cbz");
+    export_project(
+        &project,
+        &root,
+        &ExportSpec::new(ExportFormat::Cbz, &output),
+    )
+    .unwrap();
+    let mut zip = zip::ZipArchive::new(fs::File::open(&output).unwrap()).unwrap();
+    let mut page = Vec::new();
+    zip.by_name("page-00001.png")
+        .unwrap()
+        .read_to_end(&mut page)
+        .unwrap();
+    let mut xml = String::new();
+    zip.by_name("ComicInfo.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    assert!(xml.contains("<Manga>Yes</Manga>"));
+    let modified = temp.path().join("modified.cbz");
+    write_zip(
+        &modified,
+        &[
+            ("page-00001.png", page.clone()),
+            (
+                "ComicInfo.xml",
+                xml.replace("<PageCount>1", "<PageCount>2").into_bytes(),
+            ),
+        ],
+    );
+    assert!(
+        verify_package(&project, &root, &modified)
+            .unwrap_err()
+            .to_string()
+            .contains("ComicInfo.xml")
+    );
+    let missing = temp.path().join("missing.cbz");
+    write_zip(&missing, &[("page-00001.png", page)]);
+    assert!(verify_package(&project, &root, &missing).is_err());
+}
+
+#[test]
+fn comic_info_rejects_dtds_malformed_xml_and_oversized_members() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut files = chapter_files();
+    for (i, invalid_xml) in [
+        b"<!DOCTYPE ComicInfo [<!ENTITY title SYSTEM 'file:///ignored'>]><ComicInfo><Title>&title;</Title></ComicInfo>".to_vec(),
+        b"<ComicInfo><Title>&#0;</Title></ComicInfo>".to_vec(),
+        b"<ComicInfo><Series>x</Title></ComicInfo>".to_vec(),
+        vec![b' '; (256 << 10) + 1],
+    ].into_iter().enumerate() {
+        files[1].1 = invalid_xml;
+        let path = temp.path().join(format!("invalid-{i}.cbz"));
+        write_zip(&path, &files);
+        let root = WorkRoot::create(temp.path().join(i.to_string())).unwrap();
+        assert!(import_project(&InputSpec::Cbz(path), &ImportOptions::default(), &root).is_err());
+        assert!(load_project(&root).is_err());
+    }
+}

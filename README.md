@@ -89,15 +89,15 @@ if ($LASTEXITCODE -ne 0) { throw 'Status failed.' }
 | Command | Purpose |
 | --- | --- |
 | `doctor` | Check local prerequisites, codecs, and compute devices. |
-| `import` | Import source files, folders, comic archives, or PDF into a work directory. |
-| `references discover`, `references ingest` | Identify local evidence and verify staged reference files. |
+| `import` | Import images, folders, comic archives, or PDF. Use `--reading-direction ltr` or `--reading-direction rtl` to override chapter metadata. |
+| `references discover`, `references ingest` | Find local evidence and verify staged references. Use `--record-search-round <CHARACTER[:STATE]> --search-round-id <ID>` with `ingest` to record a completed search. |
 | `palette propose`, `palette lock`, `palette revise` | Manage versioned palettes and style decisions. |
 | `masks build`, `masks inspect`, `masks revise` | Set and review the regions where colors may change. |
 | `plan` | Select routes supported by the recorded host capabilities. |
 | `jobs prepare`, `jobs begin-attempt`, `jobs ingest` | Prepare requests, record submission intent, and ingest local results. |
 | `compose` | Apply approved color layers to the source. |
 | `qa check`, `qa review-pack`, `qa verify-review`, `qa package` | Check pixels and review receipts, or reopen an export for verification. |
-| `repair plan` | Plan bounded repairs for failed regions. |
+| `qa repair`, `repair plan` | Plan repairs for failed regions. `qa check` records a round after validating the new render. |
 | `recolor` | Update only the work affected by a character-state palette revision. |
 | `preview` | Save an explicitly unfinished preview. |
 | `export` | Write a page folder, CBZ, or raster PDF after QA passes. Select compression with `--quality`. |
@@ -109,6 +109,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Status failed.' }
 | `uninstall` | Remove owned assets. |
 
 All 19 subcommands accept `--json` for structured output on stdout. Diagnostics go to stderr. `compose --device auto` prefers a supported hardware GPU and reports any CPU fallback. `--device gpu` requires a GPU; `--device cpu` selects the CPU path.
+
+When `--reading-direction` is omitted, import uses `<Manga>YesAndRightToLeft</Manga>` from `ComicInfo.xml` in a CBZ, CBR, or folder to select right-to-left. CBZ export carries chapter metadata forward and sets `<BlackAndWhite>No</BlackAndWhite>` and the delivered `<PageCount>`.
+
+Before protection review, `masks revise` can remove false positives with `allow_false_positive_removal: true` in the override and a nonblank `--reason` or JSON `reason`. Label edits and earlier corrections leave untouched automatic protection eligible for later correction. Manually added and reviewed protection stay locked. Keep the existing `r` labels for unchanged editable pixels.
 
 Treat previews as unfinished. Before `export`, run `qa check` and `qa verify-review`. There is no force-export bypass.
 
@@ -131,7 +135,7 @@ Run `qa package` on the exact output. It detects the encoding and reopens the de
 
 ## Architecture
 
-The host and local renderer exchange files. An image tool supplies proposals; the compositor applies approved colors and restores protected pixels from the source after all processing. Composition uses linear-light sRGB. Both `wgpu` and CPU composition follow the same preservation rule. See the [architecture notes](docs/architecture.md) for data flow and crate boundaries.
+The host and local renderer exchange files. The CLI checks the canonical source before recording a submission intent or accepting a host result. `compose-v2` applies approved colors in linear-light sRGB, retains local source shading, and restores protected pixels after color processing. CPU composition uses bounded strip scratch. See [architecture](docs/architecture.md) for the data flow and [performance](docs/performance.md) for buffer sizes.
 
 ## Workspace layout
 
@@ -163,7 +167,7 @@ cargo run --locked -p xtask -- dependency-report
 cargo run --locked -p xtask -- evaluate --offline
 ```
 
-Offline evaluation uses local fixtures. It does not verify that a particular host tool returns usable originals or that a particular GPU runs the hardware backend.
+Offline evaluation uses local fixtures. It does not test a live host route or prove hardware GPU execution. `xtask evaluate --live-results` reports local export validity separately from source-bound original ingestion. A valid local export with no host jobs leaves `A22` at `pending_live_host`; a host attestation does not authenticate the provider.
 
 ## Releases and tags
 
@@ -176,7 +180,7 @@ $ColorizerPublisher = Get-Content -Raw -Encoding utf8 'G:\Program Files\Numera C
 Set-Content -Encoding ascii -NoNewline -LiteralPath 'publisher-key.pem' -Value $ColorizerPublisher.public_key_pem
 openssl dgst -sha256 -verify publisher-key.pem -signature SHA256SUMS.sig SHA256SUMS
 if ($LASTEXITCODE -ne 0) { throw 'Checksum signature verification failed.' }
-$ColorizerArchive = 'numera-comic-colorizer-1.0.1-windows-x64.zip'
+$ColorizerArchive = 'numera-comic-colorizer-1.0.2-windows-x64.zip'
 openssl dgst -sha256 -verify publisher-key.pem -signature "$ColorizerArchive.sig" $ColorizerArchive
 if ($LASTEXITCODE -ne 0) { throw 'Archive signature verification failed.' }
 $ColorizerExpected = @(Get-Content -Encoding utf8 -LiteralPath 'SHA256SUMS' | Where-Object { ($_ -split '  ', 2)[1] -ceq $ColorizerArchive })

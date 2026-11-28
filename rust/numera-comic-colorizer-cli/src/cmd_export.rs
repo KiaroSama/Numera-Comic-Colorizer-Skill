@@ -9,7 +9,102 @@ use colorizer_ir::*;
 use colorizer_review::{
     QaPolicy, build_review_pack, check_page, publication_gate, record_review, review_receipt,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+#[derive(Default, Deserialize, Serialize)]
+struct RepairRounds {
+    completed: Vec<RepairRound>,
+    pending: Option<PendingRepair>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct PendingRepair {
+    source_sha256: Sha256Digest,
+    rendered_rev: Option<u64>,
+    regions: Vec<Option<RegionId>>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct RepairRound {
+    region_id: Option<RegionId>,
+    rendered_rev: u64,
+    qa_report_sha256: Sha256Digest,
+}
+
+impl RepairRounds {
+    fn counts(&self) -> BTreeMap<Option<RegionId>, u32> {
+        let mut counts = BTreeMap::<_, u32>::new();
+        for receipt in &self.completed {
+            let count = counts.entry(receipt.region_id.clone()).or_default();
+            *count = count.saturating_add(1);
+        }
+        counts
+    }
+}
+
+fn repair_rounds_file(page: &PageId) -> String {
+    format!("review/{page}.repair-rounds.json")
+}
+
+fn complete_repair_round(
+    root: &WorkRoot,
+    project: &Project,
+    page: &Page,
+    report: &QaReport,
+) -> ColorizerResult<()> {
+    let Some(rendered_rev) = page.rendered_rev else {
+        return Ok(());
+    };
+    let _lock = root.lock()?;
+    let file = repair_rounds_file(&page.page_id);
+    let Some(mut rounds) = optional::<RepairRounds>(&path(root, &file)?)? else {
+        return Ok(());
+    };
+    let Some(pending) = rounds.pending.take() else {
+        return Ok(());
+    };
+    if pending.source_sha256 != page.canonical_sha256
+        || pending
+            .rendered_rev
+            .is_some_and(|before| before >= rendered_rev)
+    {
+        return Ok(());
+    }
+    let current = load_project_unlocked(root)?;
+    let qa_file = path(root, format!("review/{}.qa.json", page.page_id))?;
+    if current.revision != project.revision || read::<QaReport>(&qa_file)? != *report {
+        return Ok(());
+    }
+    let evidence: colorizer_review::RenderEvidence = read(&path(
+        root,
+        format!("rendered/{}.evidence.json", page.page_id),
+    )?)?;
+    if evidence.page_id != page.page_id
+        || evidence.rendered_rev != rendered_rev
+        || evidence.canonical_sha256 != page.canonical_sha256
+        || evidence.rendered_sha256 != report.rendered_sha256
+    {
+        return Ok(());
+    }
+    let digest = Sha256Digest::from_file(qa_file)?;
+    let counts = rounds.counts();
+    for region_id in pending.regions {
+        if counts.get(&region_id).copied().unwrap_or(0) < DEFAULT_MAX_REPAIR_ROUNDS
+            && !rounds
+                .completed
+                .iter()
+                .any(|r| r.rendered_rev == rendered_rev && r.region_id == region_id)
+        {
+            rounds.completed.push(RepairRound {
+                region_id,
+                rendered_rev,
+                qa_report_sha256: digest.clone(),
+            });
+        }
+    }
+    crate::files::json(root, &file, &rounds)
+}
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -17,6 +112,7 @@ use std::{
 
 pub(crate) fn qa(action: Qa) -> ColorizerResult<Value> {
     match action {
+        Qa::Repair { project: p } => repair(&p),
         Qa::Check {
             project: p,
             page,
@@ -30,7 +126,7 @@ pub(crate) fn qa(action: Qa) -> ColorizerResult<Value> {
             let mut reports = Vec::new();
             for page in pages(&p, page.as_deref())? {
                 let report = check_page(&p, &root, &page.page_id, &policy)?;
-                crate::files::json(&root, format!("review/{}.qa.json", page.page_id), &report)?;
+                complete_repair_round(&root, &p, page, &report)?;
                 reports.push(report);
             }
             value(reports)
@@ -119,7 +215,9 @@ pub(crate) fn export(
 }
 
 pub(crate) fn repair(project_path: &Path) -> ColorizerResult<Value> {
-    let (root, mut p) = project(project_path)?;
+    let root = open(project_path)?;
+    let lock = root.lock()?;
+    let mut p = load_project_unlocked(&root)?;
     let mut plans = Vec::new();
     for page in &p.pages {
         let Some(report) =
@@ -127,13 +225,28 @@ pub(crate) fn repair(project_path: &Path) -> ColorizerResult<Value> {
         else {
             continue;
         };
-        let rounds: Vec<(Option<RegionId>, u32)> = optional(&path(
-            &root,
-            format!("review/{}.repair-rounds.json", page.page_id),
-        )?)?
-        .unwrap_or_default();
-        let rounds: BTreeMap<_, _> = rounds.into_iter().collect();
-        plans.push(plan_repairs(&p, &report, &rounds)?);
+        if report.page_id != page.page_id {
+            return Err(invalid("QA report does not match its repair page"));
+        }
+        let file = repair_rounds_file(&page.page_id);
+        let prior = optional::<RepairRounds>(&path(&root, &file)?)?;
+        let mut rounds = prior.unwrap_or_default();
+        let plan = plan_repairs(&p, &report, &rounds.counts())?;
+        let regions: Vec<_> = plan
+            .items
+            .iter()
+            .filter(|item| item.disposition == RepairDisposition::Ready)
+            .map(|item| item.region_id.clone())
+            .collect();
+        if !regions.is_empty() && rounds.pending.is_none() {
+            rounds.pending = Some(PendingRepair {
+                source_sha256: report.source_sha256,
+                rendered_rev: page.rendered_rev,
+                regions,
+            });
+            crate::files::json(&root, &file, &rounds)?;
+        }
+        plans.push(plan);
     }
     if plans.is_empty() {
         return Err(ColorizerError::MissingArtifact(
@@ -142,6 +255,7 @@ pub(crate) fn repair(project_path: &Path) -> ColorizerResult<Value> {
     }
     let blocked = plans.iter().any(|p| p.blocked);
     crate::files::json(&root, "review/repair-plan.json", &plans)?;
+    drop(lock);
     if blocked && p.status != ProjectStatus::Blocked {
         p.status = ProjectStatus::Blocked;
         commit_project(&root, &p)?;

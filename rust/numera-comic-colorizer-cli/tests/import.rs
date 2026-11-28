@@ -7,6 +7,27 @@ use image::{Rgb, RgbImage};
 use support::{chapter, ok, read};
 
 #[test]
+fn import_persists_explicit_right_to_left_direction() {
+    let (temp, chapter) = chapter().unwrap();
+    RgbImage::from_pixel(4, 4, Rgb([200, 20, 80]))
+        .save(chapter.join("page.png"))
+        .unwrap();
+    ok(
+        temp.path(),
+        [
+            "import",
+            chapter.to_str().unwrap(),
+            "--out",
+            "story",
+            "--reading-direction",
+            "rtl",
+        ],
+    );
+    let project: Project = read(temp.path().join("story/work/project.json"));
+    assert_eq!(project.reading_direction.as_deref(), Some("right-to-left"));
+}
+
+#[test]
 fn doctor_returns_structured_offline_status() {
     let dir = tempfile::tempdir().unwrap();
     let result = ok(dir.path(), ["doctor"]);

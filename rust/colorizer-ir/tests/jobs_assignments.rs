@@ -45,6 +45,7 @@ fn stale_worker_generation_and_review_writer_are_rejected() {
             kind: SourceKind::Folder,
             original_name: "book".into(),
             page_count: 0,
+            chapter_metadata: None,
         },
         "1",
     )

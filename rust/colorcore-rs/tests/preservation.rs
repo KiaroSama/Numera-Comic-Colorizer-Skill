@@ -146,9 +146,17 @@ fn black_material_cannot_pass_correspondence_after_erasing_gray_detail() {
 }
 
 fn linear_ramp_image(pixels: impl IntoIterator<Item = [f32; 3]>) -> CanonicalImage {
+    linear_image(96, 1, pixels)
+}
+
+fn linear_image(
+    width: u32,
+    height: u32,
+    pixels: impl IntoIterator<Item = [f32; 3]>,
+) -> CanonicalImage {
     CanonicalImage::new(
-        96,
-        1,
+        width,
+        height,
         BitDepth::Rgba16,
         pixels
             .into_iter()
@@ -189,6 +197,136 @@ fn smooth_field_cannot_cancel_broad_source_shading() {
     .image;
     let span = relative_luminance(output.linear_rgb(95)) - relative_luminance(output.linear_rgb(0));
     assert!(span > 0.025, "{span}");
+}
+
+const LOCAL_FACTOR: [f32; 3] = [0.6, 0.4, 0.3];
+
+fn local_ramp(variant: impl Fn(u32, f32) -> [f32; 3]) -> CanonicalImage {
+    linear_image(
+        384,
+        8,
+        (0..8).flat_map(|_| 0..384).map(|x| {
+            let y = if x < 96 {
+                0.4 + 0.1 * x as f32 / 95.0
+            } else {
+                0.5 + 0.4 * (x - 96) as f32 / 287.0
+            };
+            variant(x, y)
+        }),
+    )
+}
+
+fn local_ramp_inputs() -> (CanonicalImage, MaskBuffers, RegionColorPlan) {
+    let (_, mut masks, mut plan) = fixture(&[128; 384 * 8]);
+    (masks.width, masks.height) = (384, 8);
+    plan.regions.get_mut(&1).unwrap().linear_factor = LOCAL_FACTOR;
+    (local_ramp(|_, y| [y; 3]), masks, plan)
+}
+
+fn flattened_local_ramp() -> CanonicalImage {
+    local_ramp(|x, y| LOCAL_FACTOR.map(|f| f * if x < 96 { 0.45 } else { y }))
+}
+
+fn compose_smooth(
+    source: &CanonicalImage,
+    candidate: &CanonicalImage,
+    masks: &MaskBuffers,
+    plan: &RegionColorPlan,
+) -> CanonicalImage {
+    let layer = extract_smooth_field(
+        source,
+        candidate,
+        masks,
+        plan,
+        &SmoothFieldConfig::default(),
+    )
+    .unwrap();
+    compose_page(
+        source,
+        masks,
+        &layer,
+        &ComposeOptions::default(),
+        &CpuComputeKernel,
+    )
+    .unwrap()
+    .image
+}
+
+#[test]
+fn smooth_field_preserves_local_source_shading() {
+    let (source, masks, plan) = local_ramp_inputs();
+    let output = compose_smooth(&source, &flattened_local_ramp(), &masks, &plan);
+    let span = |image: &CanonicalImage| {
+        relative_luminance(image.linear_rgb(87)) - relative_luminance(image.linear_rgb(8))
+    };
+    let baseline = span(&source) * relative_luminance(LOCAL_FACTOR);
+    let retained = span(&output);
+    assert!(
+        retained > 0.6 * baseline,
+        "output {retained}, baseline {baseline}"
+    );
+    let report = check_spatial_correspondence(
+        &source,
+        &output,
+        &masks,
+        &plan,
+        &CorrespondenceThresholds::default(),
+    )
+    .unwrap();
+    assert!(report.passed(), "{report:?}");
+}
+
+#[test]
+fn flattened_local_ramp_fails_direct_correspondence() {
+    let (source, mut masks, plan) = local_ramp_inputs();
+    let flattened = flattened_local_ramp();
+    let transpose = |image: &CanonicalImage| {
+        CanonicalImage::new(
+            8,
+            384,
+            image.bit_depth(),
+            (0..384)
+                .flat_map(|x| (0..8).map(move |y| y * 384 + x))
+                .flat_map(|i| image.pixel_bytes(i).iter().copied())
+                .collect(),
+        )
+        .unwrap()
+    };
+    let vertical = (transpose(&source), transpose(&flattened));
+    for (source, output) in [(source, flattened), vertical] {
+        (masks.width, masks.height) = source.dimensions();
+        let report = check_spatial_correspondence(
+            &source,
+            &output,
+            &masks,
+            &plan,
+            &CorrespondenceThresholds::default(),
+        )
+        .unwrap();
+        assert!(report.structure_edge_mismatches > 0, "{report:?}");
+        assert!(!report.passed());
+    }
+}
+
+#[test]
+fn local_shading_guard_preserves_smooth_lighting_and_hue() {
+    let (source, masks, plan) = local_ramp_inputs();
+    let candidate = local_ramp(|x, y| {
+        let t = x as f32 / 383.0;
+        [0.57 + 0.06 * t, 0.38 + 0.04 * t, 0.34 - 0.05 * t].map(|f| f * y)
+    });
+    let output = compose_smooth(&source, &candidate, &masks, &plan);
+    assert!((output.linear_rgb(14)[2] - candidate.linear_rgb(14)[2]).abs() < 0.001);
+    assert!((output.linear_rgb(300)[0] - candidate.linear_rgb(300)[0]).abs() < 0.001);
+    let report = check_spatial_correspondence(
+        &source,
+        &output,
+        &masks,
+        &plan,
+        &CorrespondenceThresholds::default(),
+    )
+    .unwrap();
+    assert!(report.passed(), "{report:?}");
 }
 
 #[test]

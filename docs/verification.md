@@ -9,26 +9,26 @@ The integrated workspace run on Windows 11 x64 with Rust `1.100.1` (`2026-11-28`
 | Format | `cargo fmt --all --check` | Exit 0 |
 | Lint | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0, zero warnings |
 | Rustdoc | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` | Exit 0, zero warnings |
-| Tests | `cargo test --workspace --locked` | Exit 0: 115 passed, 0 failed, 1 ignored (opt-in debug timing harness) |
+| Tests | `cargo test --workspace --locked` | Exit 0: 137 passed, 0 failed, 1 ignored (opt-in debug timing harness) |
 | Policy | `cargo deny --locked check` | Exit 0: advisories, bans, licenses, and sources passed |
 | Advisories | `cargo audit --no-fetch` | Exit 0: zero vulnerabilities |
-| Static verify | `cargo run --locked -p xtask -- verify` | Exit 0: 5 manifests, 9 schemas, exchange pack, QA policy, signing metadata, 4-target graphs, 111 Rust files |
+| Static verify | `cargo run --locked -p xtask -- verify` | Exit 0: 5 manifests (`1.0.2`), 9 schemas, exchange pack, QA policy, signing metadata, 4-target graphs, 116 Rust files |
 | Offline acceptance | `cargo run --locked -p xtask -- evaluate --offline` | Exit 0: 38 passing probes, 1 pending live host (`A22`) |
-| Live-bound acceptance | `cargo run --locked -p xtask -- evaluate --live-results <bundle>` | Exit 0: 39/39 passing probes (`A22` promoted on verified live bundle) |
-| Static security scan | `Semgrep 1.184.0` on security-sensitive Rust files and workflows | Zero findings |
+| Live-bound acceptance | `cargo run --locked -p xtask -- evaluate --live-results <bundle>` | Requires persisted source-bound host-original ingestion (`host_ingestion: host_attested_ingestion`); pure offline projects remain `pending_live_host` |
+| Static security scan | `Semgrep 1.184.0` on modified and security-sensitive Rust files | Zero findings |
 
 | Crate | Passed | Coverage note |
 | --- | ---: | --- |
-| `colorizer-ir` | 17/17 | Shared contracts, atomic journal, job-scoped recovery, A08 provenance and thumbnail rejection |
-| `colorcore-rs` | 8/8 | Linear-light composition, gray-detail and smooth-field shading preservation, scene lighting, and property tests |
-| `colorizer-gpu` | 3/3 | Multi-tile RGBA8 and RGBA16 parity passed on both DX12 (`32.0.16.2124`) and Vulkan (`NVIDIA 621.24`) on an NVIDIA GeForce RTX 4070 Ti in 1.20 s (1 opt-in benchmark ignored by default) |
-| `colorizer-vision` | 11/11 | Semantic region preservation, reasoned false-positive unprotection, large empty balloon uncertainty, reference crops, and correspondence checks |
-| `colorizer-io` | 19/19 | Mixed-format incomplete archive rejection, PDF physical MediaBox/rotation/matrix preservation and tamper checks, OS-locked import recovery, real RAR4/RAR5 CBR extraction, and all 5 export quality tiers |
-| `colorizer-host` | 16/16 | Offline exchange contract, multi-job recovery scoping, stale-context rejection and quarantine, admitted retry promotion, partial candidate persistence, and A22 checks |
-| `colorizer-review` | 12/12 | All 15 QA defect codes, mirror-symmetric ink contrast against colored baselines, gray-detail erasure rejection, two-scene lighting parity, review packs, artifact-bound ledger, and A37 |
+| `colorizer-ir` | 17/17 | Shared contracts, `PdfTransform.crop_box`, `ChapterMetadata`, `mask_digest` with optional automatic-protection provenance, atomic journal, and job-scoped recovery |
+| `colorcore-rs` | 14/14 | Linear-light `compose-v2`, multi-scale local source-shading preservation (`32`/`64`/`128` overlapping windows), allowed-variation controls, bounded horizontal-strip `ComposeBudget` parity, scene lighting, and property tests |
+| `colorizer-gpu` | 3/3 | Multi-tile RGBA8 and RGBA16 parity passed on both DX12 (`32.0.16.2124`) and Vulkan (`NVIDIA 621.24`) on an NVIDIA GeForce RTX 4070 Ti (1 opt-in benchmark ignored by default) |
+| `colorizer-vision` | 16/16 | Semantic region preservation, iterative unreviewed false-positive unprotection with `auto_p_relpath` provenance, locked confirmed/manual protection, large empty balloon uncertainty, reference crops, and correspondence checks |
+| `colorizer-io` | 24/24 | Direct and inherited PDF `CropBox` geometry across DPI/rotation/origin matrices, crop and matrix tamper rejection, `ComicInfo.xml` chapter metadata import/export across CBZ/CBR/folder, mixed-format archive rejection, OS-locked import recovery, real RAR4/RAR5 CBR extraction, and all 5 export quality tiers |
+| `colorizer-host` | 18/18 | Actual canonical-byte SHA-256 checks in `begin_attempt` and `ingest_result` (overwritten, missing, unreadable, and restored sources), offline exchange contract, multi-job recovery scoping, stale-context rejection and quarantine, admitted retry promotion, and partial candidate persistence |
+| `colorizer-review` | 13/13 | All 15 QA defect codes, local source-shading erasure export-blocking regression, `compose-v2` algorithm version binding, `auto_p` digest binding, mirror-symmetric ink contrast, gray-detail erasure rejection, two-scene lighting parity, review packs, artifact-bound ledger, and A37 |
 | `colorizer-install` | 10/10 | Disjoint README quickstart layout, overlap guard, transactional install/update/uninstall/rollback, private state lock directory, and Revayat Comic coexistence |
-| `numera-comic-colorizer-cli` | 13/13 | 5 unit tests (including UTC console log formatting, closed-attempt compose guard, and semantic mask CLI) plus 8 binary integration tests across import, workflow, export quality tiers, resume, A22, A35, A36, and A37 |
-| `xtask` | 6/6 | Tag-bound release workflow checks, package version and source-SHA provenance tests, target mapping, verification, and offline plus live-results acceptance harness |
+| `numera-comic-colorizer-cli` | 16/16 | 5 unit tests plus 11 binary integration tests across `import --reading-direction`, durable search and repair round receipts (`references ingest --record-search-round` and `qa repair`/`qa check`), workflow, export quality tiers, resume, A22, A35, A36, and A37 |
+| `xtask` | 6/6 | Separated local-export vs source-bound host-original ingestion checks in `evaluate` (preventing zero-job offline A22 promotion), tag-bound release workflow checks, package version and source-SHA provenance tests, target mapping, and workspace verification |
 
 The repository contains nine JSON schemas declaring Draft 2020-12, 15 QA defect codes, five plugin manifests, and one separate marketplace index.
 

@@ -325,6 +325,84 @@ fn partial_candidate_has_a_persistent_binding() {
     assert_eq!(ex.history()[0].state, JobState::Validated);
 }
 
+// A directory at the expected file path is unreadable as a PNG on both platforms.
+fn with_broken_canonical(ex: &Exchange, mut check: impl FnMut()) {
+    let project = ex.project();
+    let page = &project.pages[0];
+    let path = ex.root.resolve(&page.canonical_relpath).unwrap();
+    let original = ex.root.resolve(&page.original_relpath).unwrap();
+    let bytes = fs::read(&path).unwrap();
+
+    fs::write(&path, b"replaced canonical PNG").unwrap();
+    check();
+    fs::remove_file(&path).unwrap();
+    check();
+    fs::create_dir(&path).unwrap();
+    check();
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(
+        Sha256Digest::from_file(original).unwrap(),
+        page.original_sha256
+    );
+}
+
+#[test]
+fn begin_checks_canonical_bytes_before_reserving_an_attempt() {
+    let ex = Exchange::new();
+    ex.close(ResultOutcome::Failed);
+    let before = ex.history();
+    with_broken_canonical(&ex, || {
+        let error = ex.begin().unwrap_err();
+        assert!(error.to_string().contains("canonical source integrity"));
+        assert_eq!(ex.history(), before);
+    });
+    assert_eq!(ex.begin().unwrap().attempt_id, "attempt-0002");
+    assert_eq!(ex.history().len(), 2);
+}
+
+#[test]
+fn ingest_checks_canonical_bytes_without_replacing_candidate_or_receipts() {
+    let ex = Exchange::new();
+    let before = ex.history();
+    with_broken_canonical(&ex, || {
+        let IngestOutcome::Quarantined { reasons } = ex.ingest(&ex.result) else {
+            panic!("invalid canonical source must quarantine the result");
+        };
+        assert!(reasons.join(" ").contains("canonical source integrity"));
+        assert_eq!(ex.history(), before);
+        assert!(!ex.active_path().exists());
+    });
+    let original = candidate(ex.ingest(&ex.result));
+    let mut project = ex.project();
+    let page = &mut project.pages[0];
+    page.layer_rev = Some(2);
+    page.rendered_rev = Some(2);
+    page.review_rev = Some(2);
+    commit_project(&ex.root, &project).unwrap();
+    let active_bytes = fs::read(ex.active_path()).unwrap();
+    let receipt_path = ex.root.path().join(format!(
+        "jobs/{}.{}.candidate.json",
+        ex.job.render_job_id, original.attempt_id
+    ));
+    let receipt_bytes = fs::read(&receipt_path).unwrap();
+    let artifact = ex.root.resolve(&original.artifact.relpath).unwrap();
+    let artifact_bytes = fs::read(&artifact).unwrap();
+    let before = ex.history();
+    with_broken_canonical(&ex, || {
+        assert!(matches!(
+            ex.ingest(&ex.result),
+            IngestOutcome::Quarantined { .. }
+        ));
+        assert_eq!(fs::read(ex.active_path()).unwrap(), active_bytes);
+        assert_eq!(fs::read(&receipt_path).unwrap(), receipt_bytes);
+        assert_eq!(fs::read(&artifact).unwrap(), artifact_bytes);
+        assert_eq!(ex.history(), before);
+    });
+    assert_eq!(candidate(ex.ingest(&ex.result)), original);
+    assert_eq!(ex.history(), before);
+}
+
 #[test]
 fn reviewed_layer_keeps_candidate_when_a_failure_arrives() {
     let ex = Exchange::new();

@@ -1,6 +1,6 @@
 use crate::{
     images::{EntryKind, MAX_INPUT, MAX_PAGE_BYTES, entry_kind, read_file, read_limited},
-    invalid, natural_cmp,
+    invalid, metadata, natural_cmp,
 };
 use colorizer_ir::{ColorizerError, ColorizerResult};
 use rars::{ArchiveReadOptions, ArchiveReader};
@@ -56,6 +56,7 @@ fn budget(size: u64, packed: u64, total: &mut u64) -> ColorizerResult<()> {
 pub(crate) struct ZipPages {
     archive: ZipArchive<File>,
     pub(crate) entries: Vec<(String, usize)>,
+    pub(crate) comic_info: Option<(String, usize)>,
     pub(crate) member_count: usize,
 }
 
@@ -75,6 +76,7 @@ impl ZipPages {
             return Err(ColorizerError::BudgetExhausted("ZIP member limit".into()));
         }
         let mut entries = Vec::new();
+        let mut comic_info = None;
         let (mut seen, mut total) = (HashSet::new(), 0);
         for i in 0..archive.len() {
             let entry = archive.by_index(i).map_err(bad)?;
@@ -95,6 +97,12 @@ impl ZipPages {
             if !entry.is_dir() {
                 match entry_kind(&n) {
                     EntryKind::Page => entries.push((n, i)),
+                    EntryKind::Metadata if metadata::is_comic_info(&n) => {
+                        metadata::check_size(entry.size())?;
+                        if comic_info.replace((n, i)).is_some() {
+                            return Err(invalid("multiple ComicInfo.xml entries"));
+                        }
+                    }
                     EntryKind::Metadata => (),
                     EntryKind::Unsupported => omitted.push(raw.into()),
                 }
@@ -107,6 +115,7 @@ impl ZipPages {
             member_count: archive.len(),
             archive,
             entries,
+            comic_info,
         })
     }
 
@@ -144,12 +153,17 @@ pub(crate) fn check_omissions(omitted: &mut [String], allow_partial: bool) -> Co
     Ok(())
 }
 
+pub(crate) struct RarPages {
+    pub(crate) entries: Vec<(String, PathBuf)>,
+    pub(crate) comic_info: Option<PathBuf>,
+}
+
 pub(crate) fn extract_rar(
     path: &Path,
     stage: &Path,
     allow_partial: bool,
     omitted: &mut Vec<String>,
-) -> ColorizerResult<Vec<(String, PathBuf)>> {
+) -> ColorizerResult<RarPages> {
     let options = ArchiveReadOptions::new()
         .with_max_header_count(MAX_MEMBERS as u64)
         .with_max_header_bytes(16 << 20)
@@ -175,6 +189,7 @@ pub(crate) fn extract_rar(
     }
     let (mut entries, mut seen, mut total) = (Vec::new(), HashSet::new(), 0);
     let mut targets = HashMap::new();
+    let mut comic_info = None;
     for member in archive.members() {
         let m = member.meta;
         if m.is_encrypted || m.is_split_before || m.is_split_after || m.is_redirection {
@@ -193,6 +208,14 @@ pub(crate) fn extract_rar(
                     targets.insert(m.name.to_vec(), dest.clone());
                     entries.push((n, dest));
                 }
+                EntryKind::Metadata if metadata::is_comic_info(&n) => {
+                    metadata::check_size(m.unpacked_size)?;
+                    let dest = stage.join(metadata::NAME);
+                    if comic_info.replace(dest.clone()).is_some() {
+                        return Err(invalid("multiple ComicInfo.xml entries"));
+                    }
+                    targets.insert(m.name.to_vec(), dest);
+                }
                 EntryKind::Metadata => (),
                 EntryKind::Unsupported => omitted.push(raw.into()),
             }
@@ -209,9 +232,14 @@ pub(crate) fn extract_rar(
             Ok(output)
         })
         .map_err(bad)?;
-    if entries.iter().any(|(_, path)| !path.is_file()) {
-        return Err(invalid("RAR extraction omitted a page"));
+    if entries.iter().any(|(_, path)| !path.is_file())
+        || comic_info.as_ref().is_some_and(|path| !path.is_file())
+    {
+        return Err(invalid("RAR extraction omitted a page or ComicInfo.xml"));
     }
     entries.sort_by(|a, b| natural_cmp(&a.0, &b.0));
-    Ok(entries)
+    Ok(RarPages {
+        entries,
+        comic_info,
+    })
 }

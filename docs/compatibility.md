@@ -15,7 +15,7 @@ The source workspace pins Rust `1.100.1` and uses edition `2024` with Cargo reso
 
 ## Compute backends
 
-The workspace locks `wgpu` at `30.0.2` and enables DX12 and Vulkan. `--device auto` prefers an available hardware GPU and reports why it falls back to CPU. A software adapter does not count as hardware acceleration. `--device gpu` fails if the program cannot initialize a hardware adapter; `--device cpu` requests the CPU implementation without probing for a GPU. The default 512 MiB budget covers GPU dispatch tiles. Loading and composing a page still allocate full-page arrays in host RAM, including about 52 bytes per pixel for RGBA8 composition buffers alone. See [performance](performance.md) for the buffer breakdown and [known limitations](known-limitations.md) for hardware checks still open.
+The workspace locks `wgpu` at `30.0.2` and enables DX12 and Vulkan. `--device auto` prefers an available hardware GPU and reports why it falls back to CPU. A software adapter does not count as hardware acceleration. `--device gpu` fails if the program cannot initialize a hardware adapter; `--device cpu` selects the CPU path without probing for a GPU. The 512 MiB default covers GPU dispatch tiles. CPU composition uses a separate 32 MiB default scratch budget for horizontal strips. See [performance](performance.md) for buffer sizes and [known limitations](known-limitations.md) for untested hardware.
 
 ## Supported formats
 
@@ -29,7 +29,9 @@ Import and export support black-and-white and mixed-color manga, manhwa, manhua,
 
 `export --quality` defaults to `lossless`. The pure Rust JPEG encoder uses quality 50 for `very-low`, 68 for `low`, 82 for `medium`, and 92 for `high`. Compression affects delivery files only; `work/originals/` and `work/rendered/` remain untouched. Lossless CBZ can preserve original bytes for eligible, already-colored pages. A PDF export contains raster pages; it does not recreate the original vector objects or text layer.
 
-`qa package` detects the encoding. It requires exact decoded pixels for lossless deliveries (`lossless_verified: true`). For JPEG deliveries it checks page count, natural order, exact dimensions, valid decoding, and bounded RGB fidelity (`lossless_verified: false`). `preview` remains a lossless PNG directory with no quality flag.
+CBZ, CBR, and folder imports read `ComicInfo.xml` when present. `<Manga>YesAndRightToLeft</Manga>` sets right-to-left unless you pass `--reading-direction ltr` or `--reading-direction rtl`. CBZ export writes chapter metadata with `<BlackAndWhite>No</BlackAndWhite>` and the delivered `<PageCount>`.
+
+`qa package` detects the encoding. It requires exact decoded pixels for lossless deliveries (`lossless_verified: true`). For JPEG deliveries it checks page count, natural order, exact dimensions, valid decoding, and bounded RGB fidelity (`lossless_verified: false`). It checks CBZ metadata and verifies that cropped PDF rasters occupy the effective visible page rectangle. `preview` remains a lossless PNG directory with no quality flag.
 
 ## Host packages
 

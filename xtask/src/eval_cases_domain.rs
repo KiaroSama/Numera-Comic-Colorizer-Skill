@@ -21,6 +21,7 @@ fn project() -> Result<Project> {
             kind: SourceKind::Folder,
             original_name: "fixture".into(),
             page_count: 0,
+            chapter_metadata: None,
         },
         "1",
     )?)

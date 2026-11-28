@@ -4,6 +4,7 @@ mod archive;
 mod export;
 mod images;
 mod import;
+mod metadata;
 mod order;
 mod package;
 mod pdf;

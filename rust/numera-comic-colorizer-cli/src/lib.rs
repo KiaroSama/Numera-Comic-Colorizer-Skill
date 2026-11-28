@@ -48,7 +48,8 @@ fn workspace(command: &Command) -> Option<&Path> {
         } => Some(project),
         Command::Qa {
             action:
-                Qa::Check { project, .. }
+                Qa::Repair { project }
+                | Qa::Check { project, .. }
                 | Qa::ReviewPack { project, .. }
                 | Qa::VerifyReview { project, .. }
                 | Qa::Package { project, .. },
@@ -92,7 +93,8 @@ fn execute(command: Command) -> ColorizerResult<Value> {
             out,
             pdf_dpi,
             max_pixels,
-        } => cmd_core::import(input, &out, pdf_dpi, max_pixels),
+            reading_direction,
+        } => cmd_core::import(input, &out, pdf_dpi, max_pixels, reading_direction),
         Command::References { action } => cmd_core::references(action),
         Command::Palette { action } => cmd_palette::run(action),
         Command::Masks { action } => cmd_masks::run(action),

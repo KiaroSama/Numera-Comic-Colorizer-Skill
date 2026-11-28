@@ -3,7 +3,7 @@ use crate::{
     images::{
         self, Decoded, EntryKind, MAX_INPUT, MAX_PAGE_BYTES, MAX_PIXELS, entry_kind, read_file,
     },
-    invalid, is_spread, natural_cmp, pdf,
+    invalid, is_spread, metadata, natural_cmp, pdf,
 };
 use colorizer_ir::{
     ColorizerError, ColorizerResult, Page, PageId, PdfTransform, Project, RelativeWorkPath,
@@ -37,6 +37,8 @@ pub struct ImportOptions {
     pub pdf_dpi: f32,
     /// Reading direction does not reverse stored page order or split spreads.
     pub reading_direction: ReadingDirection,
+    /// Keep the requested direction even when ComicInfo.xml declares right-to-left.
+    pub reading_direction_explicit: bool,
     /// Keep supported pages and record the exact names of omitted entries.
     pub allow_partial_import: bool,
 }
@@ -47,6 +49,7 @@ impl Default for ImportOptions {
             max_pixels_per_page: MAX_PIXELS,
             pdf_dpi: 144.0,
             reading_direction: ReadingDirection::default(),
+            reading_direction_explicit: false,
             allow_partial_import: false,
         }
     }
@@ -196,10 +199,12 @@ fn stage_and_commit(
         pages: Vec::new(),
     };
     let mut omitted = Vec::new();
+    let mut chapter_metadata = None;
     match input {
         InputSpec::SingleImage(p) => stage.image(file_name(p)?, &read_file(p, MAX_PAGE_BYTES)?)?,
         InputSpec::Folder(p) => {
             let mut entries = Vec::new();
+            let mut comic_info = None;
             for entry in fs::read_dir(p)? {
                 let entry = entry?;
                 let kind = entry.file_type()?;
@@ -220,11 +225,22 @@ fn stage_and_commit(
                             return Err(invalid("folder page count exceeds limit"));
                         }
                     }
+                    EntryKind::Metadata if metadata::is_comic_info(&n) => {
+                        if !kind.is_file() {
+                            return Err(invalid("ComicInfo.xml is not a regular file"));
+                        }
+                        if comic_info.replace(entry.path()).is_some() {
+                            return Err(invalid("multiple ComicInfo.xml entries"));
+                        }
+                    }
                     EntryKind::Unsupported if kind.is_file() => omitted.push(n),
                     _ => (),
                 }
             }
             check_omissions(&mut omitted, options.allow_partial_import)?;
+            if let Some(path) = comic_info {
+                chapter_metadata = metadata::import(&read_file(&path, metadata::MAX_BYTES)?)?;
+            }
             entries.sort_by(|a, b| natural_cmp(&a.0, &b.0));
             for (n, p) in entries {
                 stage.image(&n, &read_file(&p, MAX_PAGE_BYTES)?)?;
@@ -234,6 +250,9 @@ fn stage_and_commit(
             let originals = staging.join("originals/book.cbz");
             immutable(&originals, &read_file(p, MAX_INPUT)?)?;
             let mut zip = ZipPages::open(&originals, options.allow_partial_import, &mut omitted)?;
+            if let Some((_, index)) = zip.comic_info.take() {
+                chapter_metadata = metadata::import(&zip.read(index)?)?;
+            }
             for (name, index) in std::mem::take(&mut zip.entries) {
                 stage.image(&name, &zip.read(index)?)?;
             }
@@ -242,12 +261,16 @@ fn stage_and_commit(
             let raw = staging.join("originals/book.cbr");
             immutable(&raw, &read_file(p, MAX_INPUT)?)?;
             let extracted = tempfile::tempdir_in(staging)?;
-            for (name, path) in extract_rar(
+            let rar = extract_rar(
                 &raw,
                 extracted.path(),
                 options.allow_partial_import,
                 &mut omitted,
-            )? {
+            )?;
+            if let Some(path) = rar.comic_info {
+                chapter_metadata = metadata::import(&read_file(&path, metadata::MAX_BYTES)?)?;
+            }
+            for (name, path) in rar.entries {
                 stage.image(&name, &read_file(&path, MAX_PAGE_BYTES)?)?;
             }
         }
@@ -283,17 +306,28 @@ fn stage_and_commit(
         .ok_or_else(|| invalid("no source pages"))?
         .original_sha256
         .as_str();
+    let infer_rtl = !options.reading_direction_explicit
+        && chapter_metadata
+            .as_ref()
+            .and_then(|m| m.manga.as_deref())
+            .is_some_and(|m| m.trim() == metadata::RTL);
+    let reading_direction = if infer_rtl {
+        ReadingDirection::RightToLeft
+    } else {
+        options.reading_direction
+    };
     let mut project = Project::new(
         format!("comic-{}", &digest[..16]),
         SourceSpec {
             kind,
             original_name: file_name(path)?.into(),
             page_count: stage.pages.len(),
+            chapter_metadata,
         },
         env!("CARGO_PKG_VERSION"),
     )?;
     project.pages = stage.pages;
-    project.reading_direction = Some(match options.reading_direction {
+    project.reading_direction = Some(match reading_direction {
         ReadingDirection::LeftToRight => "left-to-right".into(),
         ReadingDirection::RightToLeft => "right-to-left".into(),
     });

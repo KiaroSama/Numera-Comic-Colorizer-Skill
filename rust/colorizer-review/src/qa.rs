@@ -301,7 +301,7 @@ fn evaluate(
             qa,
             Code::CropAlignmentFailed,
             None,
-            "output structure edges differ from the aligned source",
+            "output edges or local tonal contrast differ from the aligned source",
             None,
         );
     }

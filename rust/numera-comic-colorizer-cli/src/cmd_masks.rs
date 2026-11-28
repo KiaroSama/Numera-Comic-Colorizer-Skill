@@ -44,7 +44,15 @@ pub(crate) fn load(
         r: raster(&masks.r_relpath)?.into_luma16().into_raw(),
     };
     b.validate().map_err(|e| invalid(e.to_string()))?;
-    if colorizer_review::mask_digest(page, masks.revision, &b)? != masks.mask_sha256 {
+    let auto_p = colorizer_vision::load_auto_protection(page, &masks, root)?;
+    if colorizer_ir::mask_digest(
+        page,
+        masks.revision,
+        [&b.p, &b.e, &b.u, &b.a],
+        &b.r,
+        auto_p.as_deref(),
+    )? != masks.mask_sha256
+    {
         return Err(ColorizerError::DigestMismatch("mask rasters".into()));
     }
     let regions: RegionEvidence =
@@ -151,6 +159,16 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
                 .iter()
                 .zip(&o.p)
                 .any(|(&before, &after)| before != 0 && after == 0);
+            let fallback_r = if o.e.len() == before.r.len() {
+                before
+                    .r
+                    .iter()
+                    .zip(&o.e)
+                    .map(|(&id, &editable)| if editable != 0 { id } else { 0 })
+                    .collect()
+            } else {
+                vec![0; n]
+            };
             let (m, b, regions) = colorizer_vision::apply_mask_revision_with_options(
                 page,
                 &m,
@@ -161,7 +179,7 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
                     e: o.e,
                     u: o.u,
                     a: o.a,
-                    r: o.r.unwrap_or_else(|| vec![0; n]),
+                    r: o.r.unwrap_or(fallback_r),
                 },
                 &root,
                 MaskRevisionOptions {

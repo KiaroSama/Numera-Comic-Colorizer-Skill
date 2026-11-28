@@ -8,9 +8,11 @@ The Rust CLI works with local files. Image generation, source editing, and web r
 
 The geometric protection checks have synthetic test coverage. Handwritten manga SFX, signatures, watermarks, and unusual layouts need visual inspection; the mask can miss them or cover editable art. Inspect the overlays, revise the mask with `masks revise --project <path> --page <id> --override <file>` where needed, then run QA and review again.
 
-Import stores `reading_direction` in `project.json`. It keeps source order and preserves spreads as single pages. Mask edits preserve semantic region IDs (`R`), with a saved census at `work/regions/<page>.json`. A `masks revise` override can supply `r` as a pixel array of region IDs. To clear an unreviewed false positive, set `allow_false_positive_removal: true` and supply a `reason` in the override JSON or pass `--reason` on the command line. An unreviewed override cannot remove confirmed protection.
+Import stores `reading_direction` in `project.json`, keeps source order, and preserves spreads as single pages. Set `--reading-direction <ltr|rtl>` explicitly if the `ComicInfo.xml` metadata is absent or wrong.
 
-Composition checks for lost gray detail and for smooth-field changes that cancel source shading. QA checks ink contrast in both directions against the permitted baseline. Scene lighting can adjust tint, temperature, and saturation. These checks still need visual review for ambiguous art.
+Supply `r` as a pixel array to maintain semantic region labels in a mask override, particularly when making pixels editable. To clear a false positive before review, set `allow_false_positive_removal: true` and supply `--reason` or a nonblank JSON `reason`. The correction can remove only untouched automatic protection. A prior label edit or correction does not lock the remaining automatic pixels. If a legacy manual revision lacks `auto_p_relpath`, the tool cannot reconstruct its provenance.
+
+`compose-v2` checks local shading at multiple scales and QA compares ink contrast against the allowed baseline. Visual review is still required for ambiguous art.
 
 ## Delivery compression
 
@@ -20,7 +22,7 @@ Use `lossless` when the recipient needs exact decoded pixels. `qa package` detec
 
 ## Archives and allocation limits
 
-Tests cover malformed CBR rejection and byte-exact import from real RAR4 store and WinRAR 7.23 RAR5 archives. The Rust reader does not call `unrar`. Import rejects incomplete chapters with unsupported page files rather than silently skipping them. An OS file lock protects import, and the next import can recover abandoned staging. PDF export preserves the source page's physical geometry and `qa package` checks it. Export rasterizes the content; editable PDF vectors and text do not survive.
+Tests cover malformed CBR rejection and byte-exact import from real RAR4 store and WinRAR 7.23 RAR5 archives. The Rust reader does not call `unrar`. Import rejects incomplete chapters with unsupported page files rather than silently skipping them. An OS file lock protects import, and the next import can recover abandoned staging. PDF export preserves the source page's physical geometry, including the effective crop when one is present. `qa package` checks the geometry and raster placement. Export rasterizes the content; editable PDF vectors and text do not survive.
 
 Unusual legacy RAR compression filters, encrypted headers, and split volumes remain untested.
 
@@ -28,7 +30,7 @@ The importer caps decoded images at 33,554,432 pixels. The archive reader caps s
 
 ## GPU evidence
 
-The local parity suite ran on an NVIDIA GeForce RTX 4070 Ti on both DX12 (`32.0.16.2124`) and Vulkan (`NVIDIA 621.24`). Both backends preserved protected samples exactly; editable RGBA8 and RGBA16 samples differed by at most one least-significant bit. The default 512 MiB budget covers GPU dispatch tiles. Loading and composing a page still allocate full-page arrays in host RAM, including about 52 bytes per pixel for RGBA8 composition buffers alone. Benchmark timings in [performance](performance.md) use the debug profile.
+Earlier parity runs on an NVIDIA GeForce RTX 4070 Ti used DX12 (`32.0.16.2124`) and Vulkan (`NVIDIA 621.24`). Both preserved protected samples exactly; editable RGBA8 and RGBA16 samples differed by at most one least-significant bit. The 512 MiB default covers GPU tiles. The CPU's separate 32 MiB strip budget covers scratch only; source pages, masks, color layers, and final output still need memory. [Performance](performance.md) separates buffer accounting from earlier debug timings.
 
 Forced OS driver-reset recovery and non-NVIDIA GPU vendors were not exercised locally. Headless Linux runners with no hardware GPU use the CPU path in `auto`; a software adapter is not GPU parity evidence. Four-target CI builds (`linux-x64`, `linux-arm64`, `windows-x64`, `windows-arm64`) passed on GitHub Actions; see [verification](verification.md).
 
@@ -36,9 +38,9 @@ Forced OS driver-reset recovery and non-NVIDIA GPU vendors were not exercised lo
 
 One host may perform the logical review roles in declared sequential mode. After a repair, it must record a fresh Stage 5a pass for the revised artifacts. Authorized parallel mode uses independent reviewers, one coordinator who alone writes canonical state, and an initial cap of two workers. A repair worker cannot approve their own repair as independent review.
 
-Recovery tracks each attempt under its own job, rejects stale project context, and retains partial candidates. An admitted retry can promote its candidate after a failed or canceled attempt. A job allows at most three deliberate attempts, and the host must reconcile an unknown outcome before retrying. The live `A22` check covers original artifact ingestion on one host route; it does not establish compatibility with other providers. See [verification](verification.md) for the test evidence.
+A job allows at most three deliberate attempts. Reconcile an unknown outcome before retrying. Live `A22` tracks local export and source-bound original ingestion separately. A valid offline export leaves `A22` at `pending_live_host`. A host attestation does not authenticate the provider. See [verification](verification.md) for recorded test evidence.
 
-The repair limit is three rounds per region. Final export has no `--force` bypass. Use `preview` for unfinished pages; it only writes marked PNG directories and does not satisfy the export checks.
+Completed search and repair receipts survive resume. The limits are three searches per character state and three repairs per region. Planning does not spend a repair round. Final export has no `--force` bypass. Use `preview` for unfinished pages; it writes marked PNG directories that do not satisfy the export checks.
 
 ## Release and diagnostics
 

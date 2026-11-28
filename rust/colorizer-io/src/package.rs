@@ -2,9 +2,9 @@ use crate::{
     archive::ZipPages,
     export::{ExportFormat, PREVIEW, entry_name, page_buffer, pdf_channels, white_rgb},
     images::{self, MAX_INPUT, MAX_PAGE_BYTES, MAX_PIXELS, read_file, read_limited},
-    invalid, pdf,
+    invalid, metadata, pdf,
 };
-use colorizer_ir::{ColorizerError, ColorizerResult, Project, WorkRoot};
+use colorizer_ir::{ColorizerError, ColorizerResult, PdfTransform, Project, WorkRoot};
 use flate2::bufread::ZlibDecoder;
 use lopdf::{Dictionary, Document, Object, Stream, content::Content};
 use std::{
@@ -179,8 +179,25 @@ pub(crate) fn verify_at(
         }
         ExportFormat::Cbz => {
             let mut zip = ZipPages::open(path, false, &mut Vec::new())?;
-            same_count(zip.member_count, project.pages.len())?;
+            let has_metadata = metadata::expected(project);
+            same_count(
+                zip.member_count,
+                project.pages.len() + usize::from(has_metadata),
+            )?;
             same_count(zip.entries.len(), project.pages.len())?;
+            match (has_metadata, zip.comic_info.take()) {
+                (true, Some((name, index)))
+                    if name == metadata::NAME && index == project.pages.len() =>
+                {
+                    metadata::verify(project, &zip.read(index)?)?;
+                }
+                (false, None) => (),
+                _ => {
+                    return Err(invalid(
+                        "missing or unexpected ComicInfo.xml in CBZ package",
+                    ));
+                }
+            }
             for (i, (name, index)) in std::mem::take(&mut zip.entries).into_iter().enumerate() {
                 if index != i {
                     return Err(invalid("CBZ entries are not in page order"));
@@ -264,33 +281,35 @@ fn check_stream(
     Ok(())
 }
 
-fn pdf_rotation<'a>(doc: &'a Document, mut page: &'a Dictionary) -> ColorizerResult<i64> {
-    for _ in 0..64 {
-        if page.has(b"Rotate") {
-            return Ok(pdf_get(page.get(b"Rotate").and_then(Object::as_i64))?.rem_euclid(360));
-        }
-        if !page.has(b"Parent") {
-            return Ok(0);
-        }
-        let parent = pdf_get(page.get(b"Parent").and_then(Object::as_reference))?;
-        page = pdf_get(doc.get_dictionary(parent))?;
-    }
-    Err(invalid(
-        "PDF rotation inheritance exceeds the page tree depth limit",
-    ))
+fn matches_points(actual: &[f32], expected: &[f32]) -> bool {
+    actual.iter().zip(expected).all(|(&a, &b)| {
+        let tolerance = if b == 0.0 {
+            0.0
+        } else {
+            b.abs() * (2.0 * f32::EPSILON)
+        };
+        a.is_finite() && (a - b).abs() <= tolerance
+    })
 }
 
-fn matches_numbers(actual: &[Object], expected: &[f32]) -> ColorizerResult<bool> {
-    if actual.len() != expected.len() {
+fn placement_matches(operands: &[Object], expected: &PdfTransform) -> ColorizerResult<bool> {
+    let mut matrix = [0.0; 6];
+    if operands.len() != matrix.len() {
         return Ok(false);
     }
-    for (actual, expected) in actual.iter().zip(expected) {
-        let actual = pdf_get(actual.as_float())?;
-        if !actual.is_finite() || (actual - expected).abs() > 1e-3 {
-            return Ok(false);
-        }
+    for (out, value) in matrix.iter_mut().zip(operands) {
+        *out = pdf_get(value.as_float())?;
     }
-    Ok(true)
+    let [a, b, c, d, e, f] = matrix;
+    let [x0, y0, x1, y1] = expected.effective_box();
+    // Verify the images of the origin and both axis vectors in PDF user space.
+    let origin_and_axes = match expected.rotation_deg {
+        90 => [x1, y0, 0.0, y1 - y0, x0 - x1, 0.0],
+        180 => [x1, y1, x0 - x1, 0.0, 0.0, y0 - y1],
+        270 => [x0, y1, 0.0, y0 - y1, x1 - x0, 0.0],
+        _ => [x0, y0, x1 - x0, 0.0, 0.0, y1 - y0],
+    };
+    Ok(matches_points(&[e, f, a, b, c, d], &origin_and_axes))
 }
 
 fn verify_pdf(project: &Project, root: &WorkRoot, path: &Path) -> ColorizerResult<bool> {
@@ -312,20 +331,29 @@ fn verify_pdf(project: &Project, root: &WorkRoot, path: &Path) -> ColorizerResul
                 b"Type",
                 b"Parent",
                 b"MediaBox",
+                b"CropBox",
                 b"Rotate",
                 b"Contents",
                 b"Resources",
             ],
         )?;
-        let geometry = pdf::page_geometry(page);
-        let mb = pdf_get(d.get(b"MediaBox").and_then(Object::as_array))?;
-        if !matches_numbers(mb, &geometry.media_box)? {
+        let geometry = pdf::export_transform(page);
+        let actual = pdf::read_transform(&doc, d, geometry.dpi)?;
+        if !matches_points(&actual.media_box, &geometry.media_box) {
             return Err(invalid(format!(
                 "PDF page box differs from approved geometry on page {}",
                 i + 1
             )));
         }
-        if pdf_rotation(&doc, d)? != i64::from(geometry.rotation) {
+        if actual.crop_box.is_some() != geometry.crop_box.is_some()
+            || !matches_points(&actual.effective_box(), &geometry.effective_box())
+        {
+            return Err(invalid(format!(
+                "PDF crop box differs from approved geometry on page {}",
+                i + 1
+            )));
+        }
+        if actual.rotation_deg != geometry.rotation_deg {
             return Err(invalid(format!(
                 "PDF page {} rotation differs from approved geometry",
                 i + 1
@@ -350,7 +378,7 @@ fn verify_pdf(project: &Project, root: &WorkRoot, path: &Path) -> ColorizerResul
         {
             return Err(invalid("unexpected PDF placement operators"));
         }
-        if !matches_numbers(&cm.operands, &geometry.matrix)? {
+        if !placement_matches(&cm.operands, &geometry)? {
             return Err(invalid(format!(
                 "PDF placement matrix differs on page {}",
                 i + 1

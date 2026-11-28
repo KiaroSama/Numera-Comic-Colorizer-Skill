@@ -1,6 +1,6 @@
 use colorcore_rs::{
-    BitDepth, CanonicalImage, ComposeOptions, MaskBuffers, RegionColor, RegionColorPlan,
-    build_region_flat_field, compose_page,
+    BitDepth, CanonicalImage, ComposeBudget, ComposeOptions, MaskBuffers, RegionColor,
+    RegionColorPlan, build_region_flat_field, compose_page, plan_compose_strips,
 };
 use colorizer_gpu::{DevicePreference, MemoryBudget, select_backend};
 use std::time::Instant;
@@ -39,12 +39,21 @@ fn pipeline_wall_time() {
                 assert_eq!(output.editable_colored_pixels, n as u64);
                 assert_eq!(output.protected_changed_pixels, 0);
             }
+            let strip_plan = plan_compose_strips(
+                w,
+                h,
+                BitDepth::Rgba8,
+                ComposeBudget::default().max_working_bytes,
+            )
+            .unwrap();
             eprintln!(
-                "{} | {:?} | {w}x{h} | {pages} page(s) | {:.2} ms | {} bytes host composition buffers",
+                "{} | {:?} | {w}x{h} | {pages} page(s) | {:.2} ms | {} bytes strip scratch ({} rows) + {} bytes final image",
                 info.adapter_name,
                 info,
                 start.elapsed().as_secs_f64() * 1000.0,
-                n * 52
+                strip_plan.working_bytes,
+                strip_plan.rows_per_strip,
+                strip_plan.output_bytes
             );
         }
     }

@@ -1,45 +1,9 @@
+use crate::field::material_factors;
+use crate::local_tone::{
+    MIN_VISIBLE_RETENTION, ToneRange, baseline_luminance, visible_contrast, visit_local_regions,
+};
 use crate::*;
 use std::collections::BTreeMap;
-
-const MIN_TONAL_SPAN: f32 = 0.05;
-const MIN_VISIBLE_RETENTION: f32 = 0.05;
-
-struct ToneRange {
-    low: [f32; 3],
-    high: [f32; 3],
-}
-impl ToneRange {
-    fn new(luminance: [f32; 3]) -> Self {
-        Self {
-            low: luminance,
-            high: luminance,
-        }
-    }
-    fn add(&mut self, luminance: [f32; 3]) {
-        for (channel, value) in luminance.into_iter().enumerate() {
-            self.low[channel] = self.low[channel].min(value);
-            self.high[channel] = self.high[channel].max(value);
-        }
-    }
-    fn lost(&self) -> bool {
-        let [source, baseline, output] = std::array::from_fn(|i| self.high[i] - self.low[i]);
-        source > MIN_TONAL_SPAN && output < visible_contrast(source, baseline)
-    }
-}
-
-fn visible_contrast(source: f32, baseline: f32) -> f32 {
-    (0.25 * baseline).max(MIN_VISIBLE_RETENTION * source)
-}
-
-fn baseline_luminance(rgb: [f32; 3], factor: [f32; 3], alpha: u8) -> f32 {
-    let source = relative_luminance(rgb);
-    if source <= ComposeOptions::default().preserve_black_ink_threshold {
-        source
-    } else {
-        let target = relative_luminance(std::array::from_fn(|c| rgb[c] * factor[c]));
-        source + (target - source) * (f32::from(alpha) / 255.0)
-    }
-}
 #[derive(Clone, Copy, Debug)]
 pub struct CorrespondenceThresholds {
     pub flat_luminance: f32,
@@ -125,11 +89,7 @@ pub fn check_spatial_correspondence(
     {
         return Err(CoreError::Invalid("correspondence thresholds"));
     }
-    let colors = plan
-        .regions
-        .iter()
-        .map(|(&id, c)| Ok((id, c.factor()?)))
-        .collect::<CoreResult<std::collections::BTreeMap<_, _>>>()?;
+    let colors = material_factors(plan)?;
     let mut m = CorrespondenceMetrics::default();
     let mut tone_ranges = BTreeMap::<u16, ToneRange>::new();
     let mut lost_contrast = false;
@@ -167,11 +127,11 @@ pub fn check_spatial_correspondence(
             }
         }
         let factor = factor.copied().unwrap_or([1.0; 3]);
-        let expected = baseline_luminance(s, factor, masks.a[i]);
+        let expected = baseline_luminance(s, y, factor, masks.a[i]);
         tone_ranges
             .entry(masks.r[i])
-            .and_modify(|range| range.add([y, expected, yg]))
-            .or_insert_with(|| ToneRange::new([y, expected, yg]));
+            .or_default()
+            .add([y, expected, yg]);
         let [_, a, b] = linear_srgb_to_oklab(g);
         for j in crate::field::neighbors(i, masks.width as usize, n)
             .into_iter()
@@ -183,9 +143,10 @@ pub fn check_spatial_correspondence(
             }
             let sj = source.linear_rgb(j);
             let gj = candidate.linear_rgb(j);
-            let ds = y - relative_luminance(sj);
+            let yj = relative_luminance(sj);
+            let ds = y - yj;
             let dg = yg - relative_luminance(gj);
-            let de = expected - baseline_luminance(sj, factor, masks.a[j]);
+            let de = expected - baseline_luminance(sj, yj, factor, masks.a[j]);
             let [_, aj, bj] = linear_srgb_to_oklab(gj);
             if ds.abs() <= t.flat_luminance && (a - aj).hypot(b - bj) > t.chromatic_edge {
                 m.novel_chromatic_edges += 1;
@@ -206,10 +167,27 @@ pub fn check_spatial_correspondence(
             }
         }
     }
-    let collapsed_regions = tone_ranges.values().filter(|range| range.lost()).count() as u64;
+    let collapsed_regions = tone_ranges
+        .values()
+        .filter(|range| range.lost(0.25))
+        .count() as u64;
     m.structure_edge_mismatches += collapsed_regions;
     m.ink_detail_losses += collapsed_regions;
     lost_contrast |= collapsed_regions != 0;
+    visit_local_regions(masks, |_, pixels| {
+        let factor = colors.get(&masks.r[pixels[0]]).copied().unwrap_or([1.0; 3]);
+        let mut range = ToneRange::default();
+        for &i in pixels {
+            let s = source.linear_rgb(i);
+            let y = relative_luminance(s);
+            range.add([
+                y,
+                baseline_luminance(s, y, factor, masks.a[i]),
+                relative_luminance(candidate.linear_rgb(i)),
+            ]);
+        }
+        m.structure_edge_mismatches += u64::from(range.lost(0.25));
+    });
     if original_energy > 1e-6 {
         m.screentone_energy_drift =
             ((proposal_energy - original_energy).abs() / original_energy) as f32;

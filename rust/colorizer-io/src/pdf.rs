@@ -1,32 +1,16 @@
 use crate::{archive::check_count, images::check_pixels, invalid};
 use colorizer_ir::{ColorizerError, ColorizerResult, Page, PdfTransform};
 
-pub(crate) struct PageGeometry {
-    pub(crate) media_box: [f32; 4],
-    pub(crate) rotation: i32,
-    pub(crate) matrix: [f32; 6],
-}
-
-pub(crate) fn page_geometry(page: &Page) -> PageGeometry {
+pub(crate) fn export_transform(page: &Page) -> PdfTransform {
     // Standalone images use 72 DPI (one PDF point per pixel).
-    let (media_box, rotation) = page.pdf_transform.as_ref().map_or(
-        ([0.0, 0.0, page.width as f32, page.height as f32], 0),
-        |t| (t.media_box, i32::from(t.rotation_deg % 360)),
-    );
-    let [x0, y0, x1, y1] = media_box;
-    let (w, h) = (x1 - x0, y1 - y0);
-    // Hayro already applied /Rotate. Undo that rotation in user space before the PDF viewer applies it again.
-    let matrix = match rotation {
-        90 => [0.0, h, -w, 0.0, x1, y0],
-        180 => [-w, 0.0, 0.0, -h, x1, y1],
-        270 => [0.0, -h, w, 0.0, x0, y1],
-        _ => [w, 0.0, 0.0, h, x0, y0],
-    };
-    PageGeometry {
-        media_box,
-        rotation,
-        matrix,
-    }
+    page.pdf_transform.clone().unwrap_or(PdfTransform {
+        dpi: 72.0,
+        media_box: [0.0, 0.0, page.width as f32, page.height as f32],
+        crop_box: None,
+        rotation_deg: 0,
+        scale_x: 1.0,
+        scale_y: 1.0,
+    })
 }
 use hayro::{
     PixmapSettings, RenderCache, RenderSettings,
@@ -34,7 +18,7 @@ use hayro::{
     hayro_syntax::{Pdf, page::Rotation},
 };
 use image::{DynamicImage, RgbaImage};
-use lopdf::{Document, LoadOptions};
+use lopdf::{Dictionary, Document, LoadOptions, Object};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -55,6 +39,84 @@ pub(crate) fn inspect(bytes: &[u8]) -> ColorizerResult<Document> {
     Ok(pdf)
 }
 
+fn inherited<'a>(
+    doc: &'a Document,
+    mut page: &'a Dictionary,
+    key: &[u8],
+) -> ColorizerResult<Option<&'a Object>> {
+    let bad = |e| invalid(format!("PDF page geometry: {e}"));
+    for _ in 0..64 {
+        if page.has(key) {
+            let value = page.get_deref(key, doc).map_err(bad)?;
+            if !matches!(value, Object::Null) {
+                return Ok(Some(value));
+            }
+        }
+        if !page.has(b"Parent") {
+            return Ok(None);
+        }
+        page = page
+            .get_deref(b"Parent", doc)
+            .and_then(Object::as_dict)
+            .map_err(bad)?;
+    }
+    Err(invalid("PDF page parent chain exceeds depth limit"))
+}
+
+fn rectangle(doc: &Document, value: &Object) -> ColorizerResult<[f32; 4]> {
+    let bad = |_| invalid("invalid PDF page rectangle");
+    let values = value.as_array().map_err(bad)?;
+    let mut rect = [0.0; 4];
+    if values.len() != rect.len() {
+        return Err(invalid("PDF page rectangle must contain four coordinates"));
+    }
+    for (out, node) in rect.iter_mut().zip(values) {
+        *out = doc
+            .dereference(node)
+            .and_then(|(_, n)| n.as_float())
+            .map_err(bad)?;
+    }
+    if !rect.into_iter().all(f32::is_finite) {
+        return Err(invalid("PDF page rectangle has non-finite coordinates"));
+    }
+    let [x0, y0, x1, y1] = rect;
+    Ok([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
+}
+
+pub(crate) fn read_transform(
+    doc: &Document,
+    page: &Dictionary,
+    dpi: f32,
+) -> ColorizerResult<PdfTransform> {
+    let media_box = inherited(doc, page, b"MediaBox")?
+        .ok_or_else(|| invalid("missing PDF media box"))
+        .and_then(|v| rectangle(doc, v))?;
+    let crop_box = inherited(doc, page, b"CropBox")?
+        .map(|v| rectangle(doc, v))
+        .transpose()?;
+    let rotation_deg = inherited(doc, page, b"Rotate")?
+        .map_or(Ok(0), Object::as_i64)
+        .map_err(|_| invalid("invalid PDF page rotation"))?
+        .rem_euclid(360) as u16;
+    if !matches!(rotation_deg, 0 | 90 | 180 | 270) {
+        return Err(invalid("invalid PDF page rotation"));
+    }
+    let mut transform = PdfTransform {
+        dpi,
+        media_box,
+        crop_box,
+        rotation_deg,
+        scale_x: dpi / 72.0,
+        scale_y: dpi / 72.0,
+    };
+    let (w, h) = transform.effective_display_size_pt();
+    if ![w, h].into_iter().all(|n| n.is_finite() && n > 0.0) {
+        return Err(invalid("PDF effective crop box has invalid dimensions"));
+    }
+    transform.crop_box = crop_box.map(|_| transform.effective_box());
+    Ok(transform)
+}
+
 pub(crate) fn rasterize(
     bytes: Vec<u8>,
     dpi: f32,
@@ -67,10 +129,17 @@ pub(crate) fn rasterize(
         .take(crate::archive::MAX_PAGES + 1)
         .collect::<Vec<_>>();
     check_count(pages.len())?;
-    for id in &pages {
-        doc.get_page_content_with_limit(*id, 16 << 20)
-            .map_err(|e| invalid(format!("PDF page content: {e}")))?;
-    }
+    let transforms = pages
+        .iter()
+        .map(|&id| {
+            doc.get_page_content_with_limit(id, 16 << 20)
+                .map_err(|e| invalid(format!("PDF page content: {e}")))?;
+            let page = doc
+                .get_dictionary(id)
+                .map_err(|e| invalid(format!("PDF page: {e}")))?;
+            read_transform(&doc, page, dpi)
+        })
+        .collect::<ColorizerResult<Vec<_>>>()?;
     for object in doc.objects.values() {
         if let Ok(stream) = object.as_stream()
             && stream
@@ -115,7 +184,18 @@ pub(crate) fn rasterize(
         y_scale: scale,
         ..PixmapSettings::default()
     };
-    for (i, page) in pdf.pages().iter().enumerate() {
+    for (i, (page, mut transform)) in pdf.pages().iter().zip(transforms).enumerate() {
+        let visible = page.intersected_crop_box();
+        let rendered_box = [visible.x0, visible.y0, visible.x1, visible.y1].map(|n| n as f32);
+        let rotation = match page.rotation() {
+            Rotation::None => 0,
+            Rotation::Horizontal => 90,
+            Rotation::Flipped => 180,
+            Rotation::FlippedHorizontal => 270,
+        };
+        if rendered_box != transform.effective_box() || rotation != transform.rotation_deg {
+            return Err(invalid("PDF parsers disagree on visible page geometry"));
+        }
         let (width, height) = page.render_dimensions();
         let (w, h) = (width * scale, height * scale);
         if !(1.0..=f32::from(u16::MAX)).contains(&w) || !(1.0..=f32::from(u16::MAX)).contains(&h) {
@@ -123,26 +203,11 @@ pub(crate) fn rasterize(
                 "PDF raster dimensions".into(),
             ));
         }
-        check_pixels(w as u32, h as u32, max_pixels)?;
-        let box_ = page.media_box();
-        let media_box = [
-            box_.x0 as f32,
-            box_.y0 as f32,
-            box_.x1 as f32,
-            box_.y1 as f32,
-        ];
-        if media_box.iter().any(|value| !value.is_finite())
-            || media_box[0] >= media_box[2]
-            || media_box[1] >= media_box[3]
-        {
-            return Err(invalid("PDF media box is invalid"));
-        }
-        let rotation_deg = match page.rotation() {
-            Rotation::None => 0,
-            Rotation::Horizontal => 90,
-            Rotation::Flipped => 180,
-            Rotation::FlippedHorizontal => 270,
-        };
+        let (w, h) = (w as u32, h as u32);
+        check_pixels(w, h, max_pixels)?;
+        let (width_pt, height_pt) = transform.effective_display_size_pt();
+        transform.scale_x = w as f32 / width_pt;
+        transform.scale_y = h as f32 / height_pt;
         let pix = hayro::render(
             page,
             &RenderCache::new(),
@@ -170,17 +235,7 @@ pub(crate) fn rasterize(
         }
         let image = RgbaImage::from_raw(u32::from(pix.width()), u32::from(pix.height()), rgba)
             .ok_or_else(|| invalid("PDF raster length mismatch"))?;
-        page_ready(
-            i,
-            image.into(),
-            PdfTransform {
-                dpi,
-                media_box,
-                rotation_deg,
-                scale_x: scale,
-                scale_y: scale,
-            },
-        )?;
+        page_ready(i, image.into(), transform)?;
     }
     Ok(())
 }

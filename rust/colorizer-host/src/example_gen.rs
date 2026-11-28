@@ -55,12 +55,14 @@ pub fn generate_exchange_examples(out_dir: &Path) -> ColorizerResult<()> {
     };
     style.content_sha256 = style.calculate_digest()?;
     write_json(&out_dir.join("palette.json"), &bible, false)?;
+    write_json(&out_dir.join("style.json"), &style, false)?;
     let mut project = Project::new(
         "offline-example",
         SourceSpec {
             kind: SourceKind::SingleImage,
             original_name: "page.png".into(),
             page_count: 1,
+            chapter_metadata: None,
         },
         env!("CARGO_PKG_VERSION"),
     )?;

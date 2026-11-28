@@ -131,6 +131,7 @@ fn palette_revision_invalidates_only_named_character_and_outfit() {
             kind: SourceKind::Folder,
             original_name: "book".into(),
             page_count: 3,
+            chapter_metadata: None,
         },
         "1",
     )

@@ -9,8 +9,8 @@ fn mirrored_ink_uses_permitted_colored_contrast() {
         let source = RgbaImage::from_fn(12, 8, |x, _| {
             Rgba(if x == ink_x { [0, 0, 0, 255] } else { [255; 4] })
         });
-        f.set_source(&source);
-        f.write_scene_inputs(false, ink_x, swatch, &[]);
+        f.set_source(&source.into());
+        f.write_scene_inputs(false, Some(ink_x), swatch, &[]);
         let mut render = RgbaImage::from_fn(12, 8, |x, _| {
             Rgba(if x == ink_x {
                 [0, 0, 0, 255]
@@ -70,7 +70,7 @@ fn same_swatch_renders_differently_in_two_scenes_and_passes_qa() {
     let mut renders = Vec::new();
     for page_id in ["warm-page", "cool-page"] {
         let f = Fixture::for_page(page_id);
-        f.write_scene_inputs(false, 0, swatch, &lighting);
+        f.write_scene_inputs(false, Some(0), swatch, &lighting);
         let source = image::open(f.root.path().join("source/p1.png"))
             .unwrap()
             .into_rgba8();
@@ -119,8 +119,8 @@ fn black_fill_erasing_gray_ramp_fails_qa() {
         let y = if x == 0 { 0 } else { 140 + 8 * x as u8 };
         Rgba([y, y, y, 255])
     });
-    f.set_source(&source);
-    f.write_scene_inputs(false, 0, [0; 3], &[]);
+    f.set_source(&source.into());
+    f.write_scene_inputs(false, Some(0), [0; 3], &[]);
     RgbaImage::from_pixel(12, 8, Rgba([0, 0, 0, 255]))
         .save(f.rendered())
         .unwrap();
@@ -136,7 +136,60 @@ fn black_fill_erasing_gray_ramp_fails_qa() {
     }
 }
 
-use colorcore_rs::{MaskBuffers, relative_luminance, srgb_u8_to_linear};
+#[test]
+fn local_shading_erasure_blocks_export() {
+    let mut f = Fixture::new();
+    let swatch = [203, 170, 149];
+    let factor = swatch.map(srgb_u8_to_linear);
+    let tone = |x: u32| {
+        if x < 96 {
+            0.4 + 0.1 * x as f32 / 95.0
+        } else {
+            0.5 + 0.4 * (x - 96) as f32 / 287.0
+        }
+    };
+    let rgba = |rgb: [f32; 3]| {
+        let [r, g, b] = rgb.map(|v| (linear_to_srgb_f32(v) * 65_535.0).round() as u16);
+        Rgba([r, g, b, u16::MAX])
+    };
+    let source = ImageBuffer::from_fn(384, 8, |x, _| rgba([tone(x); 3]));
+    f.set_source(&source.into());
+    f.write_scene_inputs(false, None, swatch, &[]);
+
+    let preserved = ImageBuffer::from_fn(384, 8, |x, _| {
+        let t = x as f32 / 383.0;
+        rgba(
+            [
+                factor[0] * (0.97 + 0.06 * t),
+                factor[1],
+                factor[2] * (1.04 - 0.08 * t),
+            ]
+            .map(|c| c * tone(x)),
+        )
+    });
+    preserved.save(f.rendered()).unwrap();
+    f.refresh_author();
+    let qa = f.qa();
+    assert!(qa.passed, "{:?}", qa.hard_gate_failures);
+
+    let flattened = ImageBuffer::from_fn(384, 8, |x, _| {
+        rgba(factor.map(|c| c * if x < 96 { 0.45 } else { tone(x) }))
+    });
+    flattened.save(f.rendered()).unwrap();
+    f.refresh_author();
+    let qa = f.qa();
+    assert!(!qa.passed);
+    assert!(
+        qa.hard_gate_failures
+            .iter()
+            .any(|f| f.code == DefectCode::CropAlignmentFailed
+                && f.severity == colorizer_ir::FindingSeverity::HardFail),
+        "{:?}",
+        qa.hard_gate_failures
+    );
+}
+
+use colorcore_rs::{MaskBuffers, linear_to_srgb_f32, relative_luminance, srgb_u8_to_linear};
 use colorizer_ir::{
     CharacterState, ColorBible, ColorLayer, ColorMode, ColorSwatch, DefectCode, MaskCoverageStats,
     MaskSet, Page, PageClassification, PageId, Project, RelativeWorkPath, ReviewLedger, ReviewMode,
@@ -190,6 +243,7 @@ impl Fixture {
                 kind: SourceKind::SingleImage,
                 original_name: "one.png".into(),
                 page_count: 1,
+                chapter_metadata: None,
             },
             "1.0.0",
         )
@@ -240,54 +294,64 @@ impl Fixture {
         fixture
     }
 
-    fn set_source(&mut self, source: &RgbaImage) {
+    fn set_source(&mut self, source: &image::DynamicImage) {
         source
             .save(self.root.path().join("originals/one.png"))
             .unwrap();
         let path = self.root.path().join("source/p1.png");
         source.save(&path).unwrap();
         let digest = Sha256Digest::from_file(path).unwrap();
-        self.project.pages[0].canonical_sha256 = digest.clone();
-        self.project.pages[0].original_sha256 = digest;
+        let page = &mut self.project.pages[0];
+        page.canonical_sha256 = digest.clone();
+        page.original_sha256 = digest;
+        (page.width, page.height) = (source.width(), source.height());
+        page.bit_depth = source.color().bits_per_pixel() as u8 / 4;
     }
 
     fn write_inputs(&self, all_protected: bool) {
-        self.write_scene_inputs(all_protected, 0, [255; 3], &[]);
+        self.write_scene_inputs(all_protected, Some(0), [255; 3], &[]);
     }
 
     fn write_scene_inputs(
         &self,
         all_protected: bool,
-        ink_x: u32,
+        ink_x: Option<u32>,
         swatch: [u8; 3],
         lighting: &[colorizer_ir::SceneLightingOverride],
     ) {
         let page = &self.project.pages[0];
+        let (width, height) = (page.width, page.height);
+        let pixels = width * height;
+        let n = pixels as usize;
         let mut masks = MaskBuffers {
-            width: 12,
-            height: 8,
-            p: vec![0; 96],
-            e: vec![255; 96],
-            u: vec![0; 96],
-            a: vec![255; 96],
-            r: vec![1; 96],
+            width,
+            height,
+            p: vec![0; n],
+            e: vec![255; n],
+            u: vec![0; n],
+            a: vec![255; n],
+            r: vec![1; n],
         };
-        for i in 0..96 {
-            if i % 12 == ink_x as usize || all_protected {
+        for i in 0..n {
+            if Some(i as u32 % width) == ink_x || all_protected {
                 masks.p[i] = 255;
                 masks.e[i] = 0;
                 masks.a[i] = 0;
                 masks.r[i] = 0;
             }
         }
-        let protected = if all_protected { 96 } else { 8 };
+        let protected = if all_protected {
+            pixels
+        } else {
+            u32::from(ink_x.is_some()) * height
+        };
         let coverage = MaskCoverageStats {
-            total_pixels: 96,
-            protected_pixels: protected,
-            editable_pixels: 96 - protected,
+            total_pixels: pixels.into(),
+            protected_pixels: protected.into(),
+            editable_pixels: (pixels - protected).into(),
             uncertain_pixels: 0,
-            protected_ratio: protected as f32 / 96.0,
-            editable_ratio: (96 - protected) as f32 / 96.0,
+            protected_ratio: protected as f32 / pixels as f32,
+            editable_ratio: (pixels - protected) as f32 / pixels as f32,
             uncertain_ratio: 0.0,
         };
         for (name, pixels) in [
@@ -296,12 +360,12 @@ impl Fixture {
             ("u", &masks.u),
             ("a", &masks.a),
         ] {
-            GrayImage::from_raw(12, 8, pixels.clone())
+            GrayImage::from_raw(width, height, pixels.clone())
                 .unwrap()
                 .save(self.root.path().join(format!("masks/{name}.png")))
                 .unwrap();
         }
-        ImageBuffer::<Luma<u16>, _>::from_raw(12, 8, masks.r.clone())
+        ImageBuffer::<Luma<u16>, _>::from_raw(width, height, masks.r.clone())
             .unwrap()
             .save(self.root.path().join("masks/r.png"))
             .unwrap();
@@ -310,9 +374,10 @@ impl Fixture {
             page_id: self.id.clone(),
             revision: 1,
             source_sha256: page.canonical_sha256.clone(),
-            width: 12,
-            height: 8,
+            width,
+            height,
             p_relpath: rel("masks/p.png"),
+            auto_p_relpath: None,
             e_relpath: rel("masks/e.png"),
             u_relpath: rel("masks/u.png"),
             a_relpath: rel("masks/a.png"),
@@ -328,7 +393,12 @@ impl Fixture {
             mask_sha256: Some(ms.mask_sha256.clone()),
             regions: vec![RequiredRegion {
                 label: 1,
-                bounds: [u32::from(ink_x == 0), 0, 11, 8],
+                bounds: [
+                    u32::from(ink_x == Some(0)),
+                    0,
+                    width - u32::from(ink_x.is_some()),
+                    height,
+                ],
                 required: true,
                 resolved: true,
                 character_id: Some("c1".into()),
@@ -398,7 +468,7 @@ impl Fixture {
             page_id: self.id.clone(),
             revision: page.layer_rev.unwrap(),
             mode: ColorMode::RegionFlat,
-            algorithm_version: "1".into(),
+            algorithm_version: colorcore_rs::COMPOSE_ALGORITHM_VERSION.into(),
             source_sha256: page.canonical_sha256.clone(),
             mask_rev: 1,
             palette_rev: 1,

@@ -1,8 +1,63 @@
 use crate::{cli::References, files::*};
 use colorizer_io::{ImportOptions, InputSpec, import_project};
 use colorizer_ir::*;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
+
+const SEARCH_ROUNDS: &str = "references/search-rounds.json";
+const MAX_SEARCH_ROUNDS: usize = 3;
+
+#[derive(Serialize, Deserialize)]
+struct SearchRound {
+    character_id: String,
+    state_id: String,
+    receipt_id: String,
+    completed_utc: String,
+    submission_sha256: Sha256Digest,
+}
+
+fn search_key(character: &str, state: &str) -> ColorizerResult<(String, String)> {
+    Ok((
+        PageId::new(character)?.to_string(),
+        PageId::new(state)?.to_string(),
+    ))
+}
+
+fn record_search_round(
+    rounds: &mut Vec<SearchRound>,
+    (character_id, state_id): (String, String),
+    receipt_id: String,
+    submission_sha256: Sha256Digest,
+) -> ColorizerResult<()> {
+    let matching = |r: &&SearchRound| r.character_id == character_id && r.state_id == state_id;
+    let mut prior = rounds.iter().filter(matching);
+    if let Some(receipt) = prior.find(|r| r.receipt_id == receipt_id) {
+        if receipt.submission_sha256 == submission_sha256 {
+            return Ok(());
+        }
+        return Err(ColorizerError::Conflict(
+            "search round ID already has different evidence".into(),
+        ));
+    }
+    if rounds.iter().filter(matching).count() >= MAX_SEARCH_ROUNDS {
+        return Err(ColorizerError::BudgetExhausted(format!(
+            "reference search rounds for {character_id}:{state_id}"
+        )));
+    }
+    let completed_utc = utc()?;
+    rounds.push(SearchRound {
+        character_id,
+        state_id,
+        receipt_id,
+        completed_utc,
+        submission_sha256,
+    });
+    Ok(())
+}
 
 pub(crate) fn doctor() -> ColorizerResult<Value> {
     let current = std::env::current_dir()?;
@@ -22,6 +77,7 @@ pub(crate) fn import(
     out: &Path,
     pdf_dpi: Option<f32>,
     max_pixels: Option<u64>,
+    reading_direction: Option<crate::cli::ReadingDirection>,
 ) -> ColorizerResult<Value> {
     let input = if input.is_dir() {
         InputSpec::Folder(input)
@@ -45,6 +101,10 @@ pub(crate) fn import(
     };
     let root = WorkRoot::create(out)?;
     let mut options = ImportOptions::default();
+    if let Some(direction) = reading_direction {
+        options.reading_direction = direction.into();
+        options.reading_direction_explicit = true;
+    }
     if let Some(v) = pdf_dpi {
         options.pdf_dpi = v;
     }
@@ -64,13 +124,28 @@ pub(crate) fn references(action: References) -> ColorizerResult<Value> {
     let project_path = match &action {
         References::Discover { project } | References::Ingest { project, .. } => project,
     };
-    let (root, p) = project(project_path)?;
+    let root = open(project_path)?;
     let _lock = root.lock()?;
+    let p = load_project_unlocked(&root)?;
     let mut bank: ReferenceBankFile =
         optional(&path(&root, "references/bank.json")?)?.unwrap_or_default();
+    let mut rounds: Vec<SearchRound> = optional(&path(&root, SEARCH_ROUNDS)?)?.unwrap_or_default();
     let mut briefs = Vec::new();
+    let ingest = matches!(action, References::Ingest { .. });
+    let mut explicit = None;
     let submission = match action {
-        References::Ingest { manifest, .. } => read(&manifest)?,
+        References::Ingest {
+            manifest,
+            record_search_round,
+            search_round_id,
+            ..
+        } => {
+            if let (Some(key), Some(id)) = (record_search_round, search_round_id) {
+                let (character, state) = key.split_once(':').unwrap_or((&key, "default"));
+                explicit = Some((search_key(character, state)?, PageId::new(id)?.to_string()));
+            }
+            read(&manifest)?
+        }
         References::Discover { .. } => {
             let mut records = Vec::new();
             for page in &p.pages {
@@ -124,9 +199,14 @@ pub(crate) fn references(action: References) -> ColorizerResult<Value> {
                     })
                     .map(|c| (c.character_id, c.state_id))
                     .collect();
-                let rounds =
-                    optional(&path(&root, "references/search-rounds.json")?)?.unwrap_or_default();
-                briefs = build_search_briefs(&unresolved, &rounds);
+                let mut counts = BTreeMap::<_, u8>::new();
+                for round in &rounds {
+                    let count = counts
+                        .entry((round.character_id.clone(), round.state_id.clone()))
+                        .or_default();
+                    *count = count.saturating_add(1);
+                }
+                briefs = build_search_briefs(&unresolved, &counts);
             }
             ReferenceSubmission {
                 schema_version: SCHEMA_VERSION,
@@ -135,6 +215,45 @@ pub(crate) fn references(action: References) -> ColorizerResult<Value> {
         }
     };
     let added = ingest_references(&root, &mut bank, &submission)?;
-    crate::files::json(&root, "references/bank.json", &bank)?;
+    if ingest {
+        let initial = rounds.len();
+        let digest = Sha256Digest::from_bytes(&serde_json::to_vec(&submission)?);
+        let targets = added
+            .iter()
+            .filter_map(|record| {
+                record.character_id.as_deref().map(|character| {
+                    search_key(character, record.state_id.as_deref().unwrap_or("default"))
+                })
+            })
+            .collect::<ColorizerResult<BTreeSet<_>>>()?;
+        if let Some((key, id)) = &explicit {
+            let already_recorded = !submission.records.is_empty()
+                && rounds.iter().any(|r| {
+                    r.character_id == key.0 && r.state_id == key.1 && r.submission_sha256 == digest
+                });
+            if !already_recorded
+                || rounds
+                    .iter()
+                    .any(|r| r.character_id == key.0 && r.state_id == key.1 && r.receipt_id == *id)
+            {
+                record_search_round(&mut rounds, key.clone(), id.clone(), digest.clone())?;
+            }
+        }
+        for key in targets {
+            if explicit
+                .as_ref()
+                .is_none_or(|(explicit, _)| *explicit != key)
+            {
+                record_search_round(&mut rounds, key, digest.to_string(), digest.clone())?;
+            }
+        }
+        if rounds.len() != initial {
+            // Write receipts first so retry can finish a bank update without spending again.
+            crate::files::json(&root, SEARCH_ROUNDS, &rounds)?;
+        }
+    }
+    if !added.is_empty() || !path(&root, "references/bank.json")?.exists() {
+        crate::files::json(&root, "references/bank.json", &bank)?;
+    }
     Ok(json!({"added":added,"reference_count":bank.records.len(),"search_briefs":briefs}))
 }

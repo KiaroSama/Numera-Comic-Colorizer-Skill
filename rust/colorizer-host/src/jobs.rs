@@ -220,6 +220,36 @@ pub(crate) fn read_history(
     }
     Ok(history)
 }
+pub(crate) fn validate_job_source(
+    root: &WorkRoot,
+    project: &Project,
+    job: &RenderJobRequest,
+) -> ColorizerResult<()> {
+    let page = project
+        .pages
+        .iter()
+        .find(|p| p.page_id == job.page_id)
+        .ok_or_else(|| ColorizerError::Conflict("job page no longer exists".into()))?;
+    let reason = "canonical source integrity check failed";
+    let digest = root
+        .resolve(&page.canonical_relpath)
+        .and_then(Sha256Digest::from_file);
+    match digest {
+        Ok(actual) if actual == page.canonical_sha256 && actual == job.source_sha256 => Ok(()),
+        Ok(_) => Err(ColorizerError::DigestMismatch(format!(
+            "{reason}: {}",
+            page.page_id
+        ))),
+        Err(ColorizerError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Err(
+            ColorizerError::MissingArtifact(format!("{reason}: {} is missing", page.page_id)),
+        ),
+        Err(error) => Err(ColorizerError::Conflict(format!(
+            "{reason}: {}: {error}",
+            page.page_id
+        ))),
+    }
+}
+
 pub(crate) fn stale_job_context(
     project: &Project,
     job: &RenderJobRequest,
@@ -270,6 +300,7 @@ pub fn begin_attempt(
     let _lock = root.lock()?;
     let project = load_project_unlocked(root)?;
     let job = read_request(root, job_id)?;
+    validate_job_source(root, &project, &job)?;
     if let Some((_, error)) = stale_job_context(&project, &job) {
         return Err(error);
     }
@@ -292,6 +323,7 @@ pub fn begin_attempt(
         &history,
     )?;
     history.push(attempt.clone());
+    write_json(&path(root, "host-capabilities.json")?, caps, true)?;
     write_json(&history_path(root, job_id)?, &history, true)?;
     Ok(attempt)
 }

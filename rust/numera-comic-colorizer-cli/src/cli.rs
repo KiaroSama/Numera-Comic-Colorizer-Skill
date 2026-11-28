@@ -27,6 +27,8 @@ pub enum Command {
         pdf_dpi: Option<f32>,
         #[arg(long)]
         max_pixels: Option<u64>,
+        #[arg(long, value_enum, value_name = "ltr|rtl")]
+        reading_direction: Option<ReadingDirection>,
     },
     References {
         #[command(subcommand)]
@@ -135,6 +137,21 @@ pub enum Command {
         target: PathBuf,
     },
 }
+#[derive(Clone, Copy, ValueEnum)]
+pub enum ReadingDirection {
+    Ltr,
+    Rtl,
+}
+
+impl From<ReadingDirection> for colorizer_io::ReadingDirection {
+    fn from(value: ReadingDirection) -> Self {
+        match value {
+            ReadingDirection::Ltr => Self::LeftToRight,
+            ReadingDirection::Rtl => Self::RightToLeft,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 pub enum References {
     Discover {
@@ -146,6 +163,14 @@ pub enum References {
         project: PathBuf,
         #[arg(long)]
         manifest: PathBuf,
+        #[arg(long, value_name = "CHARACTER[:STATE]", requires = "search_round_id")]
+        record_search_round: Option<String>,
+        #[arg(
+            long,
+            requires = "record_search_round",
+            help = "Stable ID for a completed search submission"
+        )]
+        search_round_id: Option<String>,
     },
 }
 #[derive(Subcommand)]
@@ -227,6 +252,10 @@ pub enum Jobs {
 }
 #[derive(Subcommand)]
 pub enum Qa {
+    Repair {
+        #[arg(long)]
+        project: PathBuf,
+    },
     Check {
         #[arg(long)]
         project: PathBuf,

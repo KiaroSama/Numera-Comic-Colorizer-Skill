@@ -30,6 +30,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Status failed.' }
 
 Give `import --out` the project base directory; the CLI creates `work/` inside it. Use `--project $ProjectFile` for later steps. Use `--json` for machine output and read diagnostics separately.
 
+Use `import --reading-direction ltr` or `--reading-direction rtl` to override the direction. Otherwise import reads `ComicInfo.xml` from a CBZ, CBR, or folder, and `<Manga>YesAndRightToLeft</Manga>` selects right-to-left.
+
 ## Six stages, seven roles
 
 | Stage | Role | Required handoff |
@@ -42,13 +44,13 @@ Give `import --out` the project base directory; the CLI creates `work/` inside i
 | 5b | Targeted Color Defect Repair Agent | Change only failed regions and affected dependencies within the repair budget. Return changed artifacts to 5a; never approve own repair |
 | 6 | Final Continuity & Delivery Agent | Verify current QA and review receipts, inspect continuity, and run `qa package` on the export. Never waive failures |
 
-[Workflow and prompts](references/multi-agent-workflow.md) defines the handoffs. When no repair is needed, record that 5b had no input. Do not claim independent review if the same agent performed separate role passes.
+[Workflow and prompts](references/multi-agent-workflow.md) defines the handoffs. Record completed searches with `references ingest --record-search-round <CHARACTER[:STATE]> --search-round-id <ID>` and keep the receipts on resume. Use `qa repair` or `repair plan` to plan fixes; `qa check` records the round once it validates a new post-repair render. If no repair is needed, record that 5b had no input. Do not claim independent review if a single agent performed separate role passes.
 
 ## Delivery quality
 
 Use `export --quality lossless` (the default) for lossless PNG folders, CBZ, or Flate-compressed raster PDF. The optional pure Rust JPEG levels are `very-low` (50), `low` (68), `medium` (82), and `high` (92). They write `.jpg` pages in folders or CBZ, or `DCTDecode` raster streams in PDF. They affect only delivery files. Leave `work/originals/` and `work/rendered/` untouched. `preview` is a lossless PNG folder and has no `--quality` flag.
 
-Run `qa package` on the delivery. It detects the encoding and verifies exact decoded pixels for lossless exports (`lossless_verified: true`). For JPEG exports it checks page count, natural order, exact dimensions, valid decoding, and bounded RGB fidelity (`lossless_verified: false`). Report the result without claiming exact equality for JPEG.
+Run `qa package` on the delivery. It verifies exact decoded pixels for lossless exports (`lossless_verified: true`) and checks decoded RGB fidelity for JPEG (`lossless_verified: false`). It checks chapter metadata in CBZ and page geometry in raster PDF, including the visible crop and image placement.
 
 ## What blocks publication
 

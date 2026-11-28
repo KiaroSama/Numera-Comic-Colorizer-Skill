@@ -164,7 +164,27 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 18446744073709551615
+        },
+        "chapter_metadata": {
+          "$ref": "#/$defs/chapter_metadata"
         }
+      }
+    },
+    "chapter_metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Chapter fields imported from ComicInfo.xml.",
+      "properties": {
+        "title": { "type": ["string", "null"] },
+        "series": { "type": ["string", "null"] },
+        "number": { "type": ["string", "null"] },
+        "volume": { "type": ["string", "null"] },
+        "summary": { "type": ["string", "null"] },
+        "writer": { "type": ["string", "null"] },
+        "penciller": { "type": ["string", "null"] },
+        "colorist": { "type": ["string", "null"] },
+        "language_iso": { "type": ["string", "null"] },
+        "manga": { "type": ["string", "null"] }
       }
     },
     "pdf_transform": {
@@ -200,6 +220,13 @@
           ],
           "items": false,
           "minItems": 4
+        },
+        "crop_box": {
+          "description": "Effective visible rectangle [x0, y0, x1, y1] in PDF points.",
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 4,
+          "maxItems": 4
         },
         "rotation_deg": {
           "type": "integer",

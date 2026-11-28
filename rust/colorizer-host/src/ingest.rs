@@ -1,5 +1,5 @@
 use crate::{
-    jobs::{history_path, read_history, read_request, stale_job_context},
+    jobs::{history_path, read_history, read_request, stale_job_context, validate_job_source},
     store::*,
 };
 use colorizer_ir::*;
@@ -21,6 +21,9 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
     else {
         return Ok(quarantine("result does not match the active attempt"));
     };
+    if let Err(error) = validate_job_source(root, &project, &job) {
+        return Ok(quarantine(&error.to_string()));
+    }
     let attempt = &history[last];
     let finalized = attempt.state == JobState::Accepted
         || project
@@ -234,6 +237,89 @@ pub fn load_eligible_candidate(
             })
     }))
 }
+/// Verify the successful original used by a current render. Hold the workspace lock.
+pub fn verify_render_ingestion(
+    root: &WorkRoot,
+    project: &Project,
+    job: &RenderJobRequest,
+    capabilities: &HostCapabilities,
+) -> ColorizerResult<ValidatedCandidate> {
+    job.validate()?;
+    let job_id = &job.render_job_id;
+    validate_job_source(root, project, job)?;
+    if let Some((_, error)) = stale_job_context(project, job) {
+        return Err(error);
+    }
+    let history = read_history(root, job)?;
+    let attempt = history
+        .last()
+        .ok_or_else(|| ColorizerError::MissingArtifact("host attempt".into()))?;
+    let mut state = JobState::AwaitingHostRender;
+    let mut succeeded = false;
+    if attempt.capabilities != *capabilities
+        || attempt.events.first().is_none_or(|e| e.state != state)
+    {
+        return Err(ColorizerError::Conflict(
+            "host attempt capability or intent mismatch".into(),
+        ));
+    }
+    for event in &attempt.events[1..] {
+        if event.kind != AttemptEventKind::Transition {
+            return Err(ColorizerError::Conflict(
+                "unexpected host attempt event".into(),
+            ));
+        }
+        state.validate_transition(event.state)?;
+        state = event.state;
+        // Ingestion enters Validated only on a successful result, never on Partial.
+        succeeded |= state == JobState::Validated;
+    }
+    if !succeeded
+        || !matches!(
+            state,
+            JobState::Validated
+                | JobState::Composed
+                | JobState::ReviewRequired
+                | JobState::Accepted
+        )
+    {
+        return Err(ColorizerError::Conflict(
+            "no successful host attempt".into(),
+        ));
+    }
+    let active: Option<ValidatedCandidate> = optional_json(&candidate_path(root, job_id)?)?;
+    let archived: Option<ValidatedCandidate> =
+        optional_json(&attempt_candidate_path(root, job_id, &attempt.attempt_id)?)?;
+    if active
+        .as_ref()
+        .zip(archived.as_ref())
+        .is_some_and(|(a, b)| a != b)
+    {
+        return Err(ColorizerError::Conflict(
+            "host candidate receipts disagree".into(),
+        ));
+    }
+    let candidate = active.or(archived).ok_or_else(|| {
+        ColorizerError::MissingArtifact("successful host original receipt".into())
+    })?;
+    let (artifact, digest, _) = verify_artifact(root, &candidate.artifact, job)?;
+    if &candidate.render_job_id != job_id
+        || candidate.attempt_id != attempt.attempt_id
+        || candidate.artifact.role != job.expected_role
+        || candidate.artifact != artifact
+        || candidate.sha256 != digest
+        || !artifact
+            .format
+            .as_ref()
+            .is_some_and(|ext| artifact.relpath.as_str() == format!("candidates/{digest}.{ext}"))
+    {
+        return Err(ColorizerError::DigestMismatch(
+            "validated host original receipt".into(),
+        ));
+    }
+    Ok(candidate)
+}
+
 fn quarantine(reason: &str) -> IngestOutcome {
     IngestOutcome::Quarantined {
         reasons: vec![reason.into()],

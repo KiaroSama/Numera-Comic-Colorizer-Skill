@@ -61,6 +61,15 @@ if P[x] || U[x] || !E[x] {
 
 Final protected-pixel restoration runs in canonical encoded representation after all color math, GPU compute, filtering, or quantization. The invariant applies to `work/rendered/` and to decoded lossless deliveries. JPEG deliveries may change decoded samples; they never replace the approved working pages or the files under `work/originals/`.
 
+## Revision and delivery contracts in v1.0.2
+
+- Composition and review use `compose-v2`. Overlapping 32-, 64-, and 128-pixel windows retain local source shading while allowing bounded smooth variation. CPU composition uses horizontal strips with a default 32 MiB scratch budget separate from inputs and output.
+- Each new mask revision binds `auto_p_relpath` into `mask_sha256`. A semantic edit or justified correction preserves the untouched automatic protection still in `P`. Manual or reviewed protection cannot be removed. Accepted revisions invalidate dependent color, render, and review state.
+- PDF import cross-checks `hayro` and `lopdf` on the effective visible rectangle from direct or inherited `/CropBox` intersected with `/MediaBox`. `PdfTransform.crop_box` stores the crop. Export places the raster in that rectangle, and `qa package` checks `/MediaBox`, `/CropBox`, `/Rotate`, and placement (`cm`) independently.
+- `jobs begin-attempt` and `jobs ingest` hash the current canonical PNG on disk under the workspace lock. A missing, unreadable, or changed source costs no attempt and causes ingestion to quarantine the result without replacing accepted work.
+- CBZ, CBR, and folder imports carry `ComicInfo.xml` chapter metadata. `<Manga>YesAndRightToLeft</Manga>` selects right-to-left if `--reading-direction <ltr|rtl>` is absent. CBZ export writes `<BlackAndWhite>No</BlackAndWhite>` and the delivered `<PageCount>`; `qa package` verifies the metadata.
+- Completed searches and repairs count toward separate three-round limits. `references ingest --record-search-round <CHARACTER[:STATE]> --search-round-id <ID>` records a completed search in `work/references/search-rounds.json`. `qa check` binds a completed repair to the new render in `work/review/<page>.repair-rounds.json`. `qa repair` and `repair plan` alone spend no round. Resume keeps both histories.
+
 ## Export quality
 
 `export --quality` accepts `very-low` (JPEG 50), `low` (JPEG 68), `medium` (JPEG 82), `high` (JPEG 92), and `lossless` (default). Lossless delivery uses PNG folders, CBZ, or Flate-compressed raster PDF. For the four JPEG levels, the pure Rust encoder writes `.jpg` pages in folders and CBZ or `DCTDecode` raster streams in PDF. `preview` has no quality option and writes a lossless PNG folder.
@@ -69,7 +78,9 @@ Final protected-pixel restoration runs in canonical encoded representation after
 
 ## Acceptance matrix
 
-These cases define the expected behavior. The offline evaluation command is `cargo run --locked -p xtask -- evaluate --offline`. For optional live results, use `cargo run --locked -p xtask -- evaluate --live-results <manifest>`. Neither command requires a `.cargo/config.toml` alias. See [verification](verification.md) for results and pending checks.
+Run the offline cases with `cargo run --locked -p xtask -- evaluate --offline`. For live evidence, use `cargo run --locked -p xtask -- evaluate --live-results <manifest>`. See [verification](verification.md) for recorded results.
+
+Live evaluation reports `local_export` separately from `host_ingestion`. Host ingestion requires persisted `host-capabilities.json`, the current job and attempt, `is_original: true`, `ResultOutcome::Succeeded`, and exact hashes tying the original to the source and approved render. It reports `provider_attribution: host_attested_not_authenticated` when that evidence passes. A valid local export with no host jobs leaves `A22` at `pending_live_host`.
 
 | Case | Scenario | Required result |
 | --- | --- | --- |

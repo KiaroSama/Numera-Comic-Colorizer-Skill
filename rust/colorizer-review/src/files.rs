@@ -155,6 +155,27 @@ pub(crate) fn mask_buffers(root: &WorkRoot, masks: &MaskSet) -> ColorizerResult<
     Ok(out)
 }
 
+pub(crate) fn auto_protection(
+    root: &WorkRoot,
+    page: &Page,
+    masks: &MaskSet,
+) -> ColorizerResult<Option<Vec<u8>>> {
+    let Some(relative) = &masks.auto_p_relpath else {
+        return Ok(None);
+    };
+    let expected = RelativeWorkPath::new(format!(
+        "masks/{}-{}-{}-auto-p.png",
+        page.page_id, masks.revision, masks.mask_sha256
+    ))?;
+    if relative != &expected {
+        return Err(invalid("mask automatic protection path is stale"));
+    }
+    match png(&root.resolve(relative)?, (masks.width, masks.height))? {
+        DynamicImage::ImageLuma8(img) => Ok(Some(img.into_raw())),
+        _ => Err(invalid("automatic protection mask must be grayscale PNG8")),
+    }
+}
+
 pub(crate) fn ordered_digest(values: &[Sha256Digest]) -> ColorizerResult<Sha256Digest> {
     Ok(Sha256Digest::from_bytes(&serde_json::to_vec(values)?))
 }

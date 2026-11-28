@@ -6,7 +6,7 @@ pub use colorcore_rs::MaskBuffers;
 use colorizer_ir::{
     ColorizerError, ColorizerResult, DefectCode, DefectFinding, FindingSeverity, MaskCoverageStats,
     MaskSet, Page, RelativeWorkPath, ReviewLedger, ReviewVerdict, SCHEMA_VERSION, Sha256Digest,
-    WorkRoot,
+    WorkRoot, mask_digest,
 };
 use image::{DynamicImage, GenericImageView, ImageFormat, Rgba};
 use serde::{Deserialize, Serialize};
@@ -49,19 +49,19 @@ fn counts(buffers: &MaskBuffers, n: usize) -> MaskCoverageStats {
         uncertain_ratio: ratio(u),
     }
 }
-fn digest(page: &Page, revision: u64, buffers: &MaskBuffers) -> ColorizerResult<Sha256Digest> {
-    let pixel_hashes =
-        [&buffers.p, &buffers.e, &buffers.u, &buffers.a].map(|mask| Sha256Digest::from_bytes(mask));
-    let labels: Vec<_> = buffers.r.iter().flat_map(|v| v.to_le_bytes()).collect();
-    Ok(Sha256Digest::from_bytes(&serde_json::to_vec(&(
-        &page.page_id,
-        &page.canonical_sha256,
+fn digest(
+    page: &Page,
+    revision: u64,
+    buffers: &MaskBuffers,
+    auto_p: Option<&[u8]>,
+) -> ColorizerResult<Sha256Digest> {
+    mask_digest(
+        page,
         revision,
-        buffers.width,
-        buffers.height,
-        pixel_hashes,
-        Sha256Digest::from_bytes(&labels),
-    ))?))
+        [&buffers.p, &buffers.e, &buffers.u, &buffers.a],
+        &buffers.r,
+        auto_p,
+    )
 }
 fn coverage_finding(page: &Page, actual: f32, floor: f32, regions: &mut RegionMap) {
     if page.classification != colorizer_ir::PageClassification::Colored && actual < floor {
@@ -121,14 +121,16 @@ fn persist(root: &WorkRoot, relative: &RelativeWorkPath, bytes: Vec<u8>) -> Colo
 fn save(
     page: &Page,
     buffers: &MaskBuffers,
+    auto_p: &[u8],
     revision: u64,
     regions: &RegionMap,
     root: &WorkRoot,
 ) -> ColorizerResult<MaskSet> {
     let n = buffers.validate().map_err(|e| invalid(e.to_string()))?;
-    let mask_sha256 = digest(page, revision, buffers)?;
-    let [p, e, u, a, r] =
-        ["p", "e", "u", "a", "r"].map(|name| mask_path(page, revision, &mask_sha256, name));
+    let mask_sha256 = digest(page, revision, buffers, Some(auto_p))?;
+    let [p, e, u, a, r, auto_path] = ["p", "e", "u", "a", "r", "auto-p"]
+        .map(|name| mask_path(page, revision, &mask_sha256, name));
+    let auto_path = auto_path?;
     let masks = MaskSet {
         schema_version: SCHEMA_VERSION,
         page_id: page.page_id.clone(),
@@ -137,6 +139,7 @@ fn save(
         width: page.width,
         height: page.height,
         p_relpath: p?,
+        auto_p_relpath: Some(auto_path.clone()),
         e_relpath: e?,
         u_relpath: u?,
         a_relpath: a?,
@@ -144,14 +147,15 @@ fn save(
         coverage: counts(buffers, n),
         mask_sha256,
     };
-    validate_masks(page, &masks, buffers, regions)?;
+    validate_mask_shape(page, &masks, buffers, regions)?;
     for (path, bytes) in [
-        (&masks.p_relpath, &buffers.p),
-        (&masks.e_relpath, &buffers.e),
-        (&masks.u_relpath, &buffers.u),
-        (&masks.a_relpath, &buffers.a),
+        (&masks.p_relpath, buffers.p.as_slice()),
+        (&masks.e_relpath, buffers.e.as_slice()),
+        (&masks.u_relpath, buffers.u.as_slice()),
+        (&masks.a_relpath, buffers.a.as_slice()),
+        (&auto_path, auto_p),
     ] {
-        let image = crate::classify::mask_image(page.width, page.height, bytes.clone())
+        let image = crate::classify::mask_image(page.width, page.height, bytes.to_vec())
             .ok_or_else(|| invalid("mask raster dimensions"))?;
         persist(root, path, png(&DynamicImage::ImageLuma8(image))?)?;
     }
@@ -283,12 +287,27 @@ pub fn build_masks(
         .unwrap_or_default()
         .checked_add(1)
         .ok_or_else(|| ColorizerError::BudgetExhausted("mask revisions".into()))?;
-    let masks = save(page, &buffers, revision, &regions, root)?;
+    let masks = save(page, &buffers, &buffers.p, revision, &regions, root)?;
     record_metadata(root, &masks, true, None)?;
     Ok((masks, buffers, regions))
 }
 
 pub fn validate_masks(
+    page: &Page,
+    masks: &MaskSet,
+    buffers: &MaskBuffers,
+    regions: &RegionMap,
+    root: &WorkRoot,
+) -> ColorizerResult<()> {
+    validate_mask_shape(page, masks, buffers, regions)?;
+    let auto_p = load_auto_protection(page, masks, root)?;
+    if masks.mask_sha256 != digest(page, masks.revision, buffers, auto_p.as_deref())? {
+        return Err(ColorizerError::DigestMismatch("mask pixels".into()));
+    }
+    Ok(())
+}
+
+fn validate_mask_shape(
     page: &Page,
     masks: &MaskSet,
     buffers: &MaskBuffers,
@@ -308,12 +327,8 @@ pub fn validate_masks(
     {
         return Err(invalid("mask identity or dimensions"));
     }
-    if masks.coverage != counts(buffers, n)
-        || masks.mask_sha256 != digest(page, masks.revision, buffers)?
-    {
-        return Err(ColorizerError::DigestMismatch(
-            "mask coverage or pixels".into(),
-        ));
+    if masks.coverage != counts(buffers, n) {
+        return Err(ColorizerError::DigestMismatch("mask coverage".into()));
     }
     validate_paths(page, masks)?;
     if census(buffers)? != regions.regions {
@@ -337,6 +352,47 @@ fn validate_paths(page: &Page, masks: &MaskSet) -> ColorizerResult<()> {
         }
     }
     Ok(())
+}
+
+fn load_mask_raster(
+    page: &Page,
+    root: &WorkRoot,
+    relative: &RelativeWorkPath,
+) -> ColorizerResult<DynamicImage> {
+    let path = root.resolve(relative)?;
+    let mut decoder = image::ImageReader::with_format(
+        std::io::BufReader::new(fs::File::open(path)?),
+        ImageFormat::Png,
+    );
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(page.width);
+    limits.max_image_height = Some(page.height);
+    decoder.limits(limits);
+    let image = decoder.decode().map_err(|e| invalid(e.to_string()))?;
+    if image.dimensions() != (page.width, page.height) {
+        return Err(invalid("mask artifact dimensions"));
+    }
+    Ok(image)
+}
+
+/// Loads the optional revision-bound, 8-bit automatic protection plane.
+pub fn load_auto_protection(
+    page: &Page,
+    masks: &MaskSet,
+    root: &WorkRoot,
+) -> ColorizerResult<Option<Vec<u8>>> {
+    let Some(path) = &masks.auto_p_relpath else {
+        return Ok(None);
+    };
+    if path != &mask_path(page, masks.revision, &masks.mask_sha256, "auto-p")? {
+        return Err(invalid("invalid automatic protection artifact binding"));
+    }
+    let DynamicImage::ImageLuma8(image) = load_mask_raster(page, root, path)? else {
+        return Err(invalid(
+            "automatic protection must be an 8-bit grayscale PNG",
+        ));
+    };
+    Ok(Some(image.into_raw()))
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -387,22 +443,7 @@ pub fn apply_mask_revision_with_options(
         return Err(invalid("mask revision source identity"));
     }
     validate_paths(page, current)?;
-    let load = |relative: &RelativeWorkPath| -> ColorizerResult<DynamicImage> {
-        let path = root.resolve(relative)?;
-        let mut decoder = image::ImageReader::with_format(
-            std::io::BufReader::new(fs::File::open(path)?),
-            ImageFormat::Png,
-        );
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(page.width);
-        limits.max_image_height = Some(page.height);
-        decoder.limits(limits);
-        let image = decoder.decode().map_err(|e| invalid(e.to_string()))?;
-        if image.dimensions() != (page.width, page.height) {
-            return Err(invalid("mask artifact dimensions"));
-        }
-        Ok(image)
-    };
+    let load = |relative| load_mask_raster(page, root, relative);
     let prior = MaskBuffers {
         width: page.width,
         height: page.height,
@@ -413,42 +454,65 @@ pub fn apply_mask_revision_with_options(
         r: load(&current.r_relpath)?.into_luma16().into_raw(),
     };
     let n = prior.validate().map_err(|e| invalid(e.to_string()))?;
-    if digest(page, current.revision, &prior)? != current.mask_sha256
+    let auto_p = load_auto_protection(page, current, root)?;
+    if digest(page, current.revision, &prior, auto_p.as_deref())? != current.mask_sha256
         || counts(&prior, n) != current.coverage
     {
         return Err(ColorizerError::DigestMismatch(
             "current mask revision".into(),
         ));
     }
+    let mut auto_p = match auto_p {
+        Some(bytes) => bytes,
+        None => {
+            let metadata = read_optional(root, &metadata_path(current)?, 32 * 1024)?;
+            let automatic = metadata
+                .as_deref()
+                .map(serde_json::from_slice::<MaskMetadata<'_>>)
+                .transpose()?
+                .is_some_and(|meta| {
+                    meta.automatic_proposal && meta.mask_sha256 == current.mask_sha256
+                });
+            if automatic {
+                prior.p.clone()
+            } else {
+                vec![0; n]
+            }
+        }
+    };
+    let reviewed = protection_reviewed(page, current, root)?;
     let reason = options
         .reason
         .map(str::trim)
         .filter(|reason| !reason.is_empty());
+    // Confirmed pixels stay locked after the page's review revision is cleared.
+    for ((&was, &now), auto) in prior.p.iter().zip(&override_mask.p).zip(&mut auto_p) {
+        if was != 0 && now == 0 {
+            if reviewed {
+                return Err(ColorizerError::Conflict(
+                    "confirmed or unverified protection cannot be removed".into(),
+                ));
+            }
+            if !options.allow_false_positive_removal || reason.is_none() {
+                return Err(ColorizerError::Conflict(
+                    "removing proposed protection requires an explicit correction and reason"
+                        .into(),
+                ));
+            }
+            if *auto == 0 {
+                return Err(ColorizerError::Conflict(
+                    "confirmed or unverified protection cannot be removed".into(),
+                ));
+            }
+        }
+        if reviewed || now == 0 {
+            *auto = 0;
+        } else if *auto != 0 {
+            *auto = 255;
+        }
+    }
     if reason.is_some_and(|reason| reason.len() > 4096) {
         return Err(invalid("mask revision reason exceeds 4096 bytes"));
-    }
-    if prior
-        .p
-        .iter()
-        .zip(&override_mask.p)
-        .any(|(&was, &now)| was != 0 && now == 0)
-    {
-        if !options.allow_false_positive_removal || reason.is_none() {
-            return Err(ColorizerError::Conflict(
-                "removing proposed protection requires an explicit correction and reason".into(),
-            ));
-        }
-        let metadata = read_optional(root, &metadata_path(current)?, 32 * 1024)?;
-        let automatic = metadata
-            .as_deref()
-            .map(serde_json::from_slice::<MaskMetadata<'_>>)
-            .transpose()?
-            .is_some_and(|meta| meta.automatic_proposal && meta.mask_sha256 == current.mask_sha256);
-        if !automatic || protection_reviewed(page, current, root)? {
-            return Err(ColorizerError::Conflict(
-                "confirmed or unverified protection cannot be removed".into(),
-            ));
-        }
     }
     let revision = current
         .revision
@@ -465,7 +529,7 @@ pub fn apply_mask_revision_with_options(
         ProtectionPolicy::default().min_editable_ratio,
         &mut regions,
     );
-    let masks = save(page, &override_mask, revision, &regions, root)?;
+    let masks = save(page, &override_mask, &auto_p, revision, &regions, root)?;
     record_metadata(root, &masks, false, reason)?;
     page.mask_rev = Some(revision);
     page.invalidate_color();

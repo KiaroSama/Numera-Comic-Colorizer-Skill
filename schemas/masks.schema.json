@@ -48,6 +48,9 @@
     "p_relpath": {
       "$ref": "#/$defs/relative_path"
     },
+    "auto_p_relpath": {
+      "$ref": "#/$defs/relative_path"
+    },
     "e_relpath": {
       "$ref": "#/$defs/relative_path"
     },

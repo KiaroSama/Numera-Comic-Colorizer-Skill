@@ -1,8 +1,8 @@
 use crate::{
     images::{self, MAX_PAGE_BYTES, MAX_PIXELS, read_file},
-    invalid,
+    invalid, metadata,
     package::{PackageReport, verify_at},
-    pdf::page_geometry,
+    pdf::export_transform,
 };
 use colorizer_ir::{
     ColorizerError, ColorizerResult, Page, PageClassification, Project, RelativeWorkPath,
@@ -211,6 +211,11 @@ fn write_export(
                     .map_err(|e| invalid(format!("CBZ write: {e}")))?;
                 zip.write_all(&bytes)?;
             }
+            if let Some(xml) = metadata::export(project)? {
+                zip.start_file(metadata::NAME, options)
+                    .map_err(|e| invalid(format!("CBZ write: {e}")))?;
+                zip.write_all(xml.as_bytes())?;
+            }
             zip.finish()
                 .map_err(|e| invalid(format!("CBZ finish: {e}")))?
                 .sync_all()?;
@@ -256,21 +261,33 @@ fn write_pdf(project: &Project, root: &WorkRoot, quality: Option<u8>) -> Coloriz
         let (w, h) = (image.width(), image.height());
         let image_ref = refs.bump();
         let content_ref = refs.bump();
-        let geometry = page_geometry(page);
-        let [x0, y0, x1, y1] = geometry.media_box;
+        let geometry = export_transform(page);
+        let [mx0, my0, mx1, my1] = geometry.media_box;
+        let [x0, y0, x1, y1] = geometry.effective_box();
         let mut out = pdf.page(page_ref);
         out.parent(tree)
-            .media_box(Rect::new(x0, y0, x1, y1))
+            .media_box(Rect::new(mx0, my0, mx1, my1))
             .contents(content_ref);
-        if geometry.rotation != 0 {
-            out.rotate(geometry.rotation);
+        if geometry.crop_box.is_some() {
+            out.crop_box(Rect::new(x0, y0, x1, y1));
+        }
+        if geometry.rotation_deg != 0 {
+            out.rotate(i32::from(geometry.rotation_deg));
         }
         out.resources().x_objects().pair(Name(b"Scan"), image_ref);
         out.finish();
+        let (width_pt, height_pt) = (x1 - x0, y1 - y0);
+        // Undo the rotation in the imported raster before the viewer applies /Rotate.
+        let matrix = match geometry.rotation_deg {
+            90 => [0.0, height_pt, -width_pt, 0.0, x1, y0],
+            180 => [-width_pt, 0.0, 0.0, -height_pt, x1, y1],
+            270 => [0.0, -height_pt, width_pt, 0.0, x0, y1],
+            _ => [width_pt, 0.0, 0.0, height_pt, x0, y0],
+        };
         let mut placement = Content::new();
         placement
             .save_state()
-            .transform(geometry.matrix)
+            .transform(matrix)
             .x_object(Name(b"Scan"))
             .restore_state();
         pdf.stream(content_ref, &placement.finish());

@@ -11,8 +11,9 @@ use colorizer_io::{
     verify_package,
 };
 use colorizer_ir::{
-    IngestOutcome, JobState, RelativeWorkPath, RenderJobResult, Sha256Digest, WorkRoot,
-    load_project,
+    CapabilitySupport, ColorLayer, ColorMode, HostCapabilities, IngestOutcome, JobState, Project,
+    RelativeWorkPath, RenderJobRequest, RenderJobResult, SCHEMA_VERSION, Sha256Digest, WorkRoot,
+    load_project, load_project_unlocked,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -279,10 +280,95 @@ struct LiveArtifact {
     height: u32,
 }
 
-fn live(path: &Path) -> Result<String> {
+const LOCAL_EXPORT: &str =
+    "Rendered digests, dimensions, preservation QA, review and final package verified locally.";
+const HOST_ATTESTED: &str = "Verified source-bound original ingestion. External provider execution is host-attested and is not independently authenticated.";
+
+#[derive(Serialize)]
+struct LiveEvidence {
+    status: &'static str,
+    local_export: &'static str,
+    host_ingestion: &'static str,
+    provider_attribution: &'static str,
+    evidence: String,
+}
+
+fn host_ingestion(root: &WorkRoot, project: &Project) -> Result<()> {
+    let _lock = root.lock()?;
+    if load_project_unlocked(root)? != *project {
+        return Err("project changed during evaluation".into());
+    }
+    let caps: HostCapabilities = read_json(&local(root.path(), "host-capabilities.json")?)?;
+    require(
+        caps.schema_version == SCHEMA_VERSION
+            && !caps.tool_identity.trim().is_empty()
+            && !caps.schema_evidence.trim().is_empty()
+            && caps.observed_utc.ends_with('Z')
+            && caps.original_retrieval == CapabilitySupport::Supported,
+        "invalid host capability snapshot or original retrieval not supported",
+    )?;
+    for entry in fs::read_dir(local(root.path(), "jobs")?)? {
+        let name = entry?.file_name();
+        if let Some(name) = name.to_str().filter(|name| name.ends_with(".json"))
+            && let Ok(file) = local(root.path(), &format!("jobs/{name}"))
+            && let Ok(job) = read_json::<RenderJobRequest>(&file)
+            && (name == format!("{}.json", job.render_job_id)
+                || name == format!("{}.request.json", job.render_job_id))
+            && verify_host_page(root, project, &caps, &job).is_ok()
+        {
+            return Ok(());
+        }
+    }
+    Err("no successful, current host original receipt matches a rendered page".into())
+}
+
+fn verify_host_page(
+    root: &WorkRoot,
+    project: &Project,
+    caps: &HostCapabilities,
+    job: &RenderJobRequest,
+) -> Result<()> {
+    let receipt = colorizer_host::verify_render_ingestion(root, project, job, caps)?;
+    let page = project
+        .pages
+        .iter()
+        .find(|page| page.page_id == job.page_id)
+        .ok_or("unknown host job page")?;
+    let evidence: colorizer_review::RenderEvidence = read_json(&local(
+        root.path(),
+        &format!("rendered/{}.evidence.json", page.page_id),
+    )?)?;
+    let layer: ColorLayer = read_json(&local(
+        root.path(),
+        &format!("layers/{}.json", page.page_id),
+    )?)?;
+    require(
+        job.mode == ColorMode::SmoothField
+            && job.mode == layer.mode
+            && job.crop_rect == [0, 0, page.width, page.height]
+            && job.source_dims == [page.width, page.height]
+            && job.expected_role != colorizer_ir::ArtifactRole::PaletteSheet
+            && [job.mask_rev, job.palette_rev, job.style_rev, job.scene_rev]
+                == [
+                    layer.mask_rev,
+                    layer.palette_rev,
+                    layer.style_rev,
+                    layer.scene_rev,
+                ]
+            && evidence.page_id == page.page_id
+            && Some(evidence.rendered_rev) == page.rendered_rev
+            && evidence.layer_sha256 == layer.layer_sha256
+            && evidence.verified_original
+            && evidence.source_candidate_relpath == Some(receipt.artifact.relpath)
+            && evidence.source_candidate_sha256 == Some(receipt.sha256),
+        "host original does not match current render evidence",
+    )
+}
+
+fn live(path: &Path) -> Result<LiveEvidence> {
     let path = path.canonicalize()?;
-    let base = path.parent().ok_or("live bundle has no parent")?;
     let bundle: LiveBundle = read_json(&path)?;
+    let base = path.parent().ok_or("live bundle has no parent")?;
     let root = WorkRoot::open(local(base, &bundle.project_dir)?)?;
     let project = load_project(&root)?;
     let rendered: std::collections::BTreeSet<_> = project
@@ -317,7 +403,28 @@ fn live(path: &Path) -> Result<String> {
         ),
     )?;
     verify_package(&project, &root, &local(base, &bundle.package)?)?;
-    Ok("Rendered artifact digests and dimensions, current preservation QA and review ledger, and reopened final package verified. Provider attribution is not independently authenticated.".into())
+    let (status, host_ingestion, provider_attribution, detail) =
+        match host_ingestion(&root, &project) {
+            Ok(()) => (
+                "pass",
+                "host_attested_ingestion",
+                "host_attested_not_authenticated",
+                HOST_ATTESTED.into(),
+            ),
+            Err(error) => (
+                "pending_live_host",
+                "insufficient_host_evidence",
+                "not_established",
+                format!("Host ingestion evidence is insufficient: {error}"),
+            ),
+        };
+    Ok(LiveEvidence {
+        status,
+        local_export: "pass",
+        host_ingestion,
+        provider_attribution,
+        evidence: format!("{LOCAL_EXPORT} {detail}"),
+    })
 }
 
 pub(crate) fn run(
@@ -358,17 +465,7 @@ pub(crate) fn run(
                 13..=16 | 26 => raster_evidence(&raster, false),
                 27 => raster_evidence(&raster, true),
                 22 => match evidence_for(&exchange) {
-                    ("pass", mut details) => match &live {
-                        Some(Ok(live_note)) => {
-                            details.push(' ');
-                            details.push_str(live_note);
-                            ("pass", details)
-                        }
-                        _ => {
-                            details.push_str(" Offline thumbnail quarantine passed; actual host behavior is pending.");
-                            ("pending_live_host", details)
-                        }
-                    },
+                    ("pass", details) => live_case(details, live.as_ref()),
                     failed => failed,
                 },
                 _ => (
@@ -386,8 +483,8 @@ pub(crate) fn run(
     }
     let case_failure = counts.get("fail").copied().unwrap_or(0) > 0;
     let live_status = live.as_ref().map(|result| match result {
-        Ok(note) => json!({"status":"pass","evidence":note}),
-        Err(error) => json!({"status":"fail","evidence":error.to_string()}),
+        Ok(report) => json!(report),
+        Err(error) => json!({"status":"fail","local_export":"fail","evidence":error.to_string()}),
     });
     emit(
         &json!({"counts":counts,"cases":evidence,"live":live_status}),
@@ -406,6 +503,22 @@ pub(crate) fn run(
         .all(|v| v),
         "one or more executable evaluations failed",
     )
+}
+
+fn live_case(mut detail: String, live: Option<&Result<LiveEvidence>>) -> (&'static str, String) {
+    detail.push(' ');
+    match live {
+        Some(Ok(report)) => {
+            detail.push_str(&report.evidence);
+            (report.status, detail)
+        }
+        _ => {
+            detail.push_str(
+                "Offline thumbnail quarantine passed; host ingestion evidence is pending.",
+            );
+            ("pending_live_host", detail)
+        }
+    }
 }
 
 fn evidence_for(result: &Result<String>) -> (&'static str, String) {
@@ -427,12 +540,210 @@ fn raster_evidence(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn verifies_cpu_samples() {
-        assert!(super::raster_case(super::Device::Cpu).is_ok());
+    use super::*;
+    use colorizer_ir::{ReviewLedger, ReviewMode, ValidatedCandidate, commit_project};
+    use colorizer_review::{
+        QaPolicy, ReviewPass, build_render_evidence, build_review_pack, check_page, layer_digest,
+        record_review, review_entry, write_render_evidence,
+    };
+
+    fn save(path: impl AsRef<Path>, value: &impl Serialize) -> Result<()> {
+        fs::write(path, serde_json::to_vec(value)?)?;
+        Ok(())
     }
+
+    fn live_fixture(base: &Path, host: bool) -> Result<(WorkRoot, RenderJobRequest)> {
+        let staging = base.join("fixture");
+        colorizer_host::generate_exchange_examples(&staging)?;
+        let fixture = WorkRoot::open(&staging)?;
+        let root = if host {
+            fixture.clone()
+        } else {
+            WorkRoot::create(base.join("offline"))?
+        };
+        let mut project = load_project(&fixture)?;
+        let job = read_json(&staging.join("request.json"))?;
+        let candidate = if host {
+            let result = read_json(&staging.join("result.json"))?;
+            let IngestOutcome::CandidateReady(candidate) =
+                colorizer_host::ingest_result(&root, &result)?
+            else {
+                return Err("fixture ingestion failed".into());
+            };
+            Some(candidate)
+        } else {
+            project.revision = 0;
+            let page = &project.pages[0];
+            for path in [&page.original_relpath, &page.canonical_relpath] {
+                fs::copy(fixture.resolve(path)?, root.resolve(path)?)?;
+            }
+            None
+        };
+
+        let rev = project.revision + 1;
+        project.scene_context_rev = Some(0);
+        let page = &mut project.pages[0];
+        page.layer_rev = Some(rev);
+        page.rendered_rev = Some(rev);
+        page.review_rev = Some(rev);
+        let id = page.page_id.clone();
+        let (w, h) = (page.width, page.height);
+        let pixels = (w * h) as usize;
+        let labels: Vec<u16> = (0..w * h)
+            .map(|i| u16::from(i % w != 0 && i / w != 0))
+            .collect();
+        let e: Vec<u8> = labels.iter().map(|&label| label as u8 * 255).collect();
+        let p = e.iter().map(|&v| 255 - v).collect::<Vec<_>>();
+        let zero = vec![0; pixels];
+        for (name, values) in [("p", &p), ("e", &e), ("u", &zero), ("a", &e)] {
+            image::GrayImage::from_raw(w, h, values.clone())
+                .unwrap()
+                .save(root.path().join(format!("masks/{name}.png")))?;
+        }
+        image::ImageBuffer::<image::Luma<u16>, _>::from_raw(w, h, labels.clone())
+            .unwrap()
+            .save(root.path().join("masks/r.png"))?;
+        let mask_hash = colorizer_ir::mask_digest(page, 1, [&p, &e, &zero, &e], &labels, None)?;
+        save(
+            root.path().join(format!("masks/{id}.json")),
+            &json!({
+                "schema_version": 1, "page_id": id, "revision": 1, "source_sha256": page.canonical_sha256,
+                "width": w, "height": h, "p_relpath": "masks/p.png", "e_relpath": "masks/e.png",
+                "u_relpath": "masks/u.png", "a_relpath": "masks/a.png", "r_relpath": "masks/r.png",
+                "mask_sha256": mask_hash, "coverage": {"total_pixels": pixels, "protected_pixels": w + h - 1,
+                "editable_pixels": (w - 1) * (h - 1), "uncertain_pixels": 0,
+                "protected_ratio": f64::from(w + h - 1) / pixels as f64,
+                "editable_ratio": f64::from((w - 1) * (h - 1)) / pixels as f64, "uncertain_ratio": 0}
+            }),
+        )?;
+        save(
+            root.path().join(format!("masks/{id}.regions.json")),
+            &json!({
+                "schema_version": 1, "page_id": id, "mask_rev": 1, "mask_sha256": mask_hash,
+                "regions": [{"label": 1, "bounds": [1, 1, w - 1, h - 1], "required": true, "resolved": true,
+                    "srgb": [245, 245, 245]}], "findings": [], "bubble_bounds": [], "text_bounds": []
+            }),
+        )?;
+        for (source, dest) in [
+            ("palette.json", "color-bible.json"),
+            ("style.json", "style-lock.json"),
+        ] {
+            fs::copy(staging.join(source), root.path().join(dest))?;
+        }
+        save(
+            root.path().join("scene-context.json"),
+            &json!({"revision": 0, "overrides": []}),
+        )?;
+        let mut layer: ColorLayer = serde_json::from_value(json!({
+            "page_id": id, "revision": rev, "mode": if host { ColorMode::SmoothField } else { ColorMode::RegionFlat },
+            "algorithm_version": colorcore_rs::COMPOSE_ALGORITHM_VERSION, "source_sha256": page.canonical_sha256, "mask_rev": 1,
+            "palette_rev": 1, "style_rev": 1, "scene_rev": 0, "field_relpath": "layers/field.rgb-f32le",
+            "alpha_relpath": "layers/field.alpha", "layer_sha256": Sha256Digest::from_bytes(b"field")
+        }))?;
+        fs::write(root.resolve(&layer.field_relpath)?, vec![0; pixels * 12])?;
+        fs::write(root.resolve(&layer.alpha_relpath)?, zero)?;
+        layer.layer_sha256 = layer_digest(&root, &layer)?;
+        save(root.path().join(format!("layers/{id}.json")), &layer)?;
+        let render = format!("rendered/{id}.png");
+        fs::copy(
+            root.resolve(&page.canonical_relpath)?,
+            root.path().join(&render),
+        )?;
+        let project = commit_project(&root, &project)?;
+        let evidence =
+            build_render_evidence(&project, &root, &id, "author", vec![], candidate.as_ref())?;
+        write_render_evidence(&root, &evidence)?;
+        let qa = check_page(&project, &root, &id, &QaPolicy::builtin()?)?;
+        let pack = build_review_pack(&project, &root, &id, &qa)?;
+        let mut ledger = ReviewLedger {
+            schema_version: 1,
+            run_id: "fixture-review".into(),
+            entries: vec![],
+        };
+        let mut pass = ReviewPass {
+            run_id: "fixture-review",
+            item_id: "",
+            mode: ReviewMode::SequentialRolePass,
+            worker_id: None,
+        };
+        for item in &pack.items {
+            pass.item_id = &item.item_id;
+            ledger
+                .entries
+                .push(review_entry(&project, &root, &id, &pass)?);
+        }
+        record_review(&root, &ledger)?;
+        let spec = ExportSpec {
+            format: ExportFormat::Cbz,
+            quality: Default::default(),
+            path: base.join("fixture.cbz"),
+        };
+        export_project(&project, &root, &spec)?;
+        save(
+            base.join("live.json"),
+            &json!({
+                "project_dir": if host { "fixture" } else { "offline" }, "package": "fixture.cbz",
+                "artifacts": [{ "path": render, "sha256": evidence.rendered_sha256, "width": w, "height": h }]
+            }),
+        )?;
+        Ok((root, job))
+    }
+
+    fn assert_live(base: &Path, expected: &str) -> Result<()> {
+        let result = live(&base.join("live.json"));
+        assert_eq!(live_case(String::new(), Some(&result)).0, expected);
+        assert_eq!(result?.local_export, "pass");
+        Ok(())
+    }
+
     #[test]
-    fn verifies_roundtrip_and_unfinished_export_gate() {
-        assert!(super::io_case().is_ok());
+    fn local_export_without_host_jobs_does_not_pass_a22() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        live_fixture(temp.path(), false)?;
+        assert_live(temp.path(), "pending_live_host")
+    }
+
+    #[test]
+    fn a22_requires_current_successful_original_ingestion() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (root, job) = live_fixture(temp.path(), true)?;
+        assert_live(temp.path(), "pass")?;
+        let job_path = |suffix| {
+            root.path()
+                .join(format!("jobs/{}{suffix}.json", job.render_job_id))
+        };
+        let [request, attempt, active] = ["", ".attempts", ".candidate"].map(job_path);
+        let candidate: ValidatedCandidate = read_json(&active)?;
+        let receipt = job_path(&format!(".{}.candidate", candidate.attempt_id));
+        fs::remove_file(&active)?;
+        assert_live(temp.path(), "pass")?;
+        let mut thumbnail = candidate.clone();
+        thumbnail.artifact.is_original = false;
+        save(&receipt, &thumbnail)?;
+        assert_live(temp.path(), "pending_live_host")?;
+        save(&receipt, &candidate)?;
+
+        let history: Vec<colorizer_ir::RenderAttempt> = read_json(&attempt)?;
+        let mut partial = history.clone();
+        partial[0].events.pop();
+        partial[0].state = JobState::ArtifactReceived;
+        save(&attempt, &partial)?;
+        assert_live(temp.path(), "pending_live_host")?;
+        save(&attempt, &history)?;
+
+        let bad = [
+            (
+                "source_sha256",
+                json!(Sha256Digest::from_bytes(b"stale source")),
+            ),
+            ("page_id", json!("wrong-page")),
+        ];
+        for (key, value) in bad {
+            let mut invalid = serde_json::to_value(&job)?;
+            invalid[key] = value;
+            save(&request, &invalid)?;
+            assert_live(temp.path(), "pending_live_host")?;
+        }
+        Ok(())
     }
 }
