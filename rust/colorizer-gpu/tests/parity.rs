@@ -12,14 +12,10 @@ fn budget_splits_and_rejects_oversize() {
     assert_eq!(info.kind, AdapterKind::CpuOnly);
 }
 
-#[test]
-fn multi_tile_canonical_parity() {
-    let (backend, info) =
-        select_backend(DevicePreference::Auto, MemoryBudget { bytes: 8192 }).unwrap();
+fn assert_multi_tile_parity(backend: &ComputeBackend, info: &BackendInfo) {
     eprintln!("{info:?}");
     if info.kind != AdapterKind::Hardware {
         assert!(info.fallback_reason.is_some());
-        assert!(select_backend(DevicePreference::Gpu, MemoryBudget::default()).is_err());
         return;
     }
     for depth in [BitDepth::Rgba8, BitDepth::Rgba16] {
@@ -50,14 +46,8 @@ fn multi_tile_canonical_parity() {
             &CpuComputeKernel,
         )
         .unwrap();
-        let gpu = compose_page(
-            &source,
-            &masks,
-            &layer,
-            &ComposeOptions::default(),
-            &backend,
-        )
-        .unwrap();
+        let gpu =
+            compose_page(&source, &masks, &layer, &ComposeOptions::default(), backend).unwrap();
         assert_eq!(gpu.backend_used, "gpu");
         assert_eq!(
             (cpu.protected_changed_pixels, gpu.protected_changed_pixels),
@@ -87,4 +77,28 @@ fn multi_tile_canonical_parity() {
             }
         }
     }
+}
+
+#[test]
+fn multi_tile_canonical_parity() {
+    let (backend, info) =
+        select_backend(DevicePreference::Auto, MemoryBudget { bytes: 8192 }).unwrap();
+    if info.kind != AdapterKind::Hardware {
+        assert!(select_backend(DevicePreference::Gpu, MemoryBudget::default()).is_err());
+    }
+    assert_multi_tile_parity(&backend, &info);
+}
+
+#[test]
+fn multi_tile_vulkan_hardware_parity() {
+    let (backend, info) = select_backend_for_api(
+        DevicePreference::Auto,
+        MemoryBudget { bytes: 8192 },
+        GpuApi::Vulkan,
+    )
+    .unwrap();
+    if info.kind == AdapterKind::Hardware {
+        assert_eq!(info.backend, "Vulkan");
+    }
+    assert_multi_tile_parity(&backend, &info);
 }

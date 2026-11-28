@@ -50,9 +50,25 @@ impl ComputeKernel for ComputeBackend {
         matches!(self, Self::Gpu(k) if k.permits_cpu_retry())
     }
 }
+/// Preferred graphics API when probing hardware adapters.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GpuApi {
+    Auto,
+    Dx12,
+    Vulkan,
+}
+
 pub fn select_backend(
     preference: DevicePreference,
     budget: MemoryBudget,
+) -> CoreResult<(ComputeBackend, BackendInfo)> {
+    select_backend_for_api(preference, budget, GpuApi::Auto)
+}
+
+pub fn select_backend_for_api(
+    preference: DevicePreference,
+    budget: MemoryBudget,
+    api: GpuApi,
 ) -> CoreResult<(ComputeBackend, BackendInfo)> {
     if preference == DevicePreference::Cpu {
         return Ok(cpu("CPU explicitly selected", AdapterKind::CpuOnly));
@@ -60,12 +76,19 @@ pub fn select_backend(
     let _lock = INITIALIZATION
         .lock()
         .map_err(|_| CoreError::Backend("GPU initialization lock poisoned".into()))?;
+    let supported = wgpu::Backends::DX12 | wgpu::Backends::VULKAN;
+    let backends = match api {
+        GpuApi::Dx12 => wgpu::Backends::DX12,
+        GpuApi::Vulkan => wgpu::Backends::VULKAN,
+        GpuApi::Auto => wgpu::Backends::from_env()
+            .map(|env| env & supported)
+            .filter(|b| !b.is_empty())
+            .unwrap_or(supported),
+    };
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-    desc.backends = wgpu::Backends::DX12 | wgpu::Backends::VULKAN;
+    desc.backends = backends;
     let instance = wgpu::Instance::new(desc);
-    let mut adapters = pollster::block_on(
-        instance.enumerate_adapters(wgpu::Backends::DX12 | wgpu::Backends::VULKAN),
-    );
+    let mut adapters = pollster::block_on(instance.enumerate_adapters(backends));
     adapters.sort_by_key(|a| match (a.get_info().device_type, a.get_info().backend) {
         (wgpu::DeviceType::DiscreteGpu, wgpu::Backend::Dx12) => 0,
         (wgpu::DeviceType::DiscreteGpu, _) => 1,

@@ -9,20 +9,21 @@ The integrated workspace run on Windows 11 x64 with Rust `1.100.1` (`2026-11-28`
 | Format | `cargo fmt --all --check` | Exit 0 |
 | Lint | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0, zero warnings |
 | Rustdoc | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` | Exit 0, zero warnings |
-| Tests | `cargo test --workspace --locked` | Exit 0: 79 passed, 0 failed, 1 ignored (opt-in debug timing harness) |
+| Tests | `cargo test --workspace --locked` | Exit 0: 82 passed, 0 failed, 1 ignored (opt-in debug timing harness) |
 | Policy | `cargo deny --locked check` | Exit 0: advisories, bans, licenses, and sources passed |
 | Advisories | `cargo audit --no-fetch` | Exit 0: zero vulnerabilities |
-| Static verify | `cargo run --locked -p xtask -- verify` | Exit 0: 5 manifests, 9 schemas, exchange pack, QA policy, signing metadata, 4-target graphs |
+| Static verify | `cargo run --locked -p xtask -- verify` | Exit 0: 5 manifests, 9 schemas, exchange pack, QA policy, signing metadata, 4-target graphs, 107 Rust files |
 | Offline acceptance | `cargo run --locked -p xtask -- evaluate --offline` | Exit 0: 38 passing probes, 1 pending live host (`A22`) |
+| Live-bound acceptance | `cargo run --locked -p xtask -- evaluate --live-results <bundle>` | Exit 0: 39/39 passing probes (`A22` promoted on verified live bundle) |
 | Static security scan | `Semgrep 1.184.0` on security-sensitive Rust files and workflows | Zero findings |
 
 | Crate | Passed | Coverage note |
 | --- | ---: | --- |
 | `colorizer-ir` | 17/17 | Shared contracts, atomic journal, A08 provenance and thumbnail rejection |
 | `colorcore-rs` | 6/6 | Linear-light composition, smooth-field checks, and property tests for protected-pixel preservation |
-| `colorizer-gpu` | 2/2 | Parity suite passed in 1.10 s on an NVIDIA GeForce RTX 4070 Ti, DX12, driver `32.0.16.2124` (1 opt-in benchmark ignored by default) |
+| `colorizer-gpu` | 3/3 | Multi-tile RGBA8 and RGBA16 parity passed on both DX12 (`32.0.16.2124`) and Vulkan (`NVIDIA 621.24`) on an NVIDIA GeForce RTX 4070 Ti in 1.20 s (1 opt-in benchmark ignored by default) |
 | `colorizer-vision` | 8/8 | Synthetic protection masks, reference crops, and correspondence checks |
-| `colorizer-io` | 6/6 | Bounded image, archive, and PDF import, all 5 export quality tiers across PNG/CBZ/PDF, and readback verification |
+| `colorizer-io` | 8/8 | Bounded image, archive, and PDF import, real RAR4 and WinRAR 7.23 RAR5 CBR byte-exact extraction, all 5 export quality tiers across PNG/CBZ/PDF, and readback verification |
 | `colorizer-host` | 10/10 | Offline exchange contract, A22 claimed digest and dimension checks, and real fixture hashes |
 | `colorizer-review` | 9/9 | All 15 QA defect codes, review packs, artifact-bound ledger, and A37 scoped palette invalidation |
 | `colorizer-install` | 8/8 | Transactional install, update, uninstall, rollback, private state lock directory, and Revayat Comic coexistence |
@@ -66,10 +67,12 @@ Local verification downloaded the `windows-x64` release archive and signatures i
 
 `bin/numera-comic-colorizer.exe doctor --json` reported `ok: true`, `schema_version: 1`, `network: false`, all seven codecs (`PNG`, `JPEG`, `WebP`, `TIFF`, `CBZ`, `CBR`, `PDF`), and hardware compute `Dx12` on `NVIDIA GeForce RTX 4070 Ti` with `fallback_reason: null`.
 
-Live optional host check (`Numera-Gen-mcp`, connection `default`, model `cx/gpt-6.2-sol`):
+Live optional host check (`Numera-Gen-mcp`, connection `default`):
 
-- `generate_image` produced a verified `1536x1024` monochrome manga page (`output_id: e0707794-f03e-45d4-a88f-59fcd72bb279`, SHA-256 `4fb063f68ee554fb040b281c3236b556d4345345fcfa42a5ed8b00901b46d57b`).
-- `edit_image` on `cx/gpt-6.2-sol` returned upstream HTTP 400 (`upstream_terminal: failed`). No automatic retry or provider switch ran, matching the host contract.
+- `cx/gpt-6.2-sol` `generate_image` produced a verified `1536x1024` monochrome manga page (`output_id: e0707794-f03e-45d4-a88f-59fcd72bb279`, SHA-256 `4fb063f68ee554fb040b281c3236b556d4345345fcfa42a5ed8b00901b46d57b`); its `edit_image` endpoint returned upstream HTTP 400 (`upstream_terminal: failed`), confirming no silent retry or provider switch.
+- `openai/gpt-image-2.6-sunburst` `edit_image` colorized `e0707794-f03e-45d4-a88f-59fcd72bb279` at exact `1536x1024` with zero deviations (`output_id: 6ed36116-cde7-4fb5-9b8b-9614183b6129`, SHA-256 `045d80451f3ad4bd29f089ff6933629885a0aedc02b6fc7f10f4b3f0d0163db3`, `1,518,197` bytes, `verified: true`).
+- On the untouched `1536x1024` live edit output, `bin/numera-comic-colorizer.exe jobs ingest` quarantined `is_original: false` (`quarantined`) and accepted `is_original: true` (`candidate_ready`) with exact digest verification, proving `A22` on real live host bytes. Composing the vivid live candidate against a single-swatch test bible preserved zero changed protected pixels while QA caught real `PALETTE_DRIFT` and `CROP_ALIGNMENT_FAILED` defects.
+- Real CBR archives (WinRAR 7.23 RAR5, magic `526172211a070100`, and spec-compliant RAR4 store method `0x30`, magic `526172211a0700`) imported byte-for-byte on `bin/numera-comic-colorizer.exe` and in `colorizer-io/tests/cbr_rar.rs` without external `unrar`.
 
 The signed `bin/numera-comic-colorizer.exe` binary then ran end to end on a two-page test chapter combining a colored cover (`p00001`, `128x128`) and a downscaled version of the generated manga page (`p00002`, `640x426`):
 
@@ -90,5 +93,5 @@ The signed `bin/numera-comic-colorizer.exe` binary then ran end to end on a two-
 | `chapter-medium.pdf` | `medium` | 59,800 | `false` |
 
 - Misspelled `--quality loseless` failed with exit code `2` (`error: invalid value 'loseless' for '--quality <QUALITY>'`).
-- `cargo run --locked -p xtask -- evaluate --live-results <bundle>` passed with `counts: {"pass": 38, "pending_live_host": 1}` and `live.status: "pass"`. Case `A22` remains marked `pending_live_host` because live host edit attribution is outside local verification.
+- `cargo run --locked -p xtask -- evaluate --live-results <bundle>` passed with `counts: {"pass": 39}` (`A22` `pass` and `live.status: "pass"`).
 - Structured UTC logs (`work/logs/run.log` and `work/logs/run.jsonl`, 29 lines each) recorded `[YYYY-MM-DD HH:mm:ss UTC]` entries with zero secret leakage.

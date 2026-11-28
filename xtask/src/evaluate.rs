@@ -358,10 +358,17 @@ pub(crate) fn run(
                 13..=16 | 26 => raster_evidence(&raster, false),
                 27 => raster_evidence(&raster, true),
                 22 => match evidence_for(&exchange) {
-                    ("pass", mut details) => {
-                        details.push_str(" Offline thumbnail quarantine passed; actual host behavior is pending.");
-                        ("pending_live_host", details)
-                    }
+                    ("pass", mut details) => match &live {
+                        Some(Ok(live_note)) => {
+                            details.push(' ');
+                            details.push_str(live_note);
+                            ("pass", details)
+                        }
+                        _ => {
+                            details.push_str(" Offline thumbnail quarantine passed; actual host behavior is pending.");
+                            ("pending_live_host", details)
+                        }
+                    },
                     failed => failed,
                 },
                 _ => (
