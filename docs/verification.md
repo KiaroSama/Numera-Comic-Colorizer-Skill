@@ -9,26 +9,26 @@ The integrated workspace run on Windows 11 x64 with Rust `1.100.1` (`2026-11-28`
 | Format | `cargo fmt --all --check` | Exit 0 |
 | Lint | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0, zero warnings |
 | Rustdoc | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` | Exit 0, zero warnings |
-| Tests | `cargo test --workspace --locked` | Exit 0: 82 passed, 0 failed, 1 ignored (opt-in debug timing harness) |
+| Tests | `cargo test --workspace --locked` | Exit 0: 115 passed, 0 failed, 1 ignored (opt-in debug timing harness) |
 | Policy | `cargo deny --locked check` | Exit 0: advisories, bans, licenses, and sources passed |
 | Advisories | `cargo audit --no-fetch` | Exit 0: zero vulnerabilities |
-| Static verify | `cargo run --locked -p xtask -- verify` | Exit 0: 5 manifests, 9 schemas, exchange pack, QA policy, signing metadata, 4-target graphs, 107 Rust files |
+| Static verify | `cargo run --locked -p xtask -- verify` | Exit 0: 5 manifests, 9 schemas, exchange pack, QA policy, signing metadata, 4-target graphs, 111 Rust files |
 | Offline acceptance | `cargo run --locked -p xtask -- evaluate --offline` | Exit 0: 38 passing probes, 1 pending live host (`A22`) |
 | Live-bound acceptance | `cargo run --locked -p xtask -- evaluate --live-results <bundle>` | Exit 0: 39/39 passing probes (`A22` promoted on verified live bundle) |
 | Static security scan | `Semgrep 1.184.0` on security-sensitive Rust files and workflows | Zero findings |
 
 | Crate | Passed | Coverage note |
 | --- | ---: | --- |
-| `colorizer-ir` | 17/17 | Shared contracts, atomic journal, A08 provenance and thumbnail rejection |
-| `colorcore-rs` | 6/6 | Linear-light composition, smooth-field checks, and property tests for protected-pixel preservation |
+| `colorizer-ir` | 17/17 | Shared contracts, atomic journal, job-scoped recovery, A08 provenance and thumbnail rejection |
+| `colorcore-rs` | 8/8 | Linear-light composition, gray-detail and smooth-field shading preservation, scene lighting, and property tests |
 | `colorizer-gpu` | 3/3 | Multi-tile RGBA8 and RGBA16 parity passed on both DX12 (`32.0.16.2124`) and Vulkan (`NVIDIA 621.24`) on an NVIDIA GeForce RTX 4070 Ti in 1.20 s (1 opt-in benchmark ignored by default) |
-| `colorizer-vision` | 8/8 | Synthetic protection masks, reference crops, and correspondence checks |
-| `colorizer-io` | 8/8 | Bounded image, archive, and PDF import, real RAR4 and WinRAR 7.23 RAR5 CBR byte-exact extraction, all 5 export quality tiers across PNG/CBZ/PDF, and readback verification |
-| `colorizer-host` | 10/10 | Offline exchange contract, A22 claimed digest and dimension checks, and real fixture hashes |
-| `colorizer-review` | 9/9 | All 15 QA defect codes, review packs, artifact-bound ledger, and A37 scoped palette invalidation |
-| `colorizer-install` | 8/8 | Transactional install, update, uninstall, rollback, private state lock directory, and Revayat Comic coexistence |
-| `numera-comic-colorizer-cli` | 10/10 | 2 unit tests plus 8 binary integration tests across import, workflow, export quality tiers, resume, A22, A35, A36, and A37 |
-| `xtask` | 3/3 | Packaging target mapping, verification checks, and offline plus live-results acceptance harness |
+| `colorizer-vision` | 11/11 | Semantic region preservation, reasoned false-positive unprotection, large empty balloon uncertainty, reference crops, and correspondence checks |
+| `colorizer-io` | 19/19 | Mixed-format incomplete archive rejection, PDF physical MediaBox/rotation/matrix preservation and tamper checks, OS-locked import recovery, real RAR4/RAR5 CBR extraction, and all 5 export quality tiers |
+| `colorizer-host` | 16/16 | Offline exchange contract, multi-job recovery scoping, stale-context rejection and quarantine, admitted retry promotion, partial candidate persistence, and A22 checks |
+| `colorizer-review` | 12/12 | All 15 QA defect codes, mirror-symmetric ink contrast against colored baselines, gray-detail erasure rejection, two-scene lighting parity, review packs, artifact-bound ledger, and A37 |
+| `colorizer-install` | 10/10 | Disjoint README quickstart layout, overlap guard, transactional install/update/uninstall/rollback, private state lock directory, and Revayat Comic coexistence |
+| `numera-comic-colorizer-cli` | 13/13 | 5 unit tests (including UTC console log formatting, closed-attempt compose guard, and semantic mask CLI) plus 8 binary integration tests across import, workflow, export quality tiers, resume, A22, A35, A36, and A37 |
+| `xtask` | 6/6 | Tag-bound release workflow checks, package version and source-SHA provenance tests, target mapping, verification, and offline plus live-results acceptance harness |
 
 The repository contains nine JSON schemas declaring Draft 2020-12, 15 QA defect codes, five plugin manifests, and one separate marketplace index.
 
@@ -62,6 +62,10 @@ The protected `numera-signing` environment signed all four 64-bit platform archi
 - `SHA256SUMS`, `SHA256SUMS.sig`, `publisher-key.pem`, `publisher-cert.pem`, and `publisher.json`
 
 Local verification downloaded the `windows-x64` release archive and signatures into a temporary folder, confirmed `publisher-key.pem` matched tracked `docs/signing/publisher.json`, verified `SHA256SUMS.sig` and `numera-comic-colorizer-1.0-windows-x64.zip.sig` with `openssl dgst -sha256 -verify` (`Verified OK`), confirmed a 1-byte tampered copy failed verification, matched SHA-256 `b90fee37bfad4d86b3be9d8849b4f0aff92c759c62d11c1fbe2d90bbb66b1d23`, and installed the single canonical executable at `bin/numera-comic-colorizer.exe` (SHA-256 `cda3ddbfc2831702e8dde7d31ea8b8356b317f6f81a7097bee6b0e9132df654d`).
+
+## Release source checks for `v1.0.1` and later
+
+The release workflow expects an existing `vMAJOR.MINOR.PATCH` tag, with an optional prerelease suffix. It checks the workspace, five plugin manifests, and marketplace version at the tag's commit. Build jobs check out the resolved SHA and confirm the executable reports the expected version. The `numera-signing` job re-fetches the tag, checks the archives' embedded provenance, and signs `SHA256SUMS`, which includes the digest of `PROVENANCE.json`. Replacing existing release assets requires an explicit manual choice. Only Windows and Linux x64 and arm64 packages ship; the README is English only. The older `v1.0` results above do not verify these new workflow checks.
 
 ## Canonical binary and T12 end-to-end verification
 

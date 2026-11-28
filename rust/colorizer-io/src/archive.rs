@@ -1,5 +1,5 @@
 use crate::{
-    images::{MAX_INPUT, MAX_PAGE_BYTES, read_file, read_limited, supported_name},
+    images::{EntryKind, MAX_INPUT, MAX_PAGE_BYTES, entry_kind, read_file, read_limited},
     invalid, natural_cmp,
 };
 use colorizer_ir::{ColorizerError, ColorizerResult};
@@ -60,7 +60,11 @@ pub(crate) struct ZipPages {
 }
 
 impl ZipPages {
-    pub(crate) fn open(path: &Path) -> ColorizerResult<Self> {
+    pub(crate) fn open(
+        path: &Path,
+        allow_partial: bool,
+        omitted: &mut Vec<String>,
+    ) -> ColorizerResult<Self> {
         let file = File::open(path)?;
         if file.metadata()?.len() > MAX_INPUT {
             return Err(ColorizerError::BudgetExhausted("ZIP input limit".into()));
@@ -88,10 +92,15 @@ impl ZipPages {
                 .map_err(|_| invalid("ZIP member name is not UTF-8"))?;
             let n = name(raw, entry.is_dir(), &mut seen)?;
             budget(entry.size(), entry.compressed_size(), &mut total)?;
-            if !entry.is_dir() && supported_name(&n) {
-                entries.push((n, i));
+            if !entry.is_dir() {
+                match entry_kind(&n) {
+                    EntryKind::Page => entries.push((n, i)),
+                    EntryKind::Metadata => (),
+                    EntryKind::Unsupported => omitted.push(raw.into()),
+                }
             }
         }
+        check_omissions(omitted, allow_partial)?;
         check_count(entries.len())?;
         entries.sort_by(|a, b| natural_cmp(&a.0, &b.0));
         Ok(Self {
@@ -124,7 +133,23 @@ pub(crate) fn check_count(count: usize) -> ColorizerResult<()> {
     Ok(())
 }
 
-pub(crate) fn extract_rar(path: &Path, stage: &Path) -> ColorizerResult<Vec<(String, PathBuf)>> {
+pub(crate) fn check_omissions(omitted: &mut [String], allow_partial: bool) -> ColorizerResult<()> {
+    omitted.sort_unstable();
+    if !allow_partial && !omitted.is_empty() {
+        return Err(ColorizerError::UnsupportedInput(format!(
+            "unsupported candidate page file(s): {}",
+            omitted.join(", ")
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn extract_rar(
+    path: &Path,
+    stage: &Path,
+    allow_partial: bool,
+    omitted: &mut Vec<String>,
+) -> ColorizerResult<Vec<(String, PathBuf)>> {
     let options = ArchiveReadOptions::new()
         .with_max_header_count(MAX_MEMBERS as u64)
         .with_max_header_bytes(16 << 20)
@@ -161,12 +186,19 @@ pub(crate) fn extract_rar(path: &Path, stage: &Path) -> ColorizerResult<Vec<(Str
             std::str::from_utf8(&m.name).map_err(|_| invalid("RAR member name is not UTF-8"))?;
         let n = name(raw, m.is_directory, &mut seen)?;
         budget(m.unpacked_size, m.packed_size, &mut total)?;
-        if !m.is_directory && supported_name(&n) {
-            let dest = stage.join(entries.len().to_string());
-            targets.insert(m.name.to_vec(), dest.clone());
-            entries.push((n, dest));
+        if !m.is_directory {
+            match entry_kind(&n) {
+                EntryKind::Page => {
+                    let dest = stage.join(entries.len().to_string());
+                    targets.insert(m.name.to_vec(), dest.clone());
+                    entries.push((n, dest));
+                }
+                EntryKind::Metadata => (),
+                EntryKind::Unsupported => omitted.push(raw.into()),
+            }
         }
     }
+    check_omissions(omitted, allow_partial)?;
     check_count(entries.len())?;
     archive
         .extract_to_with_options(options, |m| {

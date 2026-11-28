@@ -1,34 +1,38 @@
 use crate::{
-    jobs::{history_path, read_history, read_request},
+    jobs::{history_path, read_history, read_request, stale_job_context},
     store::*,
 };
 use colorizer_ir::*;
 use image::{GenericImageView, ImageReader, Limits};
-use std::io::Cursor;
+use std::{fs, io::Cursor, path::PathBuf};
 
 pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResult<IngestOutcome> {
     let _lock = root.lock()?;
     if result.schema_version != SCHEMA_VERSION {
         return Err(ColorizerError::SchemaVersion(result.schema_version));
     }
+    let project = load_project_unlocked(root)?;
     let job = read_request(root, &result.render_job_id)?;
     let mut history = read_history(root, &job)?;
-    let Some(attempt) = history
-        .last_mut()
-        .filter(|a| a.attempt_id == result.attempt_id)
+    let Some(last) = history
+        .len()
+        .checked_sub(1)
+        .filter(|&i| history[i].attempt_id == result.attempt_id)
     else {
         return Ok(quarantine("result does not match the active attempt"));
     };
-    if matches!(attempt.state, JobState::Cancelled | JobState::Failed) {
-        return if matches!(
-            (attempt.state, result.outcome),
-            (JobState::Cancelled, ResultOutcome::Cancelled)
-                | (JobState::Failed, ResultOutcome::Failed)
-        ) {
-            Ok(IngestOutcome::StateUpdated)
-        } else {
-            Ok(quarantine("attempt is closed"))
-        };
+    let attempt = &history[last];
+    let finalized = attempt.state == JobState::Accepted
+        || project
+            .pages
+            .iter()
+            .any(|p| p.page_id == job.page_id && p.layer_rev.is_some() && p.review_rev.is_some());
+    let active_path = candidate_path(root, &job.render_job_id)?;
+    if let Some((reason, _)) = stale_job_context(&project, &job) {
+        if !finalized && !attempt.state.is_closed_unaccepted() {
+            close_attempt(root, &job, &mut history, JobState::Quarantined)?;
+        }
+        return Ok(quarantine(reason));
     }
     let next = match result.outcome {
         ResultOutcome::Submitted => Some(JobState::Submitted),
@@ -38,29 +42,26 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
         ResultOutcome::OutcomeUnknown => Some(JobState::OutcomeUnknown),
         ResultOutcome::Succeeded | ResultOutcome::Partial => None,
     };
+    if attempt.state.is_closed_unaccepted() && next != Some(attempt.state) {
+        return Ok(quarantine("attempt is closed"));
+    }
     if let Some(next) = next {
         if !result.artifacts.is_empty() {
             return Ok(quarantine("status message cannot carry image artifacts"));
         }
-        if attempt.state != next {
+        if next.is_closed_unaccepted() {
+            if finalized {
+                return Ok(quarantine("result cannot close a reviewed candidate"));
+            }
+            close_attempt(root, &job, &mut history, next)?;
+        } else if attempt.state != next {
             result.validate_binding(&job, attempt)?;
-            attempt.transition(next)?;
+            history[last].transition(next)?;
             write_json(&history_path(root, &job.render_job_id)?, &history, true)?;
         }
         return Ok(IngestOutcome::StateUpdated);
     }
-    if !matches!(
-        attempt.state,
-        JobState::AwaitingHostRender
-            | JobState::Submitted
-            | JobState::Pending
-            | JobState::OutcomeUnknown
-            | JobState::ArtifactReceived
-            | JobState::Validated
-            | JobState::Composed
-            | JobState::ReviewRequired
-            | JobState::Accepted
-    ) {
+    if attempt.state == JobState::Prepared {
         return Ok(quarantine("attempt cannot receive an artifact"));
     }
     let Some(primary) = result
@@ -84,31 +85,56 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
     let Some((mut artifact, digest, bytes)) = verified else {
         return Ok(quarantine("original of expected role is missing"));
     };
-    let receipt_path = path(root, format!("jobs/{}.candidate.json", job.render_job_id))?;
-    let prior: Option<ValidatedCandidate> = optional_json(&receipt_path)?;
-    if let Some(prior) = &prior {
+    let attempt_path = attempt_candidate_path(root, &job.render_job_id, &attempt.attempt_id)?;
+    let active: Option<ValidatedCandidate> = optional_json(&active_path)?;
+    let mut prior: Option<ValidatedCandidate> = optional_json(&attempt_path)?;
+    if let Some(active) = &active {
+        if active.render_job_id != job.render_job_id {
+            return Ok(quarantine("active candidate does not belong to the job"));
+        }
+        if active.attempt_id == attempt.attempt_id {
+            if prior.as_ref().is_some_and(|prior| prior != active) {
+                return Ok(quarantine(
+                    "active candidate conflicts with its attempt receipt",
+                ));
+            }
+            prior = Some(active.clone());
+        } else if finalized
+            || !history
+                .iter()
+                .any(|a| a.attempt_id == active.attempt_id && a.state.is_closed_unaccepted())
+        {
+            return Ok(quarantine(
+                "candidate conflicts with another eligible attempt",
+            ));
+        } else {
+            archive_candidate(root, active)?;
+        }
+    }
+    let candidate = if let Some(prior) = prior {
         if prior.render_job_id != job.render_job_id
             || prior.attempt_id != attempt.attempt_id
             || prior.sha256 != digest
         {
             return Ok(quarantine(
-                "candidate conflicts with the accepted artifact; prepare a new job revision",
+                "candidate conflicts with the verified original for this attempt",
             ));
         }
         if Sha256Digest::from_file(root.resolve(&prior.artifact.relpath)?)? != digest {
             return Err(ColorizerError::DigestMismatch("stored candidate".into()));
         }
-    } else if matches!(
-        attempt.state,
-        JobState::Validated | JobState::Composed | JobState::ReviewRequired | JobState::Accepted
-    ) {
-        return Err(ColorizerError::MissingArtifact(
-            "validated candidate receipt".into(),
-        ));
-    }
-    let candidate = if let Some(prior) = prior {
         prior
     } else {
+        if finalized
+            || matches!(
+                attempt.state,
+                JobState::Validated | JobState::Composed | JobState::ReviewRequired
+            )
+        {
+            return Err(ColorizerError::MissingArtifact(
+                "validated candidate receipt".into(),
+            ));
+        }
         let ext = artifact
             .format
             .as_deref()
@@ -122,6 +148,8 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
             sha256: digest,
         }
     };
+    write_json(&attempt_path, &candidate, false)?;
+    let attempt = &mut history[last];
     if attempt
         .state
         .validate_transition(JobState::ArtifactReceived)
@@ -130,11 +158,81 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
         attempt.transition(JobState::ArtifactReceived)?;
     }
     if result.outcome == ResultOutcome::Succeeded && attempt.state == JobState::ArtifactReceived {
-        write_json(&receipt_path, &candidate, false)?;
         attempt.transition(JobState::Validated)?;
     }
-    write_json(&history_path(root, &job.render_job_id)?, &history, true)?;
+    if !finalized {
+        write_json(&history_path(root, &job.render_job_id)?, &history, true)?;
+        if active.as_ref() != Some(&candidate) {
+            write_json(&active_path, &candidate, true)?;
+        }
+    }
     Ok(IngestOutcome::CandidateReady(candidate))
+}
+
+fn candidate_path(root: &WorkRoot, job_id: &str) -> ColorizerResult<PathBuf> {
+    path(root, format!("jobs/{job_id}.candidate.json"))
+}
+
+fn attempt_candidate_path(
+    root: &WorkRoot,
+    job_id: &str,
+    attempt_id: &str,
+) -> ColorizerResult<PathBuf> {
+    PageId::new(attempt_id)?;
+    path(root, format!("jobs/{job_id}.{attempt_id}.candidate.json"))
+}
+
+fn archive_candidate(root: &WorkRoot, candidate: &ValidatedCandidate) -> ColorizerResult<()> {
+    let path = attempt_candidate_path(root, &candidate.render_job_id, &candidate.attempt_id)?;
+    write_json(&path, candidate, false)
+}
+
+fn close_attempt(
+    root: &WorkRoot,
+    job: &RenderJobRequest,
+    history: &mut [RenderAttempt],
+    next: JobState,
+) -> ColorizerResult<()> {
+    let attempt = history
+        .last_mut()
+        .ok_or_else(|| ColorizerError::Conflict("missing active attempt".into()))?;
+    let active_path = candidate_path(root, &job.render_job_id)?;
+    let active: Option<ValidatedCandidate> = optional_json(&active_path)?;
+    let active = active
+        .filter(|c| c.render_job_id == job.render_job_id && c.attempt_id == attempt.attempt_id);
+    if let Some(candidate) = &active {
+        archive_candidate(root, candidate)?;
+    }
+    if attempt.state != next {
+        attempt.transition(next)?;
+        write_json(&history_path(root, &job.render_job_id)?, &history, true)?;
+    }
+    if active.is_some() {
+        fs::remove_file(active_path)?;
+    }
+    Ok(())
+}
+
+/// Read the active candidate only when its latest attempt is eligible for composition.
+/// Callers needing a stable snapshot must hold the workspace lock.
+pub fn load_eligible_candidate(
+    root: &WorkRoot,
+    render_job_id: &str,
+) -> ColorizerResult<Option<ValidatedCandidate>> {
+    let job = read_request(root, render_job_id)?;
+    let candidate: Option<ValidatedCandidate> =
+        optional_json(&candidate_path(root, render_job_id)?)?;
+    let Some(candidate) = candidate else {
+        return Ok(None);
+    };
+    let history = read_history(root, &job)?;
+    Ok(Some(candidate).filter(|c| {
+        c.render_job_id == render_job_id
+            && history.last().is_some_and(|a| {
+                a.attempt_id == c.attempt_id
+                    && matches!(a.state, JobState::Validated | JobState::ArtifactReceived)
+            })
+    }))
 }
 fn quarantine(reason: &str) -> IngestOutcome {
     IngestOutcome::Quarantined {

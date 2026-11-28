@@ -45,6 +45,10 @@ pub(crate) fn assign_regions(
             }
         };
     }
+    region_map(page_id, buffers)
+}
+
+pub(crate) fn region_map(page_id: PageId, buffers: &MaskBuffers) -> ColorizerResult<RegionMap> {
     Ok(RegionMap {
         page_id,
         width: buffers.width,

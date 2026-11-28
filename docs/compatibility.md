@@ -2,7 +2,7 @@
 
 ## Release targets
 
-The release workflow defines four 64-bit targets. macOS and 32-bit targets are not supported. See [verification](verification.md) for the status of builds and signed downloads.
+The project releases Windows and Linux packages on x64 and arm64 only. There are no macOS or 32-bit packages. The README is English only. See [verification](verification.md) for build and signing results.
 
 | Package | Rust target | Executable |
 | --- | --- | --- |
@@ -15,7 +15,7 @@ The source workspace pins Rust `1.100.1` and uses edition `2024` with Cargo reso
 
 ## Compute backends
 
-The workspace locks `wgpu` at `30.0.2` and enables DX12 and Vulkan. `--device auto` prefers an available hardware GPU and reports why it falls back to CPU. A software adapter does not count as hardware acceleration. `--device gpu` fails if the program cannot initialize a hardware adapter; `--device cpu` requests the CPU implementation without probing for a GPU. The default GPU tile budget is 512 MiB; it does not cap whole-process memory. See [performance](performance.md) for the measured DX12 run and [known limitations](known-limitations.md) for hardware checks still open.
+The workspace locks `wgpu` at `30.0.2` and enables DX12 and Vulkan. `--device auto` prefers an available hardware GPU and reports why it falls back to CPU. A software adapter does not count as hardware acceleration. `--device gpu` fails if the program cannot initialize a hardware adapter; `--device cpu` requests the CPU implementation without probing for a GPU. The default 512 MiB budget covers GPU dispatch tiles. Loading and composing a page still allocate full-page arrays in host RAM, including about 52 bytes per pixel for RGBA8 composition buffers alone. See [performance](performance.md) for the buffer breakdown and [known limitations](known-limitations.md) for hardware checks still open.
 
 ## Supported formats
 

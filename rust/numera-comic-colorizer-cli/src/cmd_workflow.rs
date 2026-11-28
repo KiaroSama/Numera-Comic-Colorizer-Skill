@@ -42,7 +42,7 @@ pub(crate) fn jobs(action: Jobs) -> ColorizerResult<Value> {
             job,
             capabilities,
         } => {
-            let (root, _) = project(&p)?;
+            let root = open(&p)?;
             value(colorizer_host::begin_attempt(
                 &root,
                 &job,
@@ -50,7 +50,7 @@ pub(crate) fn jobs(action: Jobs) -> ColorizerResult<Value> {
             )?)
         }
         Jobs::Ingest { project: p, result } => {
-            let (root, _) = project(&p)?;
+            let root = open(&p)?;
             value(colorizer_host::ingest_result(&root, &read(&result)?)?)
         }
     }
@@ -82,7 +82,9 @@ pub(crate) fn history(
     Ok((requests, attempts))
 }
 pub(crate) fn recovery(project_path: &Path) -> ColorizerResult<Value> {
-    let (root, p) = project(project_path)?;
+    let root = open(project_path)?;
+    let _lock = root.lock()?;
+    let p = load_project_unlocked(&root)?;
     let (jobs, attempts) = history(&root)?;
     Ok(json!({"project":p,"recovery":reconcile_recovery(&p,&jobs,&attempts)?}))
 }

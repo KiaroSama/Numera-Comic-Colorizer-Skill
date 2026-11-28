@@ -48,16 +48,30 @@ pub(crate) fn depth(image: &DynamicImage) -> u8 {
     color.bytes_per_pixel() / color.channel_count() * 8
 }
 
-pub(crate) fn supported_name(name: &str) -> bool {
-    Path::new(name)
-        .extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|ext| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "png" | "jpg" | "jpeg" | "webp" | "tif" | "tiff"
-            )
+pub(crate) enum EntryKind {
+    Page,
+    Metadata,
+    Unsupported,
+}
+
+pub(crate) fn entry_kind(name: &str) -> EntryKind {
+    let mut parts = name.rsplit('/');
+    let file = parts.next().unwrap_or(name).to_ascii_lowercase();
+    if file.starts_with('.')
+        || matches!(file.as_str(), "thumbs.db" | "desktop.ini" | "mimetype")
+        || parts.any(|dir| {
+            dir.starts_with('.')
+                || dir.eq_ignore_ascii_case("__MACOSX")
+                || dir.eq_ignore_ascii_case("META-INF")
         })
+    {
+        return EntryKind::Metadata;
+    }
+    match Path::new(&file).extension().and_then(|ext| ext.to_str()) {
+        Some("png" | "jpg" | "jpeg" | "webp" | "tif" | "tiff") => EntryKind::Page,
+        Some("txt" | "json" | "xml" | "nfo" | "md" | "ini" | "sfv" | "url") => EntryKind::Metadata,
+        _ => EntryKind::Unsupported,
+    }
 }
 
 pub(crate) fn decode(bytes: &[u8], max: u64) -> ColorizerResult<Decoded> {

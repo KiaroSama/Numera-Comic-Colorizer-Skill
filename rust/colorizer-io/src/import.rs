@@ -1,15 +1,17 @@
 use crate::{
-    archive::{ZipPages, check_count, extract_rar},
-    images::{self, Decoded, MAX_INPUT, MAX_PAGE_BYTES, MAX_PIXELS, read_file},
+    archive::{ZipPages, check_count, check_omissions, extract_rar},
+    images::{
+        self, Decoded, EntryKind, MAX_INPUT, MAX_PAGE_BYTES, MAX_PIXELS, entry_kind, read_file,
+    },
     invalid, is_spread, natural_cmp, pdf,
 };
 use colorizer_ir::{
     ColorizerError, ColorizerResult, Page, PageId, PdfTransform, Project, RelativeWorkPath,
-    Sha256Digest, SourceKind, SourceSpec, WorkRoot, commit_project,
+    Sha256Digest, SourceKind, SourceSpec, WorkRoot, commit_project, load_project,
 };
 use std::{
-    fs::{self, File},
-    io::Write,
+    fs::{self, File, TryLockError},
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -35,6 +37,8 @@ pub struct ImportOptions {
     pub pdf_dpi: f32,
     /// Reading direction does not reverse stored page order or split spreads.
     pub reading_direction: ReadingDirection,
+    /// Keep supported pages and record the exact names of omitted entries.
+    pub allow_partial_import: bool,
 }
 
 impl Default for ImportOptions {
@@ -43,6 +47,7 @@ impl Default for ImportOptions {
             max_pixels_per_page: MAX_PIXELS,
             pdf_dpi: 144.0,
             reading_direction: ReadingDirection::default(),
+            allow_partial_import: false,
         }
     }
 }
@@ -132,70 +137,117 @@ pub fn import_project(
         InputSpec::Cbr(p) => (SourceKind::Cbr, p),
         InputSpec::Pdf(p) => (SourceKind::Pdf, p),
     };
-    let lock = root.resolve(&RelativeWorkPath::new(".import.lock")?)?;
-    File::options().write(true).create_new(true).open(&lock)?;
-    let _lock = ImportLock(lock);
-    if root.path().join("project.json").symlink_metadata().is_ok() {
-        return Err(ColorizerError::Conflict(
-            "import destination already contains project.json".into(),
-        ));
+    let _lock = acquire_import_lock(root)?;
+    let manifest = work_path(root, "project.json")?;
+    if file_present(&manifest)? {
+        return Err(committed());
     }
+    if file_present(&work_path(root, "project.intent.json")?)? {
+        // A durable journal intent means all originals were promoted before the interruption.
+        load_project(root)?;
+        return Err(committed());
+    }
+    let state = work_path(root, ".import.state.json")?;
+    let staging = work_path(root, ".import.stage")?;
+    recover_staging(root, &state, &staging)?;
     for name in ["originals", "source"] {
-        let destination = root.resolve(&RelativeWorkPath::new(name)?)?;
-        if fs::read_dir(destination)?.next().is_some() {
+        let destination = work_path(root, name)?;
+        if fs::read_dir(destination)?.next().transpose()?.is_some() {
             return Err(ColorizerError::Conflict(format!(
                 "import destination already contains {name} files"
             )));
         }
     }
-    let temp = tempfile::Builder::new()
-        .prefix("import-")
-        .tempdir_in(root.path())?;
-    fs::create_dir(temp.path().join("originals"))?;
-    fs::create_dir(temp.path().join("source"))?;
+    let mut record = tempfile::NamedTempFile::new_in(root.path())?;
+    record.write_all(IMPORT_STATE)?;
+    record.as_file().sync_all()?;
+    record.persist_noclobber(&state).map_err(|e| e.error)?;
+    sync_work_dir(root.path())?;
+    let result = stage_and_commit(input, options, root, kind, path, &staging);
+    if result.is_ok()
+        || (!file_present(&manifest)? && !file_present(&work_path(root, "project.intent.json")?)?)
+    {
+        if result.is_ok() {
+            fs::remove_dir_all(&staging)?;
+            fs::remove_file(&state)?;
+            sync_work_dir(root.path())?;
+        } else {
+            recover_staging(root, &state, &staging)?;
+        }
+    }
+    result
+}
+
+fn stage_and_commit(
+    input: &InputSpec,
+    options: &ImportOptions,
+    root: &WorkRoot,
+    kind: SourceKind,
+    path: &Path,
+    staging: &Path,
+) -> ColorizerResult<Project> {
+    fs::create_dir(staging)?;
+    for dir in ["originals", "source"] {
+        fs::create_dir(staging.join(dir))?;
+    }
     let mut stage = ImportStage {
-        path: temp.path(),
+        path: staging,
         options,
         pages: Vec::new(),
     };
+    let mut omitted = Vec::new();
     match input {
         InputSpec::SingleImage(p) => stage.image(file_name(p)?, &read_file(p, MAX_PAGE_BYTES)?)?,
         InputSpec::Folder(p) => {
             let mut entries = Vec::new();
             for entry in fs::read_dir(p)? {
                 let entry = entry?;
+                let kind = entry.file_type()?;
+                if kind.is_dir() {
+                    continue;
+                }
                 let n = entry
                     .file_name()
                     .into_string()
                     .map_err(|_| invalid("folder entry name is not UTF-8"))?;
-                if images::supported_name(&n) {
-                    if !entry.file_type()?.is_file() {
+                match entry_kind(&n) {
+                    EntryKind::Page if !kind.is_file() => {
                         return Err(invalid(format!("image entry is not a regular file: {n}")));
                     }
-                    entries.push((n, entry.path()));
-                    if entries.len() > crate::archive::MAX_PAGES {
-                        return Err(invalid("folder page count exceeds limit"));
+                    EntryKind::Page => {
+                        entries.push((n, entry.path()));
+                        if entries.len() > crate::archive::MAX_PAGES {
+                            return Err(invalid("folder page count exceeds limit"));
+                        }
                     }
+                    EntryKind::Unsupported if kind.is_file() => omitted.push(n),
+                    _ => (),
                 }
             }
+            check_omissions(&mut omitted, options.allow_partial_import)?;
             entries.sort_by(|a, b| natural_cmp(&a.0, &b.0));
             for (n, p) in entries {
                 stage.image(&n, &read_file(&p, MAX_PAGE_BYTES)?)?;
             }
         }
         InputSpec::Cbz(p) => {
-            let originals = temp.path().join("originals/book.cbz");
+            let originals = staging.join("originals/book.cbz");
             immutable(&originals, &read_file(p, MAX_INPUT)?)?;
-            let mut zip = ZipPages::open(&originals)?;
+            let mut zip = ZipPages::open(&originals, options.allow_partial_import, &mut omitted)?;
             for (name, index) in std::mem::take(&mut zip.entries) {
                 stage.image(&name, &zip.read(index)?)?;
             }
         }
         InputSpec::Cbr(p) => {
-            let raw = temp.path().join("originals/book.cbr");
+            let raw = staging.join("originals/book.cbr");
             immutable(&raw, &read_file(p, MAX_INPUT)?)?;
-            let extracted = tempfile::tempdir_in(temp.path())?;
-            for (name, path) in extract_rar(&raw, extracted.path())? {
+            let extracted = tempfile::tempdir_in(staging)?;
+            for (name, path) in extract_rar(
+                &raw,
+                extracted.path(),
+                options.allow_partial_import,
+                &mut omitted,
+            )? {
                 stage.image(&name, &read_file(&path, MAX_PAGE_BYTES)?)?;
             }
         }
@@ -203,7 +255,7 @@ pub fn import_project(
             let bytes = read_file(p, MAX_INPUT)?;
             let digest = Sha256Digest::from_bytes(&bytes);
             let original = "originals/book.pdf";
-            immutable(&temp.path().join(original), &bytes)?;
+            immutable(&staging.join(original), &bytes)?;
             pdf::rasterize(
                 bytes,
                 options.pdf_dpi,
@@ -241,28 +293,199 @@ pub fn import_project(
         env!("CARGO_PKG_VERSION"),
     )?;
     project.pages = stage.pages;
+    project.reading_direction = Some(match options.reading_direction {
+        ReadingDirection::LeftToRight => "left-to-right".into(),
+        ReadingDirection::RightToLeft => "right-to-left".into(),
+    });
+    project.omitted_input_entries = omitted;
     project.validate()?;
-    let mut promoted = Vec::new();
     for dir in ["originals", "source"] {
-        for entry in fs::read_dir(temp.path().join(dir))? {
+        let source = staging.join(dir);
+        let destination = work_path(root, dir)?;
+        sync_work_dir(&source)?;
+        for entry in fs::read_dir(source)? {
             let entry = entry?;
-            let destination = root.path().join(dir).join(entry.file_name());
-            if let Err(error) = fs::hard_link(entry.path(), &destination) {
-                for path in promoted {
-                    fs::remove_file(path)?;
-                }
-                return Err(error.into());
-            }
-            promoted.push(destination);
+            fs::hard_link(entry.path(), destination.join(entry.file_name()))?;
         }
+        sync_work_dir(&destination)?;
     }
-    // Keep promoted originals if a journal commit fails; recovery may need them.
+    sync_work_dir(staging)?;
     commit_project(root, &project)
 }
 
-struct ImportLock(PathBuf);
-impl Drop for ImportLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+const IMPORT_STATE: &[u8] = br#"{"version":1,"stage":".import.stage"}"#;
+
+fn acquire_import_lock(root: &WorkRoot) -> ColorizerResult<File> {
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(work_path(root, ".import.lock")?)?;
+    // Keep the lock file name stable while the OS releases the handle on exit.
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(ColorizerError::Conflict(
+            "import already in progress".into(),
+        )),
+        Err(TryLockError::Error(error)) => Err(error.into()),
     }
+}
+
+fn work_path(root: &WorkRoot, name: &str) -> ColorizerResult<PathBuf> {
+    root.resolve(&RelativeWorkPath::new(name)?)
+}
+
+fn file_present(path: &Path) -> io::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn committed() -> ColorizerError {
+    ColorizerError::Conflict("import destination already contains project.json".into())
+}
+
+fn sync_work_dir(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    File::open(path)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+fn recover_staging(root: &WorkRoot, state: &Path, staging: &Path) -> ColorizerResult<()> {
+    if file_present(state)? {
+        if read_file(state, IMPORT_STATE.len() as u64)? != IMPORT_STATE {
+            return Err(ColorizerError::Conflict(
+                "unrecognized import staging record".into(),
+            ));
+        }
+        if file_present(staging)? {
+            rollback_stage(root, staging)?;
+        }
+        fs::remove_file(state)?;
+        sync_work_dir(root.path())?;
+    } else if file_present(staging)? {
+        return Err(ColorizerError::Conflict(
+            "import staging directory has no transaction record".into(),
+        ));
+    } else {
+        for entry in fs::read_dir(root.path())? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(suffix) = name.to_str().and_then(|name| name.strip_prefix("import-")) else {
+                continue;
+            };
+            if suffix.len() == 6
+                && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+                && entry.file_type()?.is_dir()
+            {
+                let stage = work_path(root, &format!("import-{suffix}"))?;
+                if is_legacy_stage(&stage)? {
+                    rollback_stage(root, &stage)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_legacy_stage(stage: &Path) -> ColorizerResult<bool> {
+    for dir in ["originals", "source"] {
+        let path = stage.join(dir);
+        if !file_present(&path)? || !path.symlink_metadata()?.is_dir() {
+            return Ok(false);
+        }
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let matches = name.to_str().is_some_and(|name| match dir {
+                "originals" => {
+                    matches!(name, "book.pdf" | "book.cbz" | "book.cbr")
+                        || name.strip_suffix(".bin").is_some_and(is_page_number)
+                }
+                _ => name
+                    .strip_prefix('p')
+                    .and_then(|n| n.strip_suffix(".png"))
+                    .is_some_and(is_page_number),
+            });
+            if !matches || !entry.file_type()?.is_file() {
+                return Ok(false);
+            }
+        }
+    }
+    // Only recognize the old import layout, including its temporary numbered RAR members.
+    for entry in fs::read_dir(stage)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if matches!(name.to_str(), Some("originals" | "source")) {
+            continue;
+        }
+        if !entry.file_type()?.is_dir()
+            || !name
+                .to_str()
+                .is_some_and(|name| name.strip_prefix(".tmp").is_some_and(is_legacy_suffix))
+        {
+            return Ok(false);
+        }
+        for member in fs::read_dir(entry.path())? {
+            let member = member?;
+            if !member.file_type()?.is_file()
+                || !member
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n.parse::<usize>().is_ok())
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn is_page_number(number: &str) -> bool {
+    number.len() == 5 && number.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_legacy_suffix(suffix: &str) -> bool {
+    suffix.len() == 6 && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn rollback_stage(root: &WorkRoot, stage: &Path) -> ColorizerResult<()> {
+    for dir in ["originals", "source"] {
+        let staged = stage.join(dir);
+        if !file_present(&staged)? {
+            continue;
+        }
+        if !staged.symlink_metadata()?.is_dir() || staged.canonicalize()? != staged {
+            return Err(ColorizerError::InvalidPath(format!(
+                "invalid import staging directory: {dir}"
+            )));
+        }
+        let destination = work_path(root, dir)?;
+        for entry in fs::read_dir(staged)? {
+            let entry = entry?;
+            let target = destination.join(entry.file_name());
+            if !entry.file_type()?.is_file() || !file_present(&target)? {
+                continue;
+            }
+            let a = entry.metadata()?;
+            let b = target.symlink_metadata()?;
+            // Only roll back destination files matching bytes left by the interrupted transaction.
+            if b.is_file()
+                && a.len() == b.len()
+                && a.len() <= MAX_INPUT
+                && Sha256Digest::from_file(entry.path())? == Sha256Digest::from_file(&target)?
+            {
+                fs::remove_file(target)?;
+            }
+        }
+        sync_work_dir(&destination)?;
+    }
+    fs::remove_dir_all(stage)?;
+    sync_work_dir(root.path())?;
+    Ok(())
 }

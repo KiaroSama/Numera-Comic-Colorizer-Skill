@@ -1,7 +1,7 @@
 use crate::{Result, emit, local, verify};
 use colorizer_ir::Sha256Digest;
 use serde_json::json;
-use std::{collections::BTreeSet, fs, io, path::Path};
+use std::{collections::BTreeSet, fs, io, io::Write, path::Path};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 fn platform(target: &str) -> Result<(&'static str, &'static str)> {
@@ -38,18 +38,26 @@ pub(crate) fn run(
     binary: &Path,
     out: &Path,
     version: &str,
+    source_sha: Option<&str>,
     json_output: bool,
 ) -> Result<()> {
+    let root = &root.canonicalize()?;
     let (target, executable) = platform(target)?;
     let version = version.strip_prefix('v').unwrap_or(version);
-    if version.is_empty()
-        || version.len() > 64
-        || !version
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b".-+".contains(&c))
-        || !version.as_bytes()[0].is_ascii_digit()
-    {
-        return Err("invalid release version".into());
+    let expected = env!("CARGO_PKG_VERSION");
+    if version != expected {
+        return Err(format!(
+            "release version {version:?} does not match package version {expected}"
+        )
+        .into());
+    }
+    if source_sha.is_some_and(|sha| {
+        sha.len() != 40
+            || !sha
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    }) {
+        return Err("source SHA must be 40 lowercase hex characters".into());
     }
     let mut members: BTreeSet<String> = verify::inventory(root)?.into_iter().collect();
     members.extend(verify::schemas(root)?);
@@ -85,11 +93,17 @@ pub(crate) fn run(
         for member in &members {
             add(&mut zip, member, &local(root, member)?, 0o644)?;
         }
+        if let Some(sha) = source_sha {
+            zip.start_file(
+                "PROVENANCE.txt",
+                SimpleFileOptions::default().unix_permissions(0o644),
+            )?;
+            writeln!(zip, "version={version}\nsource_sha={sha}")?;
+        }
         zip.finish()?.sync_all()?;
     }
     let digest = Sha256Digest::from_file(temporary.path())?;
     let mut staged_checksum = tempfile::NamedTempFile::new_in(out)?;
-    use std::io::Write;
     writeln!(staged_checksum, "{digest}  {name}")?;
     staged_checksum.as_file().sync_all()?;
     temporary.persist_noclobber(&archive)?;
@@ -110,7 +124,69 @@ pub(crate) fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::platform;
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn mismatched_version_and_malformed_source_sha_are_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("not-needed");
+        let package = |version, sha| {
+            run(
+                root.path(),
+                "linux-x64",
+                &binary,
+                root.path(),
+                version,
+                sha,
+                false,
+            )
+            .unwrap_err()
+            .to_string()
+        };
+        assert!(package("v0.0.0", None).contains("does not match"));
+        for sha in [
+            "",
+            "ab12",
+            "A123456789abcdef0123456789abcdef01234567",
+            "0123456789abcdef0123456789abcdef0123456g",
+        ] {
+            assert!(package(env!("CARGO_PKG_VERSION"), Some(sha)).contains("40 lowercase hex"));
+        }
+    }
+
+    #[test]
+    fn source_sha_and_normalized_version_are_written_inside_archive() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let bin = scratch.path().join("fixture");
+        fs::write(&bin, b"package fixture").unwrap();
+        let version = env!("CARGO_PKG_VERSION");
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        run(
+            root,
+            "linux-x64",
+            &bin,
+            scratch.path(),
+            &format!("v{version}"),
+            Some(sha),
+            false,
+        )
+        .unwrap();
+        let archive = fs::File::open(
+            scratch
+                .path()
+                .join(format!("numera-comic-colorizer-{version}-linux-x64.zip")),
+        )
+        .unwrap();
+        let mut zip = zip::ZipArchive::new(archive).unwrap();
+        let mut provenance = String::new();
+        zip.by_name("PROVENANCE.txt")
+            .unwrap()
+            .read_to_string(&mut provenance)
+            .unwrap();
+        assert_eq!(provenance, format!("version={version}\nsource_sha={sha}\n"));
+    }
     #[test]
     fn target_names_match_the_release_matrix() {
         assert_eq!(

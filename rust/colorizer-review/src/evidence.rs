@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use colorcore_rs::{CanonicalImage, MaskBuffers};
 use colorizer_ir::{
     ColorBible, ColorLayer, ColorizerError, ColorizerResult, DefectFinding, MaskSet, Page,
-    PageClassification, PageId, Project, RelativeWorkPath, SceneContext, Sha256Digest, StyleLock,
-    ValidatedCandidate, WorkRoot,
+    PageClassification, PageId, Project, RelativeWorkPath, SceneContext, SceneLightingOverride,
+    Sha256Digest, StyleLock, ValidatedCandidate, WorkRoot,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -17,6 +17,8 @@ pub struct RegionEvidence {
     pub schema_version: u32,
     pub page_id: PageId,
     pub mask_rev: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_sha256: Option<Sha256Digest>,
     pub regions: Vec<RequiredRegion>,
     #[serde(default)]
     pub findings: Vec<DefectFinding>,
@@ -154,6 +156,7 @@ pub(crate) struct EditInputs {
     pub style_sha256: Sha256Digest,
     pub scene_sha256: Sha256Digest,
     pub scene_rev: u64,
+    pub scene_lighting: Option<SceneLightingOverride>,
     pub region_map_sha256: Sha256Digest,
 }
 
@@ -336,6 +339,10 @@ impl EditInputs {
         if regions.schema_version != 1
             || regions.page_id != page.page_id
             || regions.mask_rev != manifest.revision
+            || regions
+                .mask_sha256
+                .as_ref()
+                .is_some_and(|hash| hash != &manifest.mask_sha256)
         {
             return Err(invalid("region map page or mask revision is stale"));
         }
@@ -359,7 +366,7 @@ impl EditInputs {
         let (style, style_sha256): (StyleLock, _) = context_file(root, "style-lock.json")?;
         let (scene, scene_sha256): (SceneContext, _) = context_file(root, "scene-context.json")?;
         style.validate()?;
-        scene.lighting_for(&page.page_id)?;
+        let scene_lighting = scene.lighting_for(&page.page_id)?.cloned();
         if palette.schema_version != 1
             || !palette.locked
             || Some(palette.revision) != project.color_bible_rev
@@ -388,6 +395,7 @@ impl EditInputs {
             style_sha256,
             scene_sha256,
             scene_rev: scene.revision,
+            scene_lighting,
             region_map_sha256: Sha256Digest::from_bytes(&region_bytes),
         })
     }
@@ -489,15 +497,34 @@ impl RegionEvidence {
         Ok(())
     }
 
-    pub(crate) fn colors(&self) -> BTreeMap<u16, colorcore_rs::RegionColor> {
+    pub(crate) fn colors(
+        &self,
+        lighting: Option<&SceneLightingOverride>,
+    ) -> BTreeMap<u16, colorcore_rs::RegionColor> {
         self.regions
             .iter()
+            .filter(|region| region.resolved)
             .filter_map(|region| {
                 region
                     .srgb
-                    .map(|srgb| (region.label, colorcore_rs::RegionColor::from_srgb(srgb)))
+                    .map(|srgb| (region.label, scene_region_color(srgb, lighting)))
             })
             .collect()
+    }
+}
+
+pub fn scene_region_color(
+    srgb: [u8; 3],
+    lighting: Option<&SceneLightingOverride>,
+) -> colorcore_rs::RegionColor {
+    let color = colorcore_rs::RegionColor::from_srgb(srgb);
+    match lighting {
+        Some(lighting) => color.with_scene_lighting(
+            lighting.tint_srgb,
+            lighting.temperature_bias,
+            lighting.saturation_multiplier,
+        ),
+        None => color,
     }
 }
 

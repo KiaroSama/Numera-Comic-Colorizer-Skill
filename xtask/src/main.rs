@@ -37,6 +37,8 @@ enum Command {
         out_dir: PathBuf,
         #[arg(long, default_value = env!("CARGO_PKG_VERSION"))]
         version: String,
+        #[arg(long)]
+        source_sha: Option<String>,
     },
     DependencyReport {
         #[arg(long)]
@@ -117,7 +119,16 @@ fn run() -> Result<()> {
             binary,
             out_dir,
             version,
-        } => package::run(&root, &target, &binary, &out_dir, &version, cli.json),
+            source_sha,
+        } => package::run(
+            &root,
+            &target,
+            &binary,
+            &out_dir,
+            &version,
+            source_sha.as_deref(),
+            cli.json,
+        ),
         Command::DependencyReport { out } => {
             licenses::dependencies(&root, out.as_deref(), cli.json)
         }

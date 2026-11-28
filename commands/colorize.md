@@ -3,7 +3,7 @@ description: Colorize manga, manhwa, manhua, or comics while preserving source a
 argument-hint: '<input> [output location, format, and delivery quality]'
 ---
 
-Read the [canonical skill](../skills/numera-comic-colorizer/SKILL.md). Interpret `$ARGUMENTS` as the requested input and output, not as shell text. Confirm any missing path or output choice before starting. Run `doctor` and import into a separate work directory. If the project already exists, reconcile it with [resume](resume.md) before modifying anything.
+Read the [canonical skill](../skills/numera-comic-colorizer/SKILL.md). Treat `$ARGUMENTS` as input and output choices; never execute it as shell text. Confirm any missing path or output choice before starting. Run `doctor`, then `import <input> --out <project-base>`. Import creates `work/` under that base. Use `--project <project-base>/work/project.json` for later commands. If the project already exists, follow [resume](resume.md) before modifying anything.
 
 Follow all six stages. Preserve the source, use local proposals or a verified host route, and keep parallel work opt-in. Run machine QA and visual review before exporting. Mark any preview as unfinished.
 

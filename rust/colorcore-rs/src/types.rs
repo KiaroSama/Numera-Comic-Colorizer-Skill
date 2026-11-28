@@ -134,6 +134,25 @@ impl RegionColor {
             scene_tint_multiplier: None,
         }
     }
+    pub fn with_scene_lighting(
+        mut self,
+        tint_srgb: Option<[u8; 3]>,
+        temperature_bias: f32,
+        saturation_multiplier: f32,
+    ) -> Self {
+        let tint = tint_srgb.map_or([1.0; 3], |rgb| rgb.map(crate::srgb_u8_to_linear));
+        let temperature = [
+            1.0 + 0.15 * temperature_bias,
+            1.0,
+            1.0 - 0.15 * temperature_bias,
+        ];
+        let lit =
+            std::array::from_fn(|i| (self.linear_factor[i] * tint[i] * temperature[i]).min(1.0));
+        let luminance = crate::relative_luminance(lit);
+        self.linear_factor =
+            lit.map(|v| (luminance + (v - luminance) * saturation_multiplier).clamp(0.0, 1.0));
+        self
+    }
     pub fn factor(self) -> CoreResult<[f32; 3]> {
         let tint = self.scene_tint_multiplier.unwrap_or([1.0; 3]);
         if self

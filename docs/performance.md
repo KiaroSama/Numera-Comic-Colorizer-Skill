@@ -12,4 +12,4 @@ Measured on Windows with an NVIDIA GeForce RTX 4070 Ti, DX12, driver `32.0.16.21
 | 2048×3072, one page | 9,430.76 ms | 10,966.05 ms | 327,155,712 bytes |
 | 2048×3072, four pages sequentially | 44,926.54 ms | 50,699.44 ms | 327,155,712 bytes per page |
 
-The CPU was faster for all three workloads in this run. These timings do not establish release-profile performance. The separate parity test uses an 8 KiB GPU budget to force tile boundaries and checks both RGBA8 and RGBA16 against the CPU reference. Vulkan and forced driver reset were not tested.
+The CPU was faster for all three workloads in this debug-profile run. These timings do not establish release-profile performance. Separate parity tests use an 8 KiB GPU budget to force tile boundaries and verify both RGBA8 and RGBA16 against the CPU reference on DX12 (`32.0.16.2124`) and Vulkan (`NVIDIA 621.24`) hardware on the RTX 4070 Ti. Forced OS driver reset and non-NVIDIA GPU vendors were not tested.

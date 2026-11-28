@@ -121,8 +121,65 @@ pub fn extract_smooth_field(
             *field = sum.map(|x| x / weight);
         }
     }
+    retain_source_shading(source, masks, &mut layer, config.epsilon);
     Ok(layer)
 }
+
+#[derive(Default)]
+struct LogFit {
+    count: f64,
+    source_mean: f64,
+    factor_mean: f64,
+    variance: f64,
+    covariance: f64,
+}
+impl LogFit {
+    fn add(&mut self, source: f64, factor: f64) {
+        self.count += 1.0;
+        let dx = source - self.source_mean;
+        self.source_mean += dx / self.count;
+        self.factor_mean += (factor - self.factor_mean) / self.count;
+        self.variance += dx * (source - self.source_mean);
+        self.covariance += dx * (factor - self.factor_mean);
+    }
+}
+
+fn retain_source_shading(
+    source: &CanonicalImage,
+    masks: &MaskBuffers,
+    layer: &mut ColorLayer,
+    epsilon: f32,
+) {
+    let log_source = |i| f64::from(relative_luminance(source.linear_rgb(i)).max(epsilon)).ln();
+    let mut fits = BTreeMap::<u16, LogFit>::new();
+    for (i, &field) in layer.field_linear_rgb.iter().enumerate() {
+        if layer.alpha[i] != 0 && relative_luminance(field) > epsilon {
+            fits.entry(masks.r[i])
+                .or_default()
+                .add(log_source(i), f64::from(relative_luminance(field)).ln());
+        }
+    }
+    let corrections: BTreeMap<_, _> = fits
+        .into_iter()
+        .filter_map(|(id, fit)| {
+            // A slope of -1 cancels source shading. Limit inverse luminance modulation.
+            let slope = fit.covariance / fit.variance;
+            (fit.variance > 1e-6 && slope < -0.3).then_some((id, (fit.source_mean, -0.3 - slope)))
+        })
+        .collect();
+    for (i, field) in layer.field_linear_rgb.iter_mut().enumerate() {
+        if layer.alpha[i] != 0
+            && let Some(&(mean, slope)) = corrections.get(&masks.r[i])
+        {
+            let scale = ((log_source(i) - mean) * slope).exp() as f32;
+            let peak = field.iter().copied().fold(0.0, f32::max);
+            if peak > 0.0 {
+                *field = field.map(|value| value * scale.min(1.0 / peak));
+            }
+        }
+    }
+}
+
 pub(crate) fn neighbors(i: usize, w: usize, n: usize) -> [Option<usize>; 4] {
     [
         (!i.is_multiple_of(w)).then(|| i - 1),

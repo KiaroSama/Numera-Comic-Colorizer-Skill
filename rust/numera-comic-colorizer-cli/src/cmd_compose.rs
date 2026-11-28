@@ -4,13 +4,13 @@ use crate::{
     files::*,
 };
 use colorcore_rs::{
-    BitDepth, CanonicalImage, ComposeOptions, DeclaredTransform, RegionColor, RegionColorPlan,
+    BitDepth, CanonicalImage, ComposeOptions, DeclaredTransform, RegionColorPlan,
     SmoothFieldConfig, build_region_flat_field, compose_page, extract_smooth_field,
     validate_and_register_candidate,
 };
 use colorizer_ir::*;
 use colorizer_review::{
-    RegionEvidence, build_render_evidence, layer_digest, write_render_evidence,
+    RegionEvidence, build_render_evidence, layer_digest, scene_region_color, write_render_evidence,
 };
 use image::{DynamicImage, ImageBuffer, ImageFormat};
 use serde_json::{Value, json};
@@ -109,6 +109,7 @@ fn colors(
     p: &Page,
     regions: &RegionEvidence,
     bible: &ColorBible,
+    lighting: Option<&SceneLightingOverride>,
     deps: &mut Vec<PaletteDependency>,
 ) -> ColorizerResult<RegionColorPlan> {
     let mut plan = RegionColorPlan::default();
@@ -147,7 +148,7 @@ fn colors(
         }
         if plan
             .regions
-            .insert(r.label, RegionColor::from_srgb(srgb))
+            .insert(r.label, scene_region_color(srgb, lighting))
             .is_some()
         {
             return Err(invalid("duplicate region color"));
@@ -162,23 +163,19 @@ fn host_input(
     requests: &[RenderJobRequest],
     revisions: [u64; 3],
 ) -> ColorizerResult<(CanonicalImage, ValidatedCandidate)> {
-    let selected: Vec<_> = requests
-        .iter()
-        .filter(|job| {
-            job.page_id == page.page_id
-                && job.source_sha256 == page.canonical_sha256
-                && job.mask_rev == masks.revision
-                && [job.palette_rev, job.style_rev, job.scene_rev] == revisions
-                && job.mode == ColorMode::SmoothField
-                && job.crop_rect == [0, 0, page.width, page.height]
-        })
-        .collect();
+    let selected = requests.iter().filter(|job| {
+        job.page_id == page.page_id
+            && job.source_sha256 == page.canonical_sha256
+            && job.mask_rev == masks.revision
+            && [job.palette_rev, job.style_rev, job.scene_rev] == revisions
+            && job.mode == ColorMode::SmoothField
+            && job.crop_rect == [0, 0, page.width, page.height]
+    });
     let mut matched = None;
     for request in selected {
-        if let Some(candidate) = optional::<ValidatedCandidate>(&path(
-            root,
-            format!("jobs/{}.candidate.json", request.render_job_id),
-        )?)? && matched.replace((request, candidate)).is_some()
+        if let Some(candidate) =
+            colorizer_host::load_eligible_candidate(root, &request.render_job_id)?
+            && matched.replace((request, candidate)).is_some()
         {
             return Err(invalid(
                 "multiple current verified candidates for this page",
@@ -247,6 +244,10 @@ pub(crate) fn run(
     if !bible.locked || bible.revision != revisions[0] {
         return Err(invalid("locked palette is stale"));
     }
+    let scene: SceneContext = read(&path(&root, "scene-context.json")?)?;
+    if scene.revision != revisions[2] {
+        return Err(invalid("scene context is stale"));
+    }
     let budget = budget_mib
         .checked_mul(1024 * 1024)
         .filter(|&n| n > 0)
@@ -274,7 +275,16 @@ pub(crate) fn run(
         let (masks, buffers, regions) = cmd_masks::load(&root, page)?;
         let src = canonical(source(&root, page)?, page.bit_depth)?;
         deps.retain(|d| d.page_id != page.page_id);
-        let plan = colors(page, &regions, &bible, &mut deps)?;
+        let plan = colors(
+            page,
+            &regions,
+            &bible,
+            scene.lighting_for(&page.page_id)?,
+            &mut deps,
+        )?;
+        let _host_lock = matches!(mode, Mode::SmoothField)
+            .then(|| root.lock())
+            .transpose()?;
         let (field, candidate) = match mode {
             Mode::RegionFlat => (core(build_region_flat_field(&buffers, &plan))?, None),
             Mode::SmoothField => {
@@ -369,4 +379,51 @@ pub(crate) fn run(
         commit_project(&root, &p)?;
     }
     Ok(Value::Array(rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smooth_field_rejects_closed_attempt_even_if_candidate_pointer_remains() {
+        let temp = tempfile::tempdir().unwrap();
+        colorizer_host::generate_exchange_examples(temp.path()).unwrap();
+        let root = WorkRoot::open(temp.path()).unwrap();
+        let project = load_project(&root).unwrap();
+        let page = &project.pages[0];
+        let request: RenderJobRequest = read(&temp.path().join("request.json")).unwrap();
+        let result: RenderJobResult = read(&temp.path().join("result.json")).unwrap();
+        let mut page_before_masks = page.clone();
+        page_before_masks.mask_rev = None;
+        let (masks, _, _) = colorizer_vision::build_masks(
+            &page_before_masks,
+            &source(&root, page).unwrap(),
+            &colorizer_vision::ProtectionPolicy::default(),
+            &root,
+        )
+        .unwrap();
+        assert_eq!(masks.revision, request.mask_rev);
+        let revisions = [request.palette_rev, request.style_rev, request.scene_rev];
+        let jobs = std::slice::from_ref(&request);
+        colorizer_host::ingest_result(&root, &result).unwrap();
+        assert!(host_input(&root, page, &masks, jobs, revisions).is_ok());
+        let history_file = path(
+            &root,
+            format!("jobs/{}.attempts.json", request.render_job_id),
+        )
+        .unwrap();
+        let history: Vec<RenderAttempt> = read(&history_file).unwrap();
+        for state in [JobState::Failed, JobState::Cancelled, JobState::Quarantined] {
+            let mut history = history.clone();
+            let attempt = history.last_mut().unwrap();
+            attempt.state = state;
+            attempt.events.last_mut().unwrap().state = state;
+            bytes(&history_file, &serde_json::to_vec(&history).unwrap()).unwrap();
+            assert!(
+                host_input(&root, page, &masks, jobs, revisions).is_err(),
+                "{state:?}"
+            );
+        }
+    }
 }

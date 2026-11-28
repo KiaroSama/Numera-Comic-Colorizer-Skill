@@ -90,6 +90,11 @@ pub fn generate_exchange_examples(out_dir: &Path) -> ColorizerResult<()> {
         rendered_rev: None,
         review_rev: None,
     });
+    let project = if path(&root, "project.json")?.is_file() {
+        load_project(&root)?
+    } else {
+        commit_project(&root, &project)?
+    };
     let caps = HostCapabilities {
         schema_version: SCHEMA_VERSION,
         tool_identity: "offline fixture".into(),

@@ -1,5 +1,141 @@
 use std::{fs, path::PathBuf};
 
+#[test]
+fn mirrored_ink_uses_permitted_colored_contrast() {
+    let swatch = [230, 150, 100];
+    let mut failures = Vec::new();
+    for ink_x in [0, 11] {
+        let mut f = Fixture::new();
+        let source = RgbaImage::from_fn(12, 8, |x, _| {
+            Rgba(if x == ink_x { [0, 0, 0, 255] } else { [255; 4] })
+        });
+        f.set_source(&source);
+        f.write_scene_inputs(false, ink_x, swatch, &[]);
+        let mut render = RgbaImage::from_fn(12, 8, |x, _| {
+            Rgba(if x == ink_x {
+                [0, 0, 0, 255]
+            } else {
+                [230, 150, 100, 255]
+            })
+        });
+        render.save(f.rendered()).unwrap();
+        f.refresh_author();
+        let qa = f.qa();
+        assert!(qa.passed, "{ink_x}: {:?}", qa.hard_gate_failures);
+        for y in 0..8 {
+            render.put_pixel(ink_x, y, Rgba([220, 140, 90, 255]));
+        }
+        render.save(f.rendered()).unwrap();
+        f.refresh_author();
+        let qa = f.qa();
+        assert!(!qa.passed);
+        let finding = qa
+            .hard_gate_failures
+            .into_iter()
+            .find(|f| f.code == DefectCode::InkDetailLost)
+            .unwrap();
+        failures.push(finding);
+    }
+    assert_eq!(failures[0], failures[1]);
+}
+
+#[test]
+fn same_swatch_renders_differently_in_two_scenes_and_passes_qa() {
+    use colorcore_rs::{
+        BitDepth, CanonicalImage, ComposeOptions, CpuComputeKernel, RegionColorPlan,
+        build_region_flat_field, compose_page,
+    };
+    use colorizer_ir::SceneLightingOverride;
+    let lighting = [
+        SceneLightingOverride {
+            scene_id: "warm".into(),
+            page_ids: vec![PageId::new("warm-page").unwrap()],
+            tint_srgb: Some([255, 230, 210]),
+            temperature_bias: 0.5,
+            saturation_multiplier: 1.15,
+        },
+        SceneLightingOverride {
+            scene_id: "cool".into(),
+            page_ids: vec![PageId::new("cool-page").unwrap()],
+            tint_srgb: Some([210, 230, 255]),
+            temperature_bias: -0.5,
+            saturation_multiplier: 0.85,
+        },
+    ];
+    let scene = SceneContext {
+        revision: 0,
+        overrides: lighting.to_vec(),
+    };
+    let swatch = [230, 150, 100];
+    let mut renders = Vec::new();
+    for page_id in ["warm-page", "cool-page"] {
+        let f = Fixture::for_page(page_id);
+        f.write_scene_inputs(false, 0, swatch, &lighting);
+        let source = image::open(f.root.path().join("source/p1.png"))
+            .unwrap()
+            .into_rgba8();
+        let source = CanonicalImage::new(12, 8, BitDepth::Rgba8, source.into_raw()).unwrap();
+        let plane = |name| image::open(f.root.path().join(format!("masks/{name}.png"))).unwrap();
+        let masks = MaskBuffers {
+            width: 12,
+            height: 8,
+            p: plane("p").into_luma8().into_raw(),
+            e: plane("e").into_luma8().into_raw(),
+            u: plane("u").into_luma8().into_raw(),
+            a: plane("a").into_luma8().into_raw(),
+            r: plane("r").into_luma16().into_raw(),
+        };
+        let color =
+            colorizer_review::scene_region_color(swatch, scene.lighting_for(&f.id).unwrap());
+        let plan = RegionColorPlan {
+            regions: [(1, color)].into(),
+        };
+        let field = build_region_flat_field(&masks, &plan).unwrap();
+        let render = compose_page(
+            &source,
+            &masks,
+            &field,
+            &ComposeOptions::default(),
+            &CpuComputeKernel,
+        )
+        .unwrap()
+        .image;
+        RgbaImage::from_raw(12, 8, render.bytes().to_vec())
+            .unwrap()
+            .save(f.rendered())
+            .unwrap();
+        f.refresh_author();
+        let qa = f.qa();
+        assert!(qa.passed, "{page_id}: {:?}", qa.hard_gate_failures);
+        renders.push(render.pixel_bytes(1).to_vec());
+    }
+    assert_ne!(renders[0], renders[1]);
+}
+
+#[test]
+fn black_fill_erasing_gray_ramp_fails_qa() {
+    let mut f = Fixture::new();
+    let source = RgbaImage::from_fn(12, 8, |x, _| {
+        let y = if x == 0 { 0 } else { 140 + 8 * x as u8 };
+        Rgba([y, y, y, 255])
+    });
+    f.set_source(&source);
+    f.write_scene_inputs(false, 0, [0; 3], &[]);
+    RgbaImage::from_pixel(12, 8, Rgba([0, 0, 0, 255]))
+        .save(f.rendered())
+        .unwrap();
+    f.refresh_author();
+    let qa = f.qa();
+    assert!(!qa.passed);
+    for code in [DefectCode::ScreentoneChanged, DefectCode::InkDetailLost] {
+        assert!(
+            qa.hard_gate_failures.iter().any(|f| f.code == code),
+            "{code:?}: {:?}",
+            qa.hard_gate_failures
+        );
+    }
+}
+
 use colorcore_rs::{MaskBuffers, relative_luminance, srgb_u8_to_linear};
 use colorizer_ir::{
     CharacterState, ColorBible, ColorLayer, ColorMode, ColorSwatch, DefectCode, MaskCoverageStats,
@@ -28,6 +164,10 @@ impl Drop for Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::for_page("p1")
+    }
+
+    fn for_page(page_id: &str) -> Self {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let base = loop {
@@ -43,7 +183,7 @@ impl Fixture {
             }
         };
         let root = WorkRoot::create(&base).unwrap();
-        let id = PageId::new("p1").unwrap();
+        let id = PageId::new(page_id).unwrap();
         let mut project = Project::new(
             "test-project",
             SourceSpec {
@@ -60,7 +200,8 @@ impl Fixture {
         }
         img.save(root.path().join("originals/one.png")).unwrap();
         img.save(root.path().join("source/p1.png")).unwrap();
-        img.save(root.path().join("rendered/p1.png")).unwrap();
+        img.save(root.path().join(format!("rendered/{id}.png")))
+            .unwrap();
         let digest = Sha256Digest::from_file(root.path().join("source/p1.png")).unwrap();
         project.pages.push(Page {
             page_id: id.clone(),
@@ -99,7 +240,28 @@ impl Fixture {
         fixture
     }
 
+    fn set_source(&mut self, source: &RgbaImage) {
+        source
+            .save(self.root.path().join("originals/one.png"))
+            .unwrap();
+        let path = self.root.path().join("source/p1.png");
+        source.save(&path).unwrap();
+        let digest = Sha256Digest::from_file(path).unwrap();
+        self.project.pages[0].canonical_sha256 = digest.clone();
+        self.project.pages[0].original_sha256 = digest;
+    }
+
     fn write_inputs(&self, all_protected: bool) {
+        self.write_scene_inputs(all_protected, 0, [255; 3], &[]);
+    }
+
+    fn write_scene_inputs(
+        &self,
+        all_protected: bool,
+        ink_x: u32,
+        swatch: [u8; 3],
+        lighting: &[colorizer_ir::SceneLightingOverride],
+    ) {
         let page = &self.project.pages[0];
         let mut masks = MaskBuffers {
             width: 12,
@@ -111,7 +273,7 @@ impl Fixture {
             r: vec![1; 96],
         };
         for i in 0..96 {
-            if i % 12 == 0 || all_protected {
+            if i % 12 == ink_x as usize || all_protected {
                 masks.p[i] = 255;
                 masks.e[i] = 0;
                 masks.a[i] = 0;
@@ -158,20 +320,21 @@ impl Fixture {
             coverage,
             mask_sha256: mask_digest(page, 1, &masks).unwrap(),
         };
-        self.write("masks/p1.json", &ms);
+        self.write(&format!("masks/{}.json", self.id), &ms);
         let regions = RegionEvidence {
             schema_version: 1,
             page_id: self.id.clone(),
             mask_rev: 1,
+            mask_sha256: Some(ms.mask_sha256.clone()),
             regions: vec![RequiredRegion {
                 label: 1,
-                bounds: [1, 0, 11, 8],
+                bounds: [u32::from(ink_x == 0), 0, 11, 8],
                 required: true,
                 resolved: true,
                 character_id: Some("c1".into()),
                 state_id: Some("s1".into()),
                 swatch_key: Some("hair.base".into()),
-                srgb: Some([255; 3]),
+                srgb: Some(swatch),
             }],
             findings: vec![],
             bubble_bounds: vec![],
@@ -188,9 +351,9 @@ impl Fixture {
                 "hair.base".into(),
                 ColorSwatch {
                     key: "hair.base".into(),
-                    srgb: [255; 3],
-                    linear_rgb: [1.0; 3],
-                    oklab: [1.0, 0.0, 0.0],
+                    srgb: swatch,
+                    linear_rgb: swatch.map(srgb_u8_to_linear),
+                    oklab: colorcore_rs::linear_srgb_to_oklab(swatch.map(srgb_u8_to_linear)),
                     evidence_ids: vec![],
                     version: 1,
                     status: ReviewStatus::Approved,
@@ -227,7 +390,7 @@ impl Fixture {
             "scene-context.json",
             &SceneContext {
                 revision: 0,
-                overrides: vec![],
+                overrides: lighting.to_vec(),
             },
         );
         fs::write(self.root.path().join("layers/p1.field"), b"field bytes").unwrap();
@@ -246,7 +409,7 @@ impl Fixture {
             layer_sha256: Sha256Digest::from_bytes(b"placeholder"),
         };
         layer.layer_sha256 = layer_digest(&self.root, &layer).unwrap();
-        self.write("layers/p1.json", &layer);
+        self.write(&format!("layers/{}.json", self.id), &layer);
     }
 
     fn write(&self, path: &str, value: &impl serde::Serialize) {
@@ -257,7 +420,7 @@ impl Fixture {
         .unwrap();
     }
     fn rendered(&self) -> PathBuf {
-        self.root.path().join("rendered/p1.png")
+        self.root.path().join(format!("rendered/{}.png", self.id))
     }
     fn refresh_author(&self) {
         let mut record = build_render_evidence(

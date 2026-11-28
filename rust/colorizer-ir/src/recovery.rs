@@ -5,13 +5,22 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AttemptRef {
+    pub render_job_id: String,
+    pub attempt_id: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RecoveryPlan {
     #[serde(default)]
     pub accepted_pages: Vec<PageId>,
     #[serde(default)]
     pub unaccepted_pages: Vec<PageId>,
+    /// Legacy unqualified IDs. Use `reconcile_attempts` to address attempts.
     #[serde(default)]
     pub reconcile_attempt_ids: Vec<String>,
+    #[serde(default)]
+    pub reconcile_attempts: Vec<AttemptRef>,
     #[serde(default)]
     pub ready_job_ids: Vec<String>,
     #[serde(default)]
@@ -34,6 +43,7 @@ pub fn reconcile_recovery(
         accepted_pages: accepted.iter().map(|p| (*p).clone()).collect(),
         unaccepted_pages: pages.difference(&accepted).map(|p| (*p).clone()).collect(),
         reconcile_attempt_ids: Vec::new(),
+        reconcile_attempts: Vec::new(),
         ready_job_ids: Vec::new(),
         blocked_job_ids: Vec::new(),
     };
@@ -48,8 +58,11 @@ pub fn reconcile_recovery(
     }
     let mut ids = BTreeSet::new();
     for attempt in attempts {
-        if !ids.insert(&attempt.attempt_id) {
-            return Err(ColorizerError::DuplicateKey(attempt.attempt_id.clone()));
+        if !ids.insert((&attempt.render_job_id, &attempt.attempt_id)) {
+            return Err(ColorizerError::DuplicateKey(format!(
+                "{}/{}",
+                attempt.render_job_id, attempt.attempt_id
+            )));
         }
         jobs.get_mut(&attempt.render_job_id)
             .ok_or_else(|| ColorizerError::Validation("attempt references an unknown job".into()))?
@@ -64,8 +77,12 @@ pub fn reconcile_recovery(
         }
         let mut resumable = false;
         for attempt in history {
-            if !matches!(attempt.state, JobState::Failed | JobState::Cancelled) {
+            if !attempt.state.is_closed_unaccepted() {
                 plan.reconcile_attempt_ids.push(attempt.attempt_id.clone());
+                plan.reconcile_attempts.push(AttemptRef {
+                    render_job_id: attempt.render_job_id.clone(),
+                    attempt_id: attempt.attempt_id.clone(),
+                });
                 resumable = true;
             }
         }

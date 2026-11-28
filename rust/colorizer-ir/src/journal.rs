@@ -54,6 +54,8 @@ fn preserves_source(previous: &Project, next: &Project) -> bool {
     previous.project_id == next.project_id
         && previous.created_utc == next.created_utc
         && previous.source_spec == next.source_spec
+        && previous.reading_direction == next.reading_direction
+        && previous.omitted_input_entries == next.omitted_input_entries
         && previous.pages.len() == next.pages.len()
         && previous.pages.iter().zip(&next.pages).all(|(a, b)| {
             a.page_id == b.page_id
@@ -106,8 +108,7 @@ fn recover(root: &WorkRoot) -> ColorizerResult<()> {
     Ok(())
 }
 
-pub fn load_project(root: &WorkRoot) -> ColorizerResult<Project> {
-    let _lock = root.lock()?;
+pub fn load_project_unlocked(root: &WorkRoot) -> ColorizerResult<Project> {
     recover(root)?;
     let bytes = read(&root.named(PROJECT)?)?
         .ok_or_else(|| ColorizerError::MissingArtifact(PROJECT.into()))?;
@@ -115,6 +116,11 @@ pub fn load_project(root: &WorkRoot) -> ColorizerResult<Project> {
     project.validate()?;
     verify_originals_immutable(root, &project)?;
     Ok(project)
+}
+
+pub fn load_project(root: &WorkRoot) -> ColorizerResult<Project> {
+    let _lock = root.lock()?;
+    load_project_unlocked(root)
 }
 
 pub fn commit_project(root: &WorkRoot, next: &Project) -> ColorizerResult<Project> {

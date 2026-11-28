@@ -1,7 +1,9 @@
 use crate::{cli::Masks, files::*};
 use colorizer_ir::*;
 use colorizer_review::{RegionEvidence, RequiredRegion, write_region_evidence};
-use colorizer_vision::{MaskBuffers, ProtectionKind, ProtectionPolicy};
+use colorizer_vision::{
+    MaskBuffers, MaskRevisionOptions, ProtectionKind, ProtectionPolicy, RegionMap,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -50,10 +52,32 @@ pub(crate) fn load(
     if regions.schema_version != SCHEMA_VERSION
         || regions.page_id != page.page_id
         || regions.mask_rev != masks.revision
+        || regions
+            .mask_sha256
+            .as_ref()
+            .is_some_and(|hash| hash != &masks.mask_sha256)
     {
         return Err(invalid("stale region evidence"));
     }
     Ok((masks, b, regions))
+}
+
+fn write_region_map(root: &WorkRoot, masks: &MaskSet, map: &RegionMap) -> ColorizerResult<()> {
+    std::fs::create_dir_all(path(root, "regions")?)?;
+    crate::files::json(
+        root,
+        format!("regions/{}.json", map.page_id),
+        &json!({
+            "schema_version": SCHEMA_VERSION,
+            "page_id": map.page_id,
+            "width": map.width,
+            "height": map.height,
+            "mask_rev": masks.revision,
+            "mask_sha256": masks.mask_sha256,
+            "regions": map.regions,
+            "findings": map.findings,
+        }),
+    )
 }
 
 fn protected_bounds(mask: &[u8], width: u32, [x, y, w, h]: [u32; 4]) -> Vec<[u32; 4]> {
@@ -84,6 +108,10 @@ struct Override {
     e: Vec<u8>,
     u: Vec<u8>,
     a: Vec<u8>,
+    r: Option<Vec<u16>>,
+    reason: Option<String>,
+    #[serde(default)]
+    allow_false_positive_removal: bool,
     #[serde(default)]
     regions: Vec<RequiredRegion>,
 }
@@ -95,7 +123,9 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
         }
         Masks::Revise { project, page, .. } => (project, Some(page.as_str())),
     };
-    let (root, mut p) = project(project_path)?;
+    let root = open(project_path)?;
+    let lock = root.lock()?;
+    let mut p = load_project_unlocked(&root)?;
     let ids: Vec<_> = pages(&p, selected)?
         .into_iter()
         .map(|p| p.page_id.clone())
@@ -109,11 +139,19 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
         }
         let img = source(&root, page)?;
         let policy = ProtectionPolicy::default();
-        let (m, b, r, old) = if let Masks::Revise { r#override, .. } = &action {
-            let (m, _, r) = load(&root, page)?;
+        let (m, b, r, old) = if let Masks::Revise {
+            r#override, reason, ..
+        } = &action
+        {
+            let (m, before, r) = load(&root, page)?;
             let o: Override = read(r#override)?;
             let n = o.p.len();
-            let (m, b, regions) = colorizer_vision::apply_mask_revision(
+            let removed = before
+                .p
+                .iter()
+                .zip(&o.p)
+                .any(|(&before, &after)| before != 0 && after == 0);
+            let (m, b, regions) = colorizer_vision::apply_mask_revision_with_options(
                 page,
                 &m,
                 MaskBuffers {
@@ -123,19 +161,53 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
                     e: o.e,
                     u: o.u,
                     a: o.a,
-                    r: vec![0; n],
+                    r: o.r.unwrap_or_else(|| vec![0; n]),
                 },
                 &root,
+                MaskRevisionOptions {
+                    allow_false_positive_removal: o.allow_false_positive_removal,
+                    reason: reason.as_deref().or(o.reason.as_deref()),
+                },
             )?;
-            (m, b, regions, Some((r, o.regions)))
+            (m, b, regions, Some((r, o.regions, removed)))
         } else {
+            if page.mask_rev.is_some() {
+                let (current, _, _) = load(&root, page)?;
+                if colorizer_vision::protection_reviewed(page, &current, &root)? {
+                    return Err(ColorizerError::Conflict(
+                        "cannot rebuild reviewed protection".into(),
+                    ));
+                }
+            }
             let (m, b, r) = colorizer_vision::build_masks(page, &img, &policy, &root)?;
             page.mask_rev = Some(m.revision);
             page.invalidate_color();
             (m, b, r, None)
         };
         let (bubble_bounds, text_bounds, bindings) = match old {
-            Some((old, b)) => (old.bubble_bounds, old.text_bounds, b),
+            Some((old, bindings, removed)) => {
+                let retain = |bounds: Vec<[u32; 4]>| -> ColorizerResult<Vec<[u32; 4]>> {
+                    if !removed {
+                        return Ok(bounds);
+                    }
+                    let mut remaining = Vec::new();
+                    for rect in bounds {
+                        let [x, y, w, h] = rect;
+                        if x.checked_add(w).is_none_or(|right| right > page.width)
+                            || y.checked_add(h).is_none_or(|bottom| bottom > page.height)
+                        {
+                            return Err(invalid("detector bounds lie outside the page"));
+                        }
+                        remaining.extend(protected_bounds(&b.p, page.width, rect));
+                    }
+                    Ok(remaining)
+                };
+                (
+                    retain(old.bubble_bounds)?,
+                    retain(old.text_bounds)?,
+                    bindings,
+                )
+            }
             None => {
                 let detection = colorizer_vision::detect_protection(&img, policy.halo)?;
                 (
@@ -165,7 +237,7 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
             .map(|r| (r.label, r))
             .collect::<std::collections::BTreeMap<_, _>>();
         let mut regions = Vec::new();
-        for r in r.regions {
+        for r in &r.regions {
             let row = bindings.remove(&r.id).unwrap_or(RequiredRegion {
                 label: r.id,
                 bounds: r.bounds,
@@ -188,13 +260,15 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
             schema_version: SCHEMA_VERSION,
             page_id: page.page_id.clone(),
             mask_rev: m.revision,
+            mask_sha256: Some(m.mask_sha256.clone()),
             regions,
-            findings: r.findings,
+            findings: r.findings.clone(),
             bubble_bounds,
             text_bounds,
         };
         crate::files::json(&root, format!("masks/{}.json", page.page_id), &m)?;
         write_region_evidence(&root, &evidence)?;
+        write_region_map(&root, &m, &r)?;
         colorizer_vision::render_mask_overlay_png(
             &img,
             &b,
@@ -202,6 +276,7 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
         )?;
         result.push(json!({"masks":m,"regions":evidence}));
     }
+    drop(lock);
     if !matches!(action, Masks::Inspect { .. }) {
         p.status = ProjectStatus::InProgress;
         commit_project(&root, &p)?;
@@ -211,6 +286,51 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn revise_writes_semantic_region_map_bound_to_the_new_mask() {
+        let temp = tempfile::tempdir().unwrap();
+        colorizer_host::generate_exchange_examples(temp.path()).unwrap();
+        let root = WorkRoot::open(temp.path()).unwrap();
+        let mut project = load_project(&root).unwrap();
+        let page_id = project.pages[0].page_id.to_string();
+        project.pages[0].mask_rev = None;
+        commit_project(&root, &project).unwrap();
+        run(Masks::Build {
+            project: temp.path().into(),
+            page: Some(page_id.clone()),
+        })
+        .unwrap();
+
+        let override_file = temp.path().join("override.json");
+        let labels: Vec<_> = (0..16).map(|i| if i % 4 < 2 { 17 } else { 23 }).collect();
+        std::fs::write(&override_file, serde_json::to_vec(&json!({
+            "width": 4, "height": 4, "p": vec![0; 16], "e": vec![255; 16], "u": vec![0; 16], "a": vec![255; 16], "r": labels,
+        })).unwrap()).unwrap();
+        run(Masks::Revise {
+            project: temp.path().into(),
+            page: page_id.clone(),
+            r#override: override_file,
+            reason: None,
+        })
+        .unwrap();
+        let project = load_project(&root).unwrap();
+        let (masks, buffers, evidence) = load(&root, &project.pages[0]).unwrap();
+        let region_map: Value =
+            read(&path(&root, format!("regions/{page_id}.json")).unwrap()).unwrap();
+        assert_eq!(region_map["mask_sha256"], json!(masks.mask_sha256));
+        assert_eq!(evidence.mask_sha256, Some(masks.mask_sha256));
+        assert_eq!(buffers.r, labels);
+        assert_eq!(
+            region_map["regions"],
+            json!([
+                {"id": 17, "bounds": [0, 0, 2, 4], "pixel_count": 8},
+                {"id": 23, "bounds": [2, 0, 2, 4], "pixel_count": 8},
+            ])
+        );
+    }
+
     #[test]
     fn bubble_evidence_excludes_unprotected_corners() {
         let mask = [0, 255, 0, 255, 255, 255, 0, 255, 0];

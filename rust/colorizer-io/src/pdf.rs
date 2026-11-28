@@ -1,5 +1,33 @@
 use crate::{archive::check_count, images::check_pixels, invalid};
-use colorizer_ir::{ColorizerError, ColorizerResult, PdfTransform};
+use colorizer_ir::{ColorizerError, ColorizerResult, Page, PdfTransform};
+
+pub(crate) struct PageGeometry {
+    pub(crate) media_box: [f32; 4],
+    pub(crate) rotation: i32,
+    pub(crate) matrix: [f32; 6],
+}
+
+pub(crate) fn page_geometry(page: &Page) -> PageGeometry {
+    // Standalone images use 72 DPI (one PDF point per pixel).
+    let (media_box, rotation) = page.pdf_transform.as_ref().map_or(
+        ([0.0, 0.0, page.width as f32, page.height as f32], 0),
+        |t| (t.media_box, i32::from(t.rotation_deg % 360)),
+    );
+    let [x0, y0, x1, y1] = media_box;
+    let (w, h) = (x1 - x0, y1 - y0);
+    // Hayro already applied /Rotate. Undo that rotation in user space before the PDF viewer applies it again.
+    let matrix = match rotation {
+        90 => [0.0, h, -w, 0.0, x1, y0],
+        180 => [-w, 0.0, 0.0, -h, x1, y1],
+        270 => [0.0, -h, w, 0.0, x0, y1],
+        _ => [w, 0.0, 0.0, h, x0, y0],
+    };
+    PageGeometry {
+        media_box,
+        rotation,
+        matrix,
+    }
+}
 use hayro::{
     PixmapSettings, RenderCache, RenderSettings,
     hayro_interpret::InterpreterSettings,

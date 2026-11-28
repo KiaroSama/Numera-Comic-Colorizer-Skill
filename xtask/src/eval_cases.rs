@@ -55,6 +55,7 @@ fn lighting() -> Result<String> {
             page_ids: vec![night.clone()],
             temperature_bias: -0.5,
             saturation_multiplier: 0.7,
+            tint_srgb: None,
         }],
     };
     check(

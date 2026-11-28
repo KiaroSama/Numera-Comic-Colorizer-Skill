@@ -13,16 +13,22 @@ Colorize from the imported source. The Rust CLI owns local import, exchange vali
 
 Get the source, output location and format (page folder, CBZ, or raster PDF), and any user-locked colors or approved references. Use lossless delivery unless the user requests a JPEG quality level. Keep originals, working files, and exports separate. For an existing project, run `status` and `resume` before starting work. Run sequentially unless parallel mode is authorized for this workflow; [parallel coordination](references/parallel-workflow.md) governs workers and merges.
 
-PowerShell 7 example (replace the input and work paths):
+PowerShell 7 example (replace the bundle, input, and project paths):
 
 ```powershell
-$colorizerRoot = 'G:\Program Files\Numera Comic Colorizer Skill'
-$colorizerExe = Join-Path $colorizerRoot 'bin\numera-comic-colorizer.exe'
-& $colorizerExe doctor
-& $colorizerExe import 'G:\Comics\Chapter 01.cbz' --out 'G:\Comics\Chapter 01 Color\work'
+$BundleRoot = "$env:LOCALAPPDATA\Numera Comic Colorizer Bundle"
+$ColorizerExe = Join-Path $BundleRoot 'bin\numera-comic-colorizer.exe'
+$ProjectBase = 'C:\Comics\Chapter 01 Color'
+$ProjectFile = Join-Path $ProjectBase 'work\project.json'
+& $ColorizerExe doctor
+if ($LASTEXITCODE -ne 0) { throw 'Doctor failed.' }
+& $ColorizerExe import 'C:\Comics\Chapter 01.cbz' --out $ProjectBase
+if ($LASTEXITCODE -ne 0) { throw 'Import failed.' }
+& $ColorizerExe status --project $ProjectFile --json
+if ($LASTEXITCODE -ne 0) { throw 'Status failed.' }
 ```
 
-Check each command's exit status before continuing. Use `--json` for machine output and read diagnostics separately. Work from the canonical `work/project.json`. Keep the downloaded executable in `bin/`; no tool credentials are needed by the CLI.
+Give `import --out` the project base directory; the CLI creates `work/` inside it. Use `--project $ProjectFile` for later steps. Use `--json` for machine output and read diagnostics separately.
 
 ## Six stages, seven roles
 

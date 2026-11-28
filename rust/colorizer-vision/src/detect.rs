@@ -80,6 +80,17 @@ fn enclosing_extent(
     }
 }
 
+fn within_page([x, y, w, h]: Rect, [width, height]: [u32; 2]) -> bool {
+    let [w, h, width, height] = [w, h, width, height].map(u64::from);
+    x > 0
+        && y > 0
+        && u64::from(x) + w < width
+        && u64::from(y) + h < height
+        && w * 100 <= width * 85
+        && h * 100 <= height * 85
+        && w * h * 100 <= width * height * 80
+}
+
 fn is_balloon_outline(
     labels: &image::ImageBuffer<image::Luma<u32>, Vec<u32>>,
     label: u32,
@@ -89,8 +100,7 @@ fn is_balloon_outline(
     if w < 9
         || h < 7
         || c.area * 2 >= w * h
-        || w > labels.width() / 2
-        || h > labels.height() / 2
+        || !within_page(c.bounds, [labels.width(), labels.height()])
         || w > 5 * h
         || h > 4 * w
     {
@@ -181,7 +191,12 @@ pub fn detect_protection(img: &DynamicImage, halo: u32) -> ColorizerResult<Detec
         for (id, c) in components {
             let [x, y, w, h] = c.bounds;
             if is_balloon_outline(&labels, id, c) {
-                enclosing_extent(&labels, id, c.bounds, &mut protected, halo);
+                let mask = if w > size[0] / 2 || h > size[1] / 2 {
+                    &mut uncertain
+                } else {
+                    &mut protected
+                };
+                enclosing_extent(&labels, id, c.bounds, mask, halo);
                 shapes.push(ProtectionShape {
                     bounds: pad(c.bounds, halo, size),
                     kind: ProtectionKind::Balloon,
@@ -197,8 +212,7 @@ pub fn detect_protection(img: &DynamicImage, halo: u32) -> ColorizerResult<Detec
                 });
             } else if w >= 9
                 && h >= 7
-                && w <= size[0] / 3
-                && h <= size[1] / 3
+                && within_page(c.bounds, size)
                 && w <= 5 * h
                 && h <= 4 * w
                 && c.area * 4 <= w * h
@@ -211,9 +225,13 @@ pub fn detect_protection(img: &DynamicImage, halo: u32) -> ColorizerResult<Detec
                     .count()
                     >= 1
             {
-                // Open outlines stay inside their local evidence bounds, never the panel.
                 let bounds = pad(c.bounds, halo, size);
-                paint(&mut protected, size[0], bounds);
+                let mask = if w > size[0] / 3 || h > size[1] / 3 {
+                    &mut uncertain
+                } else {
+                    &mut protected
+                };
+                paint(mask, size[0], bounds);
                 shapes.push(ProtectionShape {
                     bounds,
                     kind: ProtectionKind::OpenBalloon,

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use colorcore_rs::{
-    CanonicalImage, CorrespondenceThresholds, MaskBuffers, RegionColorPlan,
+    CanonicalImage, ComposeOptions, CorrespondenceThresholds, MaskBuffers, RegionColorPlan,
     check_spatial_correspondence, count_protected_pixel_diffs, relative_luminance,
 };
 use colorizer_ir::{
@@ -171,7 +171,7 @@ fn evaluate(
         ..CorrespondenceThresholds::default()
     };
     let plan = RegionColorPlan {
-        regions: edit.regions.colors(),
+        regions: edit.regions.colors(edit.scene_lighting.as_ref()),
     };
     let metrics = check_spatial_correspondence(source, output, masks, &plan, &thresholds)
         .map_err(|error| invalid(error.to_string()))?;
@@ -186,11 +186,20 @@ fn evaluate(
     let mut unknown_regions = false;
     let mut style_outside = false;
     let [low_sat, high_sat] = edit.style.saturation_range;
+    let factors = plan
+        .regions
+        .iter()
+        .map(|(&id, color)| {
+            color
+                .factor()
+                .map(|factor| (id, factor))
+                .map_err(|error| invalid(error.to_string()))
+        })
+        .collect::<ColorizerResult<BTreeMap<_, _>>>()?;
+    let baseline = |i, rgb, luminance| permitted_luminance(masks, &factors, i, rgb, luminance);
     for (i, &label) in masks.r.iter().enumerate() {
-        if masks.protected(i) {
-            continue;
-        }
-        if masks.a[i] != 0 && label != 0 {
+        let protected = masks.protected(i);
+        if !protected && masks.a[i] != 0 && label != 0 {
             visible.insert(label);
             unknown_regions |= !declared.contains_key(&label);
         }
@@ -203,7 +212,7 @@ fn evaluate(
             let saturation = if max == 0.0 { 0.0 } else { (max - min) / max };
             style_outside |= saturation + 0.005 < low_sat || saturation - 0.005 > high_sat;
         }
-        if !plan.regions.contains_key(&label) {
+        if !protected && !plan.regions.contains_key(&label) {
             bleed_checked += 1;
             bleed += u64::from(source.pixel_bytes(i) != output.pixel_bytes(i));
         }
@@ -214,21 +223,28 @@ fn evaluate(
         .into_iter()
         .flatten()
         {
-            if !masks.protected(j) && masks.a[i] != 0 && masks.a[j] != 0 && masks.r[j] == label {
+            if !protected
+                && !masks.protected(j)
+                && masks.a[i] != 0
+                && masks.a[j] != 0
+                && masks.r[j] == label
+            {
                 inspected_edges += 1;
             }
-            let source_j = relative_luminance(source.linear_rgb(j));
+            let input_j = source.linear_rgb(j);
+            let source_j = relative_luminance(input_j);
             let high = source_j.max(luminance);
             let low = source_j.min(luminance);
             if low <= thresholds.ink_luminance && high - low >= 0.10 {
                 let output_y = relative_luminance(pixel);
                 let output_j = relative_luminance(output.linear_rgb(j));
-                let contrast = if luminance < source_j {
-                    output_j - output_y
-                } else {
-                    output_y - output_j
-                };
-                worst_ink = worst_ink.min(f64::from(contrast.max(0.0) / (high - low)));
+                let contrast = (output_j - output_y) * (source_j - luminance).signum();
+                let permitted =
+                    (baseline(i, input, luminance) - baseline(j, input_j, source_j)).abs();
+                let floor = ((low + 0.05)
+                    * (ComposeOptions::default().min_ink_visibility_contrast - 1.0))
+                    .min(high - low);
+                worst_ink = worst_ink.min(f64::from(contrast.max(0.0) / permitted.max(floor)));
             }
         }
     }
@@ -374,6 +390,25 @@ fn evaluate(
         }
     }
     Ok(())
+}
+
+fn permitted_luminance(
+    masks: &MaskBuffers,
+    factors: &BTreeMap<u16, [f32; 3]>,
+    i: usize,
+    rgb: [f32; 3],
+    source: f32,
+) -> f32 {
+    if masks.protected(i) || source <= ComposeOptions::default().preserve_black_ink_threshold {
+        return source;
+    }
+    let Some(factor) = factors.get(&masks.r[i]) else {
+        return source;
+    };
+    let target = relative_luminance(std::array::from_fn(|channel| {
+        rgb[channel] * factor[channel]
+    }));
+    source + (target - source) * (f32::from(masks.a[i]) / 255.0)
 }
 
 fn pixels([x, y, w, h]: [u32; 4], masks: &MaskBuffers) -> impl Iterator<Item = usize> {

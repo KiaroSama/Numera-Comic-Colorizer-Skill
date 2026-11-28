@@ -2,6 +2,7 @@ use crate::{
     images::{self, MAX_PAGE_BYTES, MAX_PIXELS, read_file},
     invalid,
     package::{PackageReport, verify_at},
+    pdf::page_geometry,
 };
 use colorizer_ir::{
     ColorizerError, ColorizerResult, Page, PageClassification, Project, RelativeWorkPath,
@@ -9,7 +10,7 @@ use colorizer_ir::{
 };
 use flate2::{Compression, write::ZlibEncoder};
 use image::{DynamicImage, ImageFormat};
-use pdf_writer::{Filter, Finish, Name, Pdf, Rect, Ref, TextStr};
+use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, TextStr};
 use std::{
     fs::{self, File},
     io::Write,
@@ -239,10 +240,6 @@ fn write_export(
     })
 }
 
-pub(crate) fn pdf_content(w: u32, h: u32) -> String {
-    format!("q\n{w} 0 0 {h} 0 0 cm\n/Scan Do\nQ\n")
-}
-
 fn write_pdf(project: &Project, root: &WorkRoot, quality: Option<u8>) -> ColorizerResult<Vec<u8>> {
     let mut pdf = Pdf::new();
     let (catalog, tree, info) = (Ref::new(1), Ref::new(2), Ref::new(3));
@@ -259,13 +256,24 @@ fn write_pdf(project: &Project, root: &WorkRoot, quality: Option<u8>) -> Coloriz
         let (w, h) = (image.width(), image.height());
         let image_ref = refs.bump();
         let content_ref = refs.bump();
+        let geometry = page_geometry(page);
+        let [x0, y0, x1, y1] = geometry.media_box;
         let mut out = pdf.page(page_ref);
         out.parent(tree)
-            .media_box(Rect::new(0.0, 0.0, w as f32, h as f32))
+            .media_box(Rect::new(x0, y0, x1, y1))
             .contents(content_ref);
+        if geometry.rotation != 0 {
+            out.rotate(geometry.rotation);
+        }
         out.resources().x_objects().pair(Name(b"Scan"), image_ref);
         out.finish();
-        pdf.stream(content_ref, pdf_content(w, h).as_bytes());
+        let mut placement = Content::new();
+        placement
+            .save_state()
+            .transform(geometry.matrix)
+            .x_object(Name(b"Scan"))
+            .restore_state();
+        pdf.stream(content_ref, &placement.finish());
         let (rgb, alpha, depth, filter) = if let Some(q) = quality {
             (jpeg(&image, q)?, Vec::new(), 8, Filter::DctDecode)
         } else {

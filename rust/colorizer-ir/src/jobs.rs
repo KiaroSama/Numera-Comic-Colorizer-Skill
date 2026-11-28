@@ -119,8 +119,13 @@ pub enum JobState {
     Failed,
     Cancelled,
     OutcomeUnknown,
+    Quarantined,
 }
 impl JobState {
+    pub fn is_closed_unaccepted(self) -> bool {
+        matches!(self, Self::Failed | Self::Cancelled | Self::Quarantined)
+    }
+
     pub fn validate_transition(self, next: Self) -> ColorizerResult<()> {
         use JobState::*;
         let allowed = match self {
@@ -139,8 +144,10 @@ impl JobState {
             Validated => matches!(next, Composed | Failed | Cancelled),
             Composed => matches!(next, ReviewRequired | Failed | Cancelled),
             ReviewRequired => matches!(next, Accepted | Failed | Cancelled),
-            Accepted | Failed | Cancelled => false,
-        };
+            Accepted | Failed | Cancelled | Quarantined => false,
+        } || (next == Quarantined
+            && self != Accepted
+            && !self.is_closed_unaccepted());
         if !allowed {
             return Err(ColorizerError::InvalidTransition(format!(
                 "{self:?} to {next:?}"
@@ -307,7 +314,7 @@ pub fn reserve_attempt(used: u32, budget: u32, previous: Option<JobState>) -> Co
         return Err(ColorizerError::BudgetExhausted("image attempts".into()));
     }
     if used == 0 && previous.is_some()
-        || used > 0 && !matches!(previous, Some(JobState::Failed | JobState::Cancelled))
+        || used > 0 && !previous.is_some_and(JobState::is_closed_unaccepted)
     {
         return Err(ColorizerError::Conflict(
             "reconcile the existing attempt before reserving another".into(),

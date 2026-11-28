@@ -1,14 +1,12 @@
 use crate::{
     archive::ZipPages,
-    export::{
-        ExportFormat, PREVIEW, entry_name, page_buffer, pdf_channels, pdf_content, white_rgb,
-    },
+    export::{ExportFormat, PREVIEW, entry_name, page_buffer, pdf_channels, white_rgb},
     images::{self, MAX_INPUT, MAX_PAGE_BYTES, MAX_PIXELS, read_file, read_limited},
     invalid, pdf,
 };
 use colorizer_ir::{ColorizerError, ColorizerResult, Project, WorkRoot};
 use flate2::bufread::ZlibDecoder;
-use lopdf::{Dictionary, Document, Object, Stream};
+use lopdf::{Dictionary, Document, Object, Stream, content::Content};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -180,7 +178,7 @@ pub(crate) fn verify_at(
             }
         }
         ExportFormat::Cbz => {
-            let mut zip = ZipPages::open(path)?;
+            let mut zip = ZipPages::open(path, false, &mut Vec::new())?;
             same_count(zip.member_count, project.pages.len())?;
             same_count(zip.entries.len(), project.pages.len())?;
             for (i, (name, index)) in std::mem::take(&mut zip.entries).into_iter().enumerate() {
@@ -266,6 +264,35 @@ fn check_stream(
     Ok(())
 }
 
+fn pdf_rotation<'a>(doc: &'a Document, mut page: &'a Dictionary) -> ColorizerResult<i64> {
+    for _ in 0..64 {
+        if page.has(b"Rotate") {
+            return Ok(pdf_get(page.get(b"Rotate").and_then(Object::as_i64))?.rem_euclid(360));
+        }
+        if !page.has(b"Parent") {
+            return Ok(0);
+        }
+        let parent = pdf_get(page.get(b"Parent").and_then(Object::as_reference))?;
+        page = pdf_get(doc.get_dictionary(parent))?;
+    }
+    Err(invalid(
+        "PDF rotation inheritance exceeds the page tree depth limit",
+    ))
+}
+
+fn matches_numbers(actual: &[Object], expected: &[f32]) -> ColorizerResult<bool> {
+    if actual.len() != expected.len() {
+        return Ok(false);
+    }
+    for (actual, expected) in actual.iter().zip(expected) {
+        let actual = pdf_get(actual.as_float())?;
+        if !actual.is_finite() || (actual - expected).abs() > 1e-3 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn verify_pdf(project: &Project, root: &WorkRoot, path: &Path) -> ColorizerResult<bool> {
     let mut lossless = true;
     let bytes = read_file(path, MAX_INPUT)?;
@@ -281,22 +308,55 @@ fn verify_pdf(project: &Project, root: &WorkRoot, path: &Path) -> ColorizerResul
         let d = pdf_get(doc.get_dictionary(id))?;
         exact_keys(
             d,
-            &[b"Type", b"Parent", b"MediaBox", b"Contents", b"Resources"],
+            &[
+                b"Type",
+                b"Parent",
+                b"MediaBox",
+                b"Rotate",
+                b"Contents",
+                b"Resources",
+            ],
         )?;
+        let geometry = pdf::page_geometry(page);
         let mb = pdf_get(d.get(b"MediaBox").and_then(Object::as_array))?;
-        let bounds = mb
-            .iter()
-            .map(|n| pdf_get(n.as_float()))
-            .collect::<ColorizerResult<Vec<_>>>()?;
-        let (w, h) = (page.width, page.height);
-        if bounds != [0.0, 0.0, w as f32, h as f32] {
-            return Err(invalid("PDF page box does not match approved dimensions"));
+        if !matches_numbers(mb, &geometry.media_box)? {
+            return Err(invalid(format!(
+                "PDF page box differs from approved geometry on page {}",
+                i + 1
+            )));
+        }
+        if pdf_rotation(&doc, d)? != i64::from(geometry.rotation) {
+            return Err(invalid(format!(
+                "PDF page {} rotation differs from approved geometry",
+                i + 1
+            )));
         }
         let content = dictionary_stream(&doc, d, b"Contents")?;
         exact_keys(&content.dict, &[b"Length"])?;
-        if content.content != pdf_content(w, h).as_bytes() {
-            return Err(invalid("PDF placement/content differs from approved page"));
+        if content.content.len() > 4096 {
+            return Err(invalid("PDF placement stream exceeds size limit"));
         }
+        let ops = pdf_get(Content::decode_strict(&content.content))?.operations;
+        let [save, cm, draw, restore] = ops.as_slice() else {
+            return Err(invalid("unexpected PDF placement operators"));
+        };
+        if save.operator != "q"
+            || !save.operands.is_empty()
+            || cm.operator != "cm"
+            || draw.operator != "Do"
+            || draw.operands != [Object::Name(b"Scan".to_vec())]
+            || restore.operator != "Q"
+            || !restore.operands.is_empty()
+        {
+            return Err(invalid("unexpected PDF placement operators"));
+        }
+        if !matches_numbers(&cm.operands, &geometry.matrix)? {
+            return Err(invalid(format!(
+                "PDF placement matrix differs on page {}",
+                i + 1
+            )));
+        }
+        let (w, h) = (page.width, page.height);
         let resources = pdf_get(d.get(b"Resources").and_then(Object::as_dict))?;
         exact_keys(resources, &[b"XObject"])?;
         let objects = pdf_get(resources.get(b"XObject").and_then(Object::as_dict))?;

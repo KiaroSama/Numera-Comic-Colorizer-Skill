@@ -115,6 +115,83 @@ fn smooth_proposal_retains_one_copy_of_source_tone() {
 }
 
 #[test]
+fn black_material_cannot_pass_correspondence_after_erasing_gray_detail() {
+    let (source, mut masks, mut plan) = fixture(&[64, 128, 192, 128]);
+    masks.p.fill(0);
+    masks.e.fill(255);
+    masks.a.fill(255);
+    masks.r.fill(1);
+    plan.regions.insert(1, RegionColor::from_srgb([0; 3]));
+    let output = compose_page(
+        &source,
+        &masks,
+        &build_region_flat_field(&masks, &plan).unwrap(),
+        &ComposeOptions::default(),
+        &CpuComputeKernel,
+    )
+    .unwrap()
+    .image;
+    assert_eq!(output.pixel_bytes(2), &[0, 0, 0, 255]);
+    let report = check_spatial_correspondence(
+        &source,
+        &output,
+        &masks,
+        &plan,
+        &CorrespondenceThresholds::default(),
+    )
+    .unwrap();
+    assert!(report.screentone_drift_exceeded, "{report:?}");
+    assert!(report.ink_detail_losses > 0 && report.structure_edge_mismatches > 0);
+    assert!(!report.passed());
+}
+
+fn linear_ramp_image(pixels: impl IntoIterator<Item = [f32; 3]>) -> CanonicalImage {
+    CanonicalImage::new(
+        96,
+        1,
+        BitDepth::Rgba16,
+        pixels
+            .into_iter()
+            .flat_map(|rgb| {
+                rgb.map(|v| (linear_to_srgb_f32(v) * 65_535.0).round() as u16)
+                    .into_iter()
+                    .chain([u16::MAX])
+                    .flat_map(u16::to_le_bytes)
+            })
+            .collect(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn smooth_field_cannot_cancel_broad_source_shading() {
+    let (_, masks, plan) = fixture(&[128; 96]);
+    let source = linear_ramp_image((0..96).map(|i| [0.4 + 0.1 * i as f32 / 95.0; 3]));
+    let flat = linear_ramp_image([[0.27, 0.18, 0.135]; 96]);
+    let thresholds = CorrespondenceThresholds::default();
+    let report = check_spatial_correspondence(&source, &flat, &masks, &plan, &thresholds).unwrap();
+    assert!(
+        report.structure_edge_mismatches > 0 && report.screentone_drift_exceeded,
+        "{report:?}"
+    );
+    assert!(!report.passed());
+
+    let layer =
+        extract_smooth_field(&source, &flat, &masks, &plan, &SmoothFieldConfig::default()).unwrap();
+    let output = compose_page(
+        &source,
+        &masks,
+        &layer,
+        &ComposeOptions::default(),
+        &CpuComputeKernel,
+    )
+    .unwrap()
+    .image;
+    let span = relative_luminance(output.linear_rgb(95)) - relative_luminance(output.linear_rgb(0));
+    assert!(span > 0.025, "{span}");
+}
+
+#[test]
 fn transforms_require_declared_uniform_in_bounds_geometry() {
     let (candidate, _, _) = fixture(&[10; 8]);
     assert!(

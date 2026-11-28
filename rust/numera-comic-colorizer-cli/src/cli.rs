@@ -18,7 +18,10 @@ pub enum Command {
     Doctor,
     Import {
         input: PathBuf,
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Destination directory; the project is created under its work/ subdirectory"
+        )]
         out: PathBuf,
         #[arg(long)]
         pdf_dpi: Option<f32>,
@@ -193,6 +196,8 @@ pub enum Masks {
         page: String,
         #[arg(long)]
         r#override: PathBuf,
+        #[arg(long)]
+        reason: Option<String>,
     },
 }
 #[derive(Subcommand)]

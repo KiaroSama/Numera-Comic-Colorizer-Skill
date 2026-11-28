@@ -115,6 +115,10 @@ pub struct Project {
     pub created_utc: String,
     pub updated_utc: String,
     pub source_spec: SourceSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading_direction: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omitted_input_entries: Vec<String>,
     #[serde(default)]
     pub pages: Vec<Page>,
     #[serde(default)]
@@ -143,6 +147,8 @@ impl Project {
             updated_utc: created_utc.clone(),
             created_utc,
             source_spec,
+            reading_direction: None,
+            omitted_input_entries: Vec::new(),
             pages: Vec::new(),
             color_bible_rev: None,
             style_lock_rev: None,

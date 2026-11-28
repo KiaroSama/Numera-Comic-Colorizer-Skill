@@ -147,6 +147,9 @@ pub(crate) fn plugins(root: &Path) -> Result<()> {
     let items = market["plugins"]
         .as_array()
         .ok_or("invalid marketplace entries")?;
+    if market["version"] != version {
+        return Err(format!("marketplace version mismatch: {MARKET}").into());
+    }
     if items.len() != 1
         || items[0]["name"] != "numera-comic-colorizer"
         || items[0]["source"]["source"] != "url"
@@ -254,8 +257,62 @@ pub(crate) fn signing(root: &Path) -> Result<()> {
     Ok(())
 }
 
+fn release_source(workflow: &str) -> Result<()> {
+    let workflow = workflow.replace("\r\n", "\n");
+    let (_, resolve) = workflow
+        .split_once("\njobs:\n  resolve:\n")
+        .ok_or("missing release resolve job")?;
+    let (resolve, jobs) = resolve
+        .split_once("\n  build:\n")
+        .ok_or("missing release build job")?;
+    let (build, sign) = jobs
+        .split_once("\n  sign_and_publish:\n")
+        .ok_or("missing release signing job")?;
+    let has_line = |job: &str, line: &str| job.lines().any(|actual| actual.trim() == line);
+    let checkout = "ref: ${{ needs.resolve.outputs.commit_sha }}";
+    let expected_sha = "EXPECTED_SHA: ${{ needs.resolve.outputs.commit_sha }}";
+    let fetch = "git fetch --no-tags --force origin \"refs/tags/${TAG}:refs/tags/${TAG}\"";
+    let peel = "git rev-parse --verify \"refs/tags/${TAG}^{commit}\"";
+    let check_head = "test \"$(git rev-parse HEAD)\" = \"$EXPECTED_SHA\"";
+    if !has_line(resolve, fetch)
+        || !has_line(resolve, &format!("COMMIT_SHA=$({peel})"))
+        || !has_line(
+            resolve,
+            "commit_sha: ${{ steps.source.outputs.commit_sha }}",
+        )
+        || !has_line(build, "needs: resolve")
+        || !has_line(sign, "needs: [resolve, build]")
+        || ![build, sign].into_iter().all(|job| {
+            has_line(job, checkout) && has_line(job, expected_sha) && has_line(job, check_head)
+        })
+        || !has_line(sign, fetch)
+        || !has_line(sign, &format!("test \"$({peel})\" = \"$EXPECTED_SHA\""))
+    {
+        return Err(
+            "release workflow must bind the resolved tag commit to build and signing checkouts"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn release_verification_rejects_a_branch_checkout_or_missing_tag_recheck() {
+    let workflow = include_str!("../../.github/workflows/release.yml");
+    release_source(workflow).unwrap();
+    let checkout = "ref: ${{ needs.resolve.outputs.commit_sha }}";
+    assert!(release_source(&workflow.replacen(checkout, "ref: main", 1)).is_err());
+    let signing_recheck =
+        "test \"$(git rev-parse --verify \"refs/tags/${TAG}^{commit}\")\" = \"$EXPECTED_SHA\"";
+    assert!(release_source(&workflow.replace(signing_recheck, "# tag check removed")).is_err());
+}
+
 pub(crate) fn run(root: &Path, json_output: bool) -> Result<()> {
     plugins(root)?;
+    release_source(&fs::read_to_string(
+        root.join(".github/workflows/release.yml"),
+    )?)?;
     let schema_count = schemas(root)?.len();
     colorizer_review::QaPolicy::from_json(&fs::read(root.join("config/qa-policy.json"))?)?;
     exchange(root)?;

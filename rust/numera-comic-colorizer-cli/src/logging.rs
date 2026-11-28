@@ -1,13 +1,24 @@
-use colorizer_ir::{ColorizerResult, LogLevel, RunLog, WorkRoot};
+use colorizer_ir::{ColorizerError, ColorizerResult, LogLevel, RunLog, WorkRoot};
+use time::{OffsetDateTime, format_description::FormatItem, macros::format_description};
 
-pub(crate) fn record(root: Option<&WorkRoot>, level: LogLevel, event: &str) -> ColorizerResult<()> {
+const UTC_FORMAT: &[FormatItem<'_>] =
+    format_description!("[year]-[month]-[day] [hour]:[minute]:[second] UTC");
+
+fn console_line(level: LogLevel, event: &str) -> ColorizerResult<String> {
+    let utc = OffsetDateTime::now_utc()
+        .format(UTC_FORMAT)
+        .map_err(|error| ColorizerError::Validation(error.to_string()))?;
     let tag = match level {
         LogLevel::Debug => "DEBUG",
         LogLevel::Info => "INFO",
         LogLevel::Warning => "WARNING",
         LogLevel::Error => "ERROR",
     };
-    eprintln!("[{tag}] [cli] {event}");
+    Ok(format!("[{utc}] [{tag}] [cli] {event}"))
+}
+
+pub(crate) fn record(root: Option<&WorkRoot>, level: LogLevel, event: &str) -> ColorizerResult<()> {
+    eprintln!("{}", console_line(level, event)?);
     if let Some(root) = root {
         RunLog::new(root, 1024 * 1024, 3)?.write(level, "cli", event, &[])?;
     }
@@ -17,6 +28,15 @@ pub(crate) fn record(root: Option<&WorkRoot>, level: LogLevel, event: &str) -> C
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn console_logs_include_a_utc_timestamp() {
+        let line = console_line(LogLevel::Info, "Command finished").unwrap();
+        let timestamp = line.strip_prefix('[').unwrap().split_once(']').unwrap().0;
+        time::PrimitiveDateTime::parse(timestamp, UTC_FORMAT).unwrap();
+        assert!(line.ends_with("] [INFO] [cli] Command finished"));
+    }
+
     #[test]
     fn log_formats_and_redacts_all_levels() {
         let temp = tempfile::tempdir().unwrap();

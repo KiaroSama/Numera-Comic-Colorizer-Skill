@@ -1,0 +1,348 @@
+#![forbid(unsafe_code)]
+
+use colorizer_host::{
+    begin_attempt, generate_exchange_examples, ingest_result, load_eligible_candidate,
+};
+use colorizer_ir::*;
+use serde::de::DeserializeOwned;
+use std::{fs, path::Path};
+
+struct Exchange {
+    _temp: tempfile::TempDir,
+    root: WorkRoot,
+    job: RenderJobRequest,
+    first: RenderAttempt,
+    result: RenderJobResult,
+}
+
+impl Exchange {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        generate_exchange_examples(temp.path()).unwrap();
+        Self {
+            root: WorkRoot::open(temp.path()).unwrap(),
+            job: read(temp.path(), "request.json"),
+            first: read(temp.path(), "attempt.json"),
+            result: read(temp.path(), "result.json"),
+            _temp: temp,
+        }
+    }
+
+    fn begin(&self) -> ColorizerResult<RenderAttempt> {
+        begin_attempt(
+            &self.root,
+            &self.job.render_job_id,
+            &self.first.capabilities,
+        )
+    }
+
+    fn ingest(&self, result: &RenderJobResult) -> IngestOutcome {
+        ingest_result(&self.root, result).unwrap()
+    }
+
+    fn close(&self, outcome: ResultOutcome) {
+        let mut result = self.result.clone();
+        result.outcome = outcome;
+        result.artifacts.clear();
+        assert_eq!(self.ingest(&result), IngestOutcome::StateUpdated);
+    }
+
+    fn history(&self) -> Vec<RenderAttempt> {
+        read(
+            self.root.path(),
+            &format!("jobs/{}.attempts.json", self.job.render_job_id),
+        )
+    }
+
+    fn eligible(&self) -> Option<ValidatedCandidate> {
+        load_eligible_candidate(&self.root, &self.job.render_job_id).unwrap()
+    }
+
+    fn active_path(&self) -> std::path::PathBuf {
+        self.root
+            .path()
+            .join(format!("jobs/{}.candidate.json", self.job.render_job_id))
+    }
+
+    fn attempt_receipt(&self, attempt_id: &str) -> ValidatedCandidate {
+        read(
+            self.root.path(),
+            &format!(
+                "jobs/{}.{attempt_id}.candidate.json",
+                self.job.render_job_id
+            ),
+        )
+    }
+
+    fn project(&self) -> Project {
+        load_project(&self.root).unwrap()
+    }
+
+    fn second_page(&self, project: &mut Project) -> Page {
+        let mut page = project.pages[0].clone();
+        page.page_id = PageId::new("page-2").unwrap();
+        page.source_order = 1;
+        page.canonical_relpath = RelativeWorkPath::new("source/page-2.png").unwrap();
+        fs::copy(
+            self.root
+                .resolve(&project.pages[0].canonical_relpath)
+                .unwrap(),
+            self.root.resolve(&page.canonical_relpath).unwrap(),
+        )
+        .unwrap();
+        project.source_spec.page_count += 1;
+        page
+    }
+}
+
+fn read<T: DeserializeOwned>(dir: &Path, file: &str) -> T {
+    serde_json::from_slice(&fs::read(dir.join(file)).unwrap()).unwrap()
+}
+
+fn candidate(outcome: IngestOutcome) -> ValidatedCandidate {
+    let IngestOutcome::CandidateReady(candidate) = outcome else {
+        panic!("expected candidate, got {outcome:?}");
+    };
+    candidate
+}
+
+#[test]
+fn multi_job_attempt_ids_are_scoped_during_recovery() {
+    let ex = Exchange::new();
+    let mut project = ex.project();
+    let mut accepted_page = ex.second_page(&mut project);
+    accepted_page.rendered_rev = Some(2);
+    accepted_page.review_rev = Some(2);
+    let mut other_job = ex.job.clone();
+    other_job.render_job_id = "other-job".into();
+    other_job.page_id = accepted_page.page_id.clone();
+    other_job.attempt_budget = 1;
+    project.pages.push(accepted_page);
+
+    let mut pending = ex.first.clone();
+    pending.transition(JobState::Pending).unwrap();
+    let other_attempt = RenderAttempt::begin(
+        &other_job,
+        pending.attempt_id.clone(),
+        1,
+        pending.capabilities.clone(),
+        &[],
+    )
+    .unwrap();
+    let mut failed = other_attempt.clone();
+    failed.transition(JobState::Failed).unwrap();
+    let jobs = [ex.job.clone(), other_job.clone()];
+    let mut histories = vec![pending.clone(), failed];
+    let plan = reconcile_recovery(&project, &jobs, &histories).unwrap();
+    assert_eq!(
+        plan.accepted_pages,
+        std::slice::from_ref(&other_job.page_id)
+    );
+    assert_eq!(plan.unaccepted_pages, std::slice::from_ref(&ex.job.page_id));
+    assert_eq!(
+        plan.reconcile_attempt_ids,
+        std::slice::from_ref(&pending.attempt_id)
+    );
+    assert_eq!(
+        plan.reconcile_attempts,
+        [AttemptRef {
+            render_job_id: ex.job.render_job_id.clone(),
+            attempt_id: pending.attempt_id.clone(),
+        }]
+    );
+    assert!(plan.ready_job_ids.is_empty() && plan.blocked_job_ids.is_empty());
+
+    project.pages[1].review_rev = None;
+    let plan = reconcile_recovery(&project, &jobs, &histories).unwrap();
+    assert_eq!(
+        plan.blocked_job_ids,
+        std::slice::from_ref(&other_job.render_job_id)
+    );
+
+    let mut other_pending = other_attempt;
+    other_pending.transition(JobState::Pending).unwrap();
+    histories[1] = other_pending;
+    let plan = reconcile_recovery(&project, &jobs, &histories).unwrap();
+    assert_eq!(plan.reconcile_attempts.len(), 2);
+    assert_eq!(
+        plan.reconcile_attempts[0].attempt_id,
+        plan.reconcile_attempts[1].attempt_id
+    );
+    assert_eq!(
+        plan.reconcile_attempts[1].render_job_id,
+        other_job.render_job_id
+    );
+    histories.push(pending);
+    assert!(matches!(
+        reconcile_recovery(&project, &jobs, &histories),
+        Err(ColorizerError::DuplicateKey(_))
+    ));
+}
+
+#[test]
+fn begin_rejects_a_job_after_its_palette_revision_changes() {
+    let mut ex = Exchange::new();
+    let mut project = ex.project();
+    let next = ex.second_page(&mut project);
+    project.pages.push(next);
+    project.source_spec.kind = SourceKind::Folder;
+    project.revision = 0;
+    let temp = tempfile::tempdir().unwrap();
+    let root = WorkRoot::create(temp.path()).unwrap();
+    for dir in ["jobs", "originals", "source", "candidates"] {
+        for entry in fs::read_dir(ex.root.path().join(dir)).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(entry.path(), root.path().join(dir).join(entry.file_name())).unwrap();
+        }
+    }
+    ex.root = root;
+    ex._temp = temp;
+    let project = commit_project(&ex.root, &project).unwrap();
+    ex.close(ResultOutcome::Failed);
+    let prior_history = ex.history();
+    for (mask, palette, style, scene) in [
+        (
+            ex.job.mask_rev,
+            ex.job.palette_rev + 1,
+            ex.job.style_rev,
+            ex.job.scene_rev,
+        ),
+        (
+            ex.job.mask_rev + 1,
+            ex.job.palette_rev,
+            ex.job.style_rev,
+            ex.job.scene_rev,
+        ),
+        (
+            ex.job.mask_rev,
+            ex.job.palette_rev,
+            ex.job.style_rev + 1,
+            ex.job.scene_rev,
+        ),
+        (
+            ex.job.mask_rev,
+            ex.job.palette_rev,
+            ex.job.style_rev,
+            ex.job.scene_rev + 1,
+        ),
+    ] {
+        let mut stale = ex.project();
+        stale.pages[0].mask_rev = Some(mask);
+        stale.color_bible_rev = Some(palette);
+        stale.style_lock_rev = Some(style);
+        stale.scene_context_rev = Some(scene);
+        commit_project(&ex.root, &stale).unwrap();
+        assert!(matches!(
+            ex.begin(),
+            Err(ColorizerError::StaleRevision { .. })
+        ));
+        assert_eq!(ex.history(), prior_history);
+    }
+    let mut unrelated = project;
+    unrelated.revision = ex.project().revision;
+    unrelated.pages[1].mask_rev = Some(ex.job.mask_rev + 2);
+    commit_project(&ex.root, &unrelated).unwrap();
+    assert_eq!(ex.begin().unwrap().attempt_id, "attempt-0002");
+}
+
+#[test]
+fn ingest_quarantines_a_result_after_its_mask_revision_changes() {
+    let ex = Exchange::new();
+    let mut partial = ex.result.clone();
+    partial.outcome = ResultOutcome::Partial;
+    let earlier = candidate(ex.ingest(&partial));
+    let mut project = ex.project();
+    project.pages[0].mask_rev = Some(ex.job.mask_rev + 1);
+    commit_project(&ex.root, &project).unwrap();
+    let outcome = ex.ingest(&ex.result);
+    assert!(
+        matches!(outcome, IngestOutcome::Quarantined { reasons } if reasons[0].contains("mask revision"))
+    );
+    assert!(!ex.active_path().exists());
+    assert_eq!(ex.eligible(), None);
+    assert_eq!(ex.history()[0].state, JobState::Quarantined);
+    assert_eq!(ex.attempt_receipt(&ex.first.attempt_id), earlier);
+    assert!(
+        ex.root
+            .resolve(&earlier.artifact.relpath)
+            .unwrap()
+            .is_file()
+    );
+}
+
+#[test]
+fn retry_replaces_a_failed_or_cancelled_unaccepted_candidate() {
+    for outcome in [ResultOutcome::Failed, ResultOutcome::Cancelled] {
+        let ex = Exchange::new();
+        let first = candidate(ex.ingest(&ex.result));
+        assert_eq!(ex.eligible(), Some(first.clone()));
+        ex.close(outcome);
+        assert!(!ex.active_path().exists());
+        assert_eq!(ex.eligible(), None);
+        assert_eq!(ex.attempt_receipt(&ex.first.attempt_id), first);
+        // Simulate a closed predecessor pointer from an older version.
+        fs::write(ex.active_path(), serde_json::to_vec(&first).unwrap()).unwrap();
+        assert_eq!(ex.eligible(), None);
+        assert!(ex.root.resolve(&first.artifact.relpath).unwrap().is_file());
+
+        let mut retry = ex.result.clone();
+        retry.attempt_id = ex.begin().unwrap().attempt_id;
+        retry.artifacts[0].sha256 = None;
+        image::RgbImage::from_pixel(4, 4, image::Rgb([1, 2, 3]))
+            .save(ex.root.resolve(&retry.artifacts[0].relpath).unwrap())
+            .unwrap();
+        let second = candidate(ex.ingest(&retry));
+        assert_ne!(first.sha256, second.sha256);
+        assert_eq!(candidate(ex.ingest(&retry)), second);
+        assert_eq!(ex.attempt_receipt(&retry.attempt_id), second);
+        assert!(matches!(
+            ex.ingest(&ex.result),
+            IngestOutcome::Quarantined { .. }
+        ));
+        assert_eq!(
+            serde_json::from_slice::<ValidatedCandidate>(&fs::read(ex.active_path()).unwrap())
+                .unwrap(),
+            second
+        );
+        assert_eq!(ex.history().len(), 2);
+    }
+}
+
+#[test]
+fn partial_candidate_has_a_persistent_binding() {
+    let ex = Exchange::new();
+    let mut partial = ex.result.clone();
+    partial.outcome = ResultOutcome::Partial;
+    let receipt = candidate(ex.ingest(&partial));
+    assert_eq!(ex.eligible(), Some(receipt.clone()));
+    assert_eq!(
+        serde_json::from_slice::<ValidatedCandidate>(&fs::read(ex.active_path()).unwrap()).unwrap(),
+        receipt
+    );
+    assert_eq!(ex.attempt_receipt(&partial.attempt_id), receipt);
+    assert_eq!(ex.history()[0].state, JobState::ArtifactReceived);
+    assert_eq!(candidate(ex.ingest(&ex.result)), receipt);
+    assert_eq!(ex.history()[0].state, JobState::Validated);
+}
+
+#[test]
+fn reviewed_layer_keeps_candidate_when_a_failure_arrives() {
+    let ex = Exchange::new();
+    let original = candidate(ex.ingest(&ex.result));
+    let mut project = ex.project();
+    let page = &mut project.pages[0];
+    page.layer_rev = Some(2);
+    page.rendered_rev = Some(2);
+    page.review_rev = Some(2);
+    commit_project(&ex.root, &project).unwrap();
+
+    let mut failure = ex.result.clone();
+    failure.outcome = ResultOutcome::Failed;
+    failure.artifacts.clear();
+    assert!(matches!(
+        ex.ingest(&failure),
+        IngestOutcome::Quarantined { .. }
+    ));
+    assert_eq!(ex.eligible(), Some(original));
+    assert_eq!(ex.history()[0].state, JobState::Validated);
+}

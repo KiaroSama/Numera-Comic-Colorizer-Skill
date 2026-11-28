@@ -43,6 +43,7 @@ fn lighting_override_stays_on_its_page() {
             page_ids: vec![night.clone()],
             temperature_bias: -0.2,
             saturation_multiplier: 0.8,
+            tint_srgb: None,
         }],
     };
     assert_eq!(

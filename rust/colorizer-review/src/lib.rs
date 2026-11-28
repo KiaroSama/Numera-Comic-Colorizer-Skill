@@ -11,7 +11,7 @@ mod qa;
 
 pub use evidence::{
     RegionEvidence, RenderEvidence, RequiredRegion, build_render_evidence, layer_digest,
-    mask_digest, write_region_evidence, write_render_evidence,
+    mask_digest, scene_region_color, write_region_evidence, write_render_evidence,
 };
 pub use gate::publication_gate;
 pub use ledger::{

@@ -7,20 +7,78 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build and sign (e.g. v1.0)'
+        description: 'Existing release tag (for example, v1.0.1)'
         required: true
         type: string
+      allow_overwrite:
+        description: 'Replace assets on an existing release'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
   cancel-in-progress: false
 
 jobs:
+  resolve:
+    name: Resolve release source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.source.outputs.tag }}
+      version: ${{ steps.source.outputs.version }}
+      commit_sha: ${{ steps.source.outputs.commit_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate tag and source versions
+        id: source
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            printf 'Invalid release tag: %q\n' "$TAG" >&2
+            exit 1
+          fi
+          git fetch --no-tags --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          COMMIT_SHA=$(git rev-parse --verify "refs/tags/${TAG}^{commit}")
+          if [[ "$GITHUB_EVENT_NAME" == push && "$(git rev-parse HEAD)" != "$COMMIT_SHA" ]]; then
+            printf 'Release tag %s no longer points to the pushed commit.\n' "$TAG" >&2
+            exit 1
+          fi
+          git checkout --detach "$COMMIT_SHA"
+          test "$(git rev-parse HEAD)" = "$COMMIT_SHA"
+          VERSION="${TAG#v}"
+          WORKSPACE_VERSION=$(awk '
+            /^[[:space:]]*\[/ { workspace = ($0 ~ /^[[:space:]]*\[workspace\.package\][[:space:]]*$/) }
+            workspace && /^[[:space:]]*version[[:space:]]*=/ {
+              if (split($0, fields, "\"") != 3) exit 1
+              print fields[2]
+            }
+          ' Cargo.toml)
+          if [[ "$WORKSPACE_VERSION" != "$VERSION" ]]; then
+            printf 'Release tag %s does not match Cargo workspace version %s.\n' "$TAG" "$WORKSPACE_VERSION" >&2
+            exit 1
+          fi
+          for manifest in plugin.json .{claude,codex,cursor,antigravity}-plugin/plugin.json .agents/plugins/marketplace.json; do
+            if ! jq -e --arg version "$VERSION" '.version == $version' "$manifest" >/dev/null; then
+              printf 'Release version %s does not match %s.\n' "$VERSION" "$manifest" >&2
+              exit 1
+            fi
+          done
+          printf 'tag=%s\nversion=%s\ncommit_sha=%s\n' "$TAG" "$VERSION" "$COMMIT_SHA" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build portable archive (${{ matrix.platform }})
+    needs: resolve
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -46,6 +104,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.resolve.outputs.commit_sha }}
           persist-credentials: false
       - name: Install Rust 1.100.1
         env:
@@ -57,20 +116,29 @@ jobs:
           rustup default 1.100.1
       - name: Verify, test, and build release binary
         env:
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          EXPECTED_SHA: ${{ needs.resolve.outputs.commit_sha }}
+          VERSION: ${{ needs.resolve.outputs.version }}
           MATRIX_TARGET: ${{ matrix.target }}
           MATRIX_PLATFORM: ${{ matrix.platform }}
           MATRIX_BIN: ${{ matrix.bin }}
         shell: bash
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
           cargo test --workspace --locked
           cargo build --release --locked -p numera-comic-colorizer-cli --target "$MATRIX_TARGET"
-          VER="${RELEASE_TAG#v}"
+          mkdir -p bin
+          mv "target/${MATRIX_TARGET}/release/${MATRIX_BIN}" "bin/${MATRIX_BIN}"
+          REPORTED_VERSION=$("./bin/${MATRIX_BIN}" --version)
+          if [[ "${REPORTED_VERSION%$'\r'}" != "numera-comic-colorizer $VERSION" ]]; then
+            printf 'Expected binary version %s; got %s.\n' "$VERSION" "$REPORTED_VERSION" >&2
+            exit 1
+          fi
           cargo run --locked -p xtask -- package \
             --target "$MATRIX_PLATFORM" \
-            --version "$VER" \
-            --binary "target/${MATRIX_TARGET}/release/${MATRIX_BIN}" \
+            --version "$VERSION" \
+            --source-sha "$EXPECTED_SHA" \
+            --binary "bin/${MATRIX_BIN}" \
             --out-dir dist
       - name: Upload unsigned staging package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -81,18 +149,21 @@ jobs:
 
   sign_and_publish:
     name: Sign and publish 4-target release
-    needs: [build]
+    needs: [resolve, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     environment:
       name: numera-signing
     permissions:
       contents: write
-      id-token: write
-      attestations: write
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+      VERSION: ${{ needs.resolve.outputs.version }}
+      EXPECTED_SHA: ${{ needs.resolve.outputs.commit_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.resolve.outputs.commit_sha }}
           persist-credentials: false
       - name: Download all 4 platform archives
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -100,9 +171,15 @@ jobs:
           pattern: colorizer-unsigned-*
           path: dist
           merge-multiple: true
+      - name: Recheck tag before signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          test "$(git rev-parse --verify "refs/tags/${TAG}^{commit}")" = "$EXPECTED_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
       - name: Sign archives and checksums via numera-signing
         env:
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           NUMERA_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.NUMERA_SIGNING_PRIVATE_KEY_PEM }}
           NUMERA_SIGNING_PFX_BASE64: ${{ secrets.NUMERA_SIGNING_PFX_BASE64 }}
           NUMERA_SIGNING_PASSWORD: ${{ secrets.NUMERA_SIGNING_PASSWORD }}
@@ -127,41 +204,58 @@ jobs:
           cp "$CERT" dist/publisher-cert.pem
           cp docs/signing/publisher.json dist/publisher.json
 
-          VER="${RELEASE_TAG#v}"
           (
             cd dist
-            rm -f SHA256SUMS SHA256SUMS.sig
-            for target in linux-x64 linux-arm64 windows-x64 windows-arm64; do
-              zip_file="numera-comic-colorizer-${VER}-${target}.zip"
+            targets=(linux-x64 linux-arm64 windows-x64 windows-arm64)
+            archives=()
+            for target in "${targets[@]}"; do
+              zip_file="numera-comic-colorizer-${VERSION}-${target}.zip"
               test -f "$zip_file"
+              expected=$(printf 'version=%s\nsource_sha=%s\n' "$VERSION" "$EXPECTED_SHA")
+              test "$(unzip -p "$zip_file" PROVENANCE.txt)" = "$expected"
+              archives+=("$zip_file")
               sha256sum "$zip_file" > "${zip_file}.sha256"
               openssl dgst -sha256 -sign "$KEY" -out "${zip_file}.sig" "$zip_file"
               openssl dgst -sha256 -verify "$PUB" -signature "${zip_file}.sig" "$zip_file"
             done
-            sha256sum numera-comic-colorizer-"${VER}"-*.zip > SHA256SUMS
+            jq -n --arg repository "$GITHUB_REPOSITORY" --arg tag "$TAG" --arg version "$VERSION" \
+              --arg source_sha "$EXPECTED_SHA" --arg workflow_run_id "$GITHUB_RUN_ID" \
+              '$ARGS.named + {targets: $ARGS.positional}' --args "${targets[@]}" > PROVENANCE.json
+            sha256sum "${archives[@]}" PROVENANCE.json > SHA256SUMS
             openssl dgst -sha256 -sign "$KEY" -out SHA256SUMS.sig SHA256SUMS
             openssl dgst -sha256 -verify "$PUB" -signature SHA256SUMS.sig SHA256SUMS
             printf 'tamper-check' > "$WORK/tampered"
             if openssl dgst -sha256 -verify "$PUB" -signature SHA256SUMS.sig "$WORK/tampered" >/dev/null 2>&1; then
-              echo "Tampered verification unexpectedly passed!" >&2
+              printf 'Tampered verification unexpectedly passed.\n' >&2
               exit 1
             fi
           )
-      - name: Create or update GitHub Release with signed artifacts
+      - name: Publish signed artifacts
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          ALLOW_OVERWRITE: ${{ inputs.allow_overwrite }}
         shell: bash
         run: |
           set -euo pipefail
-          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "Numera Comic Colorizer Skill ${RELEASE_TAG}" \
-              --generate-notes
+          git fetch --no-tags --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          test "$(git rev-parse --verify "refs/tags/${TAG}^{commit}")" = "$EXPECTED_SHA"
+          assets=(
+            dist/numera-comic-colorizer-"${VERSION}"-{linux-x64,linux-arm64,windows-x64,windows-arm64}.zip{,.sha256,.sig}
+            dist/PROVENANCE.json dist/SHA256SUMS dist/SHA256SUMS.sig
+            dist/publisher-key.pem dist/publisher-cert.pem dist/publisher.json
+          )
+          if lookup=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName 2>&1); then
+            if [[ "$ALLOW_OVERWRITE" != true ]]; then
+              printf 'Release %s already exists. Refusing to overwrite without allow_overwrite.\n' "$TAG" >&2
+              exit 1
+            fi
+            gh release upload "$TAG" "${assets[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          elif [[ "$lookup" == 'release not found' ]]; then
+            release_flags=()
+            if [[ "$VERSION" == *-* ]]; then release_flags+=(--prerelease); fi
+            gh release create "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --title "Numera Comic Colorizer Skill ${TAG}" --generate-notes "${release_flags[@]}"
+          else
+            printf 'Could not check release %s: %s\n' "$TAG" "$lookup" >&2
+            exit 1
           fi
-          gh release upload "$RELEASE_TAG" \
-            dist/*.zip dist/*.sha256 dist/*.zip.sig \
-            dist/SHA256SUMS dist/SHA256SUMS.sig \
-            dist/publisher-key.pem dist/publisher-cert.pem dist/publisher.json \
-            --clobber --repo "$GITHUB_REPOSITORY"

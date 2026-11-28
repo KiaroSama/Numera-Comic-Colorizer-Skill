@@ -22,6 +22,32 @@ fn spot_color_does_not_classify_as_cover() {
 }
 
 #[test]
+fn large_empty_balloon_is_uncertain_and_outer_panel_is_not() {
+    let mut im = RgbImage::from_pixel(200, 160, Rgb([230; 3]));
+    for (x, y, pixel) in im.enumerate_pixels_mut() {
+        if x == 0
+            || x == 199
+            || y == 0
+            || y == 159
+            || ((30..=160).contains(&x)
+                && (48..=108).contains(&y)
+                && (x == 30 || x == 160 || y == 48 || y == 108))
+        {
+            *pixel = Rgb([0; 3]);
+        }
+    }
+    let d = detect_protection(&DynamicImage::ImageRgb8(im), 2).unwrap();
+    assert_eq!(d.uncertain[78 * 200 + 95], 255);
+    assert_eq!(d.protected[78 * 200 + 95], 0);
+    assert_eq!(d.uncertain[25 * 200 + 95], 0);
+    assert!(
+        d.shapes
+            .iter()
+            .any(|s| s.kind == ProtectionKind::Balloon && s.bounds == [28, 46, 135, 65])
+    );
+}
+
+#[test]
 fn crop_samples_only_requested_pixels() {
     let mut image = RgbImage::from_pixel(12, 12, Rgb([0, 0, 255]));
     for y in 4..8 {
@@ -166,6 +192,7 @@ fn masks_bind_regions_protect_existing_color_and_revise_atomically_in_memory() {
     buffers.e[editable] = 0;
     buffers.a[editable] = 0;
     buffers.p[editable] = 255;
+    buffers.r[editable] = 0;
     let (next, buffers, regions) = apply_mask_revision(&mut page, &masks, buffers, &root).unwrap();
     assert_eq!(next.revision, masks.revision + 1);
     assert_ne!(next.mask_sha256, masks.mask_sha256);
@@ -222,6 +249,162 @@ fn mixed_art_preserves_colored_balloon_and_leaves_neutral_art_editable() {
     let detected = detect_protection(&img, 2).unwrap();
     assert_ne!(detected.protected[35 * 120 + 78], 0);
     assert_eq!(detected.protected[73 * 120 + 90], 0);
+}
+
+#[test]
+fn false_positive_removal_requires_an_unreviewed_proposal_and_reason() {
+    let temp =
+        std::env::temp_dir().join(format!("numera-vision-{}-correction", std::process::id()));
+    let root = WorkRoot::create(&temp).unwrap();
+    let mut image = RgbImage::from_pixel(100, 80, Rgb([240; 3]));
+    for x in 15..85 {
+        image.put_pixel(x, 16, Rgb([0; 3]));
+    }
+    let img = DynamicImage::ImageRgb8(image);
+    let mut page = page(&img);
+    let (masks, buffers, _) =
+        build_masks(&page, &img, &ProtectionPolicy::default(), &root).unwrap();
+    page.mask_rev = Some(masks.revision);
+    let corrected = |mut mask: MaskBuffers, i: usize| {
+        assert_ne!(mask.p[i], 0);
+        mask.p[i] = 0;
+        mask.e[i] = 255;
+        mask.a[i] = 255;
+        mask.r.fill(0);
+        mask
+    };
+    let revised = corrected(buffers.clone(), 16 * 100 + 50);
+    assert!(matches!(
+        apply_mask_revision(&mut page, &masks, revised.clone(), &root),
+        Err(ColorizerError::Conflict(_))
+    ));
+    let options = MaskRevisionOptions {
+        allow_false_positive_removal: true,
+        reason: Some("Correct an art outline"),
+    };
+    assert!(matches!(
+        apply_mask_revision_with_options(
+            &mut page,
+            &masks,
+            revised.clone(),
+            &root,
+            MaskRevisionOptions {
+                reason: Some(" "),
+                ..options
+            }
+        ),
+        Err(ColorizerError::Conflict(_))
+    ));
+    page.review_rev = Some(2);
+    assert!(matches!(
+        apply_mask_revision_with_options(&mut page, &masks, revised.clone(), &root, options),
+        Err(ColorizerError::Conflict(_))
+    ));
+    page.review_rev = None;
+    page.rendered_rev = Some(2);
+    page.layer_rev = Some(2);
+    let (next, buffers, _) =
+        apply_mask_revision_with_options(&mut page, &masks, revised, &root, options).unwrap();
+    assert_eq!(next.revision, masks.revision + 1);
+    assert_ne!(next.mask_sha256, masks.mask_sha256);
+    assert_eq!(
+        (page.layer_rev, page.rendered_rev, page.review_rev),
+        (None, None, None)
+    );
+    let meta = root.path().join(format!(
+        "masks/p1-{}-{}.meta.json",
+        next.revision, next.mask_sha256
+    ));
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(meta).unwrap()).unwrap();
+    assert_eq!(metadata["reason"], "Correct an art outline");
+    assert!(matches!(
+        apply_mask_revision_with_options(
+            &mut page,
+            &next,
+            corrected(buffers, 16 * 100 + 51),
+            &root,
+            options
+        ),
+        Err(ColorizerError::Conflict(_))
+    ));
+    std::fs::remove_dir_all(temp).unwrap();
+}
+
+#[test]
+fn adjacent_semantic_regions_survive_revision_reload_and_composition() {
+    use colorcore_rs::{
+        BitDepth, CanonicalImage, ComposeOptions, CpuComputeKernel, RegionColor, RegionColorPlan,
+        build_region_flat_field, compose_page,
+    };
+    let temp = std::env::temp_dir().join(format!("numera-vision-{}-semantic", std::process::id()));
+    let root = WorkRoot::create(&temp).unwrap();
+    let img = DynamicImage::ImageRgb8(RgbImage::from_pixel(40, 20, Rgb([240; 3])));
+    let mut page = page(&img);
+    let (masks, mut override_mask, _) =
+        build_masks(&page, &img, &ProtectionPolicy::default(), &root).unwrap();
+    page.mask_rev = Some(masks.revision);
+    for (i, label) in override_mask.r.iter_mut().enumerate() {
+        *label = if i % 40 < 20 { 17 } else { 23 };
+    }
+    let mut unlabeled = override_mask.clone();
+    unlabeled.r[0] = 0;
+    assert!(matches!(
+        apply_mask_revision(&mut page, &masks, unlabeled, &root),
+        Err(ColorizerError::Validation(_))
+    ));
+    let mut protected_label = override_mask.clone();
+    protected_label.p[0] = 255;
+    protected_label.e[0] = 0;
+    protected_label.a[0] = 0;
+    assert!(matches!(
+        apply_mask_revision(&mut page, &masks, protected_label, &root),
+        Err(ColorizerError::Validation(_))
+    ));
+    let (next, mut revised, regions) =
+        apply_mask_revision(&mut page, &masks, override_mask, &root).unwrap();
+    assert_eq!(
+        regions.regions,
+        [
+            ArtRegion {
+                id: 17,
+                bounds: [0, 0, 20, 20],
+                pixel_count: 400
+            },
+            ArtRegion {
+                id: 23,
+                bounds: [20, 0, 20, 20],
+                pixel_count: 400
+            },
+        ]
+    );
+    revised.r = image::open(root.resolve(&next.r_relpath).unwrap())
+        .unwrap()
+        .into_luma16()
+        .into_raw();
+    validate_masks(&page, &next, &revised, &regions).unwrap();
+    assert_eq!((revised.r[19], revised.r[20]), (17, 23));
+    let plan = RegionColorPlan {
+        regions: [
+            (17, RegionColor::from_srgb([230, 40, 40])),
+            (23, RegionColor::from_srgb([40, 200, 70])),
+        ]
+        .into(),
+    };
+    let source = CanonicalImage::new(40, 20, BitDepth::Rgba8, img.to_rgba8().into_raw()).unwrap();
+    let layer = build_region_flat_field(&revised, &plan).unwrap();
+    let render = compose_page(
+        &source,
+        &revised,
+        &layer,
+        &ComposeOptions::default(),
+        &CpuComputeKernel,
+    )
+    .unwrap()
+    .image;
+    assert!(render.pixel_bytes(19)[0] > render.pixel_bytes(19)[1]);
+    assert!(render.pixel_bytes(20)[0] < render.pixel_bytes(20)[1]);
+    std::fs::remove_dir_all(temp).unwrap();
 }
 
 #[test]

@@ -91,6 +91,20 @@
     "software_version": {
       "type": "string",
       "minLength": 1
+    },
+    "reading_direction": {
+      "type": "string",
+      "enum": [
+        "left-to-right",
+        "right-to-left"
+      ]
+    },
+    "omitted_input_entries": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
     }
   },
   "$defs": {

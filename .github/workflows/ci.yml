@@ -190,11 +190,12 @@ jobs:
           cp "target/${MATRIX_TARGET}/release/${MATRIX_BIN}" "bin/${MATRIX_BIN}"
           "./bin/${MATRIX_BIN}" --help >/dev/null
           "./bin/${MATRIX_BIN}" doctor --json
+          PKG_VERSION="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "xtask") | .version')"
           cargo run --locked -p xtask -- package \
             --target "$MATRIX_PLATFORM" \
-            --version "1.0" \
+            --version "$PKG_VERSION" \
             --binary "bin/${MATRIX_BIN}" \
             --out-dir dist-smoke
-          test -f "dist-smoke/numera-comic-colorizer-1.0-${MATRIX_PLATFORM}.zip"
-          test -f "dist-smoke/numera-comic-colorizer-1.0-${MATRIX_PLATFORM}.zip.sha256"
+          test -f "dist-smoke/numera-comic-colorizer-${PKG_VERSION}-${MATRIX_PLATFORM}.zip"
+          test -f "dist-smoke/numera-comic-colorizer-${PKG_VERSION}-${MATRIX_PLATFORM}.zip.sha256"
           rm -rf dist-smoke

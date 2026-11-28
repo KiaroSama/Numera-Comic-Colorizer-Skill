@@ -220,13 +220,59 @@ pub(crate) fn read_history(
     }
     Ok(history)
 }
+pub(crate) fn stale_job_context(
+    project: &Project,
+    job: &RenderJobRequest,
+) -> Option<(&'static str, ColorizerError)> {
+    let Some(page) = project.pages.iter().find(|p| p.page_id == job.page_id) else {
+        let reason = "job page no longer exists";
+        return Some((reason, ColorizerError::Conflict(reason.into())));
+    };
+    if page.canonical_sha256 != job.source_sha256 {
+        let reason = "canonical source digest changed";
+        return Some((reason, ColorizerError::Conflict(reason.into())));
+    }
+    [
+        ("mask revision changed", job.mask_rev, page.mask_rev),
+        (
+            "palette revision changed",
+            job.palette_rev,
+            project.color_bible_rev,
+        ),
+        (
+            "style revision changed",
+            job.style_rev,
+            project.style_lock_rev,
+        ),
+        (
+            "scene revision changed",
+            job.scene_rev,
+            Some(project.scene_context_rev.unwrap_or(0)),
+        ),
+    ]
+    .into_iter()
+    .find_map(|(reason, expected, actual)| {
+        (actual != Some(expected)).then_some((
+            reason,
+            ColorizerError::StaleRevision {
+                expected,
+                actual: actual.unwrap_or(0),
+            },
+        ))
+    })
+}
+
 pub fn begin_attempt(
     root: &WorkRoot,
     job_id: &str,
     caps: &HostCapabilities,
 ) -> ColorizerResult<RenderAttempt> {
     let _lock = root.lock()?;
+    let project = load_project_unlocked(root)?;
     let job = read_request(root, job_id)?;
+    if let Some((_, error)) = stale_job_context(&project, &job) {
+        return Err(error);
+    }
     let mut history = read_history(root, &job)?;
     let route = select_capability_route(caps, job.mode, job.references.len())?;
     let prompt: PromptPack = read_json(&path(root, format!("jobs/{job_id}.prompt.json"))?)?;

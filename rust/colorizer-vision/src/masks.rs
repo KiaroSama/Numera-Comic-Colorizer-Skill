@@ -1,16 +1,18 @@
 use crate::{
     RegionMap, classify_page_image, detect_protection,
-    regions::{assign_regions, census},
+    regions::{assign_regions, census, region_map},
 };
 pub use colorcore_rs::MaskBuffers;
 use colorizer_ir::{
     ColorizerError, ColorizerResult, DefectCode, DefectFinding, FindingSeverity, MaskCoverageStats,
-    MaskSet, Page, RelativeWorkPath, SCHEMA_VERSION, Sha256Digest, WorkRoot,
+    MaskSet, Page, RelativeWorkPath, ReviewLedger, ReviewVerdict, SCHEMA_VERSION, Sha256Digest,
+    WorkRoot,
 };
 use image::{DynamicImage, GenericImageView, ImageFormat, Rgba};
+use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::{Cursor, Write},
+    io::{Cursor, Read, Write},
     path::Path,
 };
 
@@ -93,13 +95,8 @@ fn mask_path(
         page.page_id
     ))
 }
-fn persist(
-    root: &WorkRoot,
-    relative: &RelativeWorkPath,
-    image: &DynamicImage,
-) -> ColorizerResult<()> {
+fn persist(root: &WorkRoot, relative: &RelativeWorkPath, bytes: Vec<u8>) -> ColorizerResult<()> {
     let path = root.resolve(relative)?;
-    let bytes = png(image)?;
     match fs::OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -156,12 +153,86 @@ fn save(
     ] {
         let image = crate::classify::mask_image(page.width, page.height, bytes.clone())
             .ok_or_else(|| invalid("mask raster dimensions"))?;
-        persist(root, path, &DynamicImage::ImageLuma8(image))?;
+        persist(root, path, png(&DynamicImage::ImageLuma8(image))?)?;
     }
     let labels = image::ImageBuffer::from_raw(page.width, page.height, buffers.r.clone())
         .ok_or_else(|| invalid("region raster dimensions"))?;
-    persist(root, &masks.r_relpath, &DynamicImage::ImageLuma16(labels))?;
+    persist(
+        root,
+        &masks.r_relpath,
+        png(&DynamicImage::ImageLuma16(labels))?,
+    )?;
     Ok(masks)
+}
+
+#[derive(Deserialize, Serialize)]
+struct MaskMetadata<'a> {
+    mask_sha256: Sha256Digest,
+    automatic_proposal: bool,
+    reason: Option<&'a str>,
+}
+
+fn metadata_path(masks: &MaskSet) -> ColorizerResult<RelativeWorkPath> {
+    RelativeWorkPath::new(format!(
+        "masks/{}-{}-{}.meta.json",
+        masks.page_id, masks.revision, masks.mask_sha256
+    ))
+}
+
+fn record_metadata(
+    root: &WorkRoot,
+    masks: &MaskSet,
+    automatic_proposal: bool,
+    reason: Option<&str>,
+) -> ColorizerResult<()> {
+    persist(
+        root,
+        &metadata_path(masks)?,
+        serde_json::to_vec(&MaskMetadata {
+            mask_sha256: masks.mask_sha256.clone(),
+            automatic_proposal,
+            reason,
+        })?,
+    )
+}
+
+fn read_optional(
+    root: &WorkRoot,
+    path: &RelativeWorkPath,
+    limit: u64,
+) -> ColorizerResult<Option<Vec<u8>>> {
+    let file = match fs::File::open(root.resolve(path)?) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(ColorizerError::BudgetExhausted(
+            "mask revision metadata".into(),
+        ));
+    }
+    Ok(Some(bytes))
+}
+
+pub fn protection_reviewed(page: &Page, masks: &MaskSet, root: &WorkRoot) -> ColorizerResult<bool> {
+    if page.review_rev.is_some() {
+        return Ok(true);
+    }
+    let path = RelativeWorkPath::new("review/ledger.json")?;
+    let Some(bytes) = read_optional(root, &path, 16 * 1024 * 1024)? else {
+        return Ok(false);
+    };
+    let ledger: ReviewLedger = serde_json::from_slice(&bytes)?;
+    if ledger.schema_version != SCHEMA_VERSION {
+        return Err(ColorizerError::SchemaVersion(ledger.schema_version));
+    }
+    Ok(ledger.entries.iter().any(|entry| {
+        entry.page_id == page.page_id
+            && entry.mask_sha256 == masks.mask_sha256
+            && entry.verdict == ReviewVerdict::Pass
+    }))
 }
 
 pub fn build_masks(
@@ -213,6 +284,7 @@ pub fn build_masks(
         .checked_add(1)
         .ok_or_else(|| ColorizerError::BudgetExhausted("mask revisions".into()))?;
     let masks = save(page, &buffers, revision, &regions, root)?;
+    record_metadata(root, &masks, true, None)?;
     Ok((masks, buffers, regions))
 }
 
@@ -267,11 +339,33 @@ fn validate_paths(page: &Page, masks: &MaskSet) -> ColorizerResult<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MaskRevisionOptions<'a> {
+    pub allow_false_positive_removal: bool,
+    pub reason: Option<&'a str>,
+}
+
 pub fn apply_mask_revision(
+    page: &mut Page,
+    current: &MaskSet,
+    override_mask: MaskBuffers,
+    root: &WorkRoot,
+) -> ColorizerResult<(MaskSet, MaskBuffers, RegionMap)> {
+    apply_mask_revision_with_options(
+        page,
+        current,
+        override_mask,
+        root,
+        MaskRevisionOptions::default(),
+    )
+}
+
+pub fn apply_mask_revision_with_options(
     page: &mut Page,
     current: &MaskSet,
     mut override_mask: MaskBuffers,
     root: &WorkRoot,
+    options: MaskRevisionOptions<'_>,
 ) -> ColorizerResult<(MaskSet, MaskBuffers, RegionMap)> {
     if page.mask_rev != Some(current.revision) {
         return Err(ColorizerError::StaleRevision {
@@ -326,21 +420,45 @@ pub fn apply_mask_revision(
             "current mask revision".into(),
         ));
     }
+    let reason = options
+        .reason
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty());
+    if reason.is_some_and(|reason| reason.len() > 4096) {
+        return Err(invalid("mask revision reason exceeds 4096 bytes"));
+    }
     if prior
         .p
         .iter()
         .zip(&override_mask.p)
         .any(|(&was, &now)| was != 0 && now == 0)
     {
-        return Err(ColorizerError::Conflict(
-            "manual revision cannot remove hard protection".into(),
-        ));
+        if !options.allow_false_positive_removal || reason.is_none() {
+            return Err(ColorizerError::Conflict(
+                "removing proposed protection requires an explicit correction and reason".into(),
+            ));
+        }
+        let metadata = read_optional(root, &metadata_path(current)?, 32 * 1024)?;
+        let automatic = metadata
+            .as_deref()
+            .map(serde_json::from_slice::<MaskMetadata<'_>>)
+            .transpose()?
+            .is_some_and(|meta| meta.automatic_proposal && meta.mask_sha256 == current.mask_sha256);
+        if !automatic || protection_reviewed(page, current, root)? {
+            return Err(ColorizerError::Conflict(
+                "confirmed or unverified protection cannot be removed".into(),
+            ));
+        }
     }
     let revision = current
         .revision
         .checked_add(1)
         .ok_or_else(|| ColorizerError::BudgetExhausted("mask revisions".into()))?;
-    let mut regions = assign_regions(page.page_id.clone(), &mut override_mask)?;
+    let mut regions = if override_mask.r.iter().any(|&id| id != 0) {
+        region_map(page.page_id.clone(), &override_mask)?
+    } else {
+        assign_regions(page.page_id.clone(), &mut override_mask)?
+    };
     coverage_finding(
         page,
         counts(&override_mask, n).editable_ratio,
@@ -348,6 +466,7 @@ pub fn apply_mask_revision(
         &mut regions,
     );
     let masks = save(page, &override_mask, revision, &regions, root)?;
+    record_metadata(root, &masks, false, reason)?;
     page.mask_rev = Some(revision);
     page.invalidate_color();
     Ok((masks, override_mask, regions))

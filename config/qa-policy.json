@@ -20,12 +20,12 @@
     "min_ink_contrast_visibility_ratio": {
       "value": 0.95,
       "unit": "ratio",
-      "basis": "On a dark line over a flat fill, compare rendered ink-to-neighbor linear luminance contrast with source contrast. The visibility score is the rendered contrast divided by nonzero source contrast. Allow at most a five-percent loss on this fixture."
+      "basis": "Compare each rendered ink-to-neighbor edge with the approved colored baseline in linear luminance. Protected samples keep their source values. A visibility floor keeps dark fills from hiding ink. Allow at most a five-percent loss on the flat-fill fixture."
     },
     "max_screentone_energy_drift_ratio": {
       "value": 0.05,
       "unit": "ratio",
-      "basis": "Use a periodic tone crop with nonzero source energy. Divide the absolute change in high-frequency linear luminance energy by source energy; accept at most a five-percent change on this fixture."
+      "basis": "Measure the change in edge energy against the approved colored baseline. The periodic tone fixture permits a five-percent change. A separate retention floor rejects the loss of visible detail and broad regional shading."
     },
     "max_palette_oklab_distance": {
       "value": 0.04,

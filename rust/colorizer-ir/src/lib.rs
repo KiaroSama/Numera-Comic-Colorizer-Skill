@@ -26,7 +26,7 @@ pub use digest::*;
 pub use document::*;
 pub use error::*;
 pub use jobs::*;
-pub use journal::{commit_project, load_project};
+pub use journal::{commit_project, load_project, load_project_unlocked};
 pub use masks::*;
 pub use palette::*;
 pub use recovery::*;

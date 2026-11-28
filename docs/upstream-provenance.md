@@ -1,6 +1,6 @@
 # Upstream provenance and selective reuse
 
-Numera Comic Colorizer Skill adapts Rust infrastructure and geometry code from the owner's `KiaroSama/Revayat-Comic-Skill` repository. The table below identifies which parts carry over and where they belong in the colorizer.
+Numera Comic Colorizer Skill is a clean-room Rust implementation inspired by architecture concepts from the owner's `KiaroSama/Revayat-Comic-Skill` repository. No upstream source files were copied verbatim. The per-file copy and SHA-256 inventory contains **0 copied files**. The colorizer defines its own domain schemas and QA policy; there are no upstream schema or config assets to record as adapted file copies.
 
 ## Inspected upstream revisions
 
@@ -15,16 +15,16 @@ The upstream `revayat-comic-cli/Cargo.toml` declared `GPL-3.0-only`; its five pl
 - `025a694` / `df53fc3` / `02e51a6`: Verified content-addressed no-op repairs and alignment of padded windows around open balloons.
 - `e0da500`: Limited open-balloon exclusions to text bounds and validated sparse external inputs.
 
-## Adaptation map
+## Architecture references
 
-| Source in Revayat Comic | Destination | Changes for the colorizer |
-| --- | --- | --- |
-| `rust/revayat-ir/src/{ir,workspace,journal,stages,runlog,context,batch,batch_plan}.rs` | `rust/colorizer-ir/src/` | Retain atomic journaled state, locks, digests, freshness checks, and bounded batch planning. Keep modules under 700 lines and use color, reference, mask, job, review, and recovery schemas. |
-| `rust/revayat-io/src/{archive,readers,images,pdf,export,package,order,fsutil}.rs` | `rust/colorizer-io/src/` | Retain natural sorting, allocation guards, CBZ/CBR/PDF readers, and package readback. Keep original bytes immutable, verify lossless Flate PDF exports, and drop DOCX and text-rendering dependencies. |
-| `rust/revayat-vision/src/{detect,masks,otsu,crops,qa}.rs` and `*core-rs` kernels | `rust/colorizer-vision/src/` and `rust/colorcore-rs/src/` | Use balloon and text geometry to protect pixels with `P/E/U/A/R` masks. Compose `region_flat` and `smooth_field` color in linear-light sRGB and check for new chromatic contours. Detection alone grants no permission to erase or recolor. |
-| `rust/revayat-ir/src/review.rs` and `processing/review_pack.rs` | `rust/colorizer-review/src/` | Bind `review/ledger.json` receipts to artifact hashes, reject unknown and duplicate keys, record actual `review_mode`, and enforce `publication_gate`. |
-| `rust/revayat-tools/src/install.rs` | `rust/colorizer-install/src/` | Keep modules under 700 lines. Retain transactional staging, digest checks, conflict detection, and rollback. Use distinct ownership markers so installation leaves Revayat untouched. |
-| Five plugin manifests, `.agents/plugins/marketplace.json`, and workflow references | Root and plugin manifest folders, plus `skills/numera-comic-colorizer/` | Keep the five manifest shapes and the six-stage, seven-role workflow. Rewrite commands, prompts, and references for provider-neutral colorization. |
+| Revayat reference | Colorizer implementation |
+| --- | --- |
+| Workspace journal, locks, and batch planning | `colorizer-ir` tracks atomic state, digests, and freshness for color, reference, mask, job, and review contracts. |
+| Archive guards, natural sort, and package readback | `colorizer-io` keeps original bytes, reads CBZ/CBR/PDF, and checks lossless export. |
+| Balloon and text geometry | `colorizer-vision` builds `P/E/U/A/R` masks. `colorcore-rs` applies linear-light color fields and checks for new chromatic contours. |
+| Artifact-bound review packs | `colorizer-review` binds receipts to hashes, rejects duplicate or unknown keys, records `review_mode`, and checks publication. |
+| Transactional installation | `colorizer-install` stages changes, checks digests, and rolls back failed installs with its own ownership markers. |
+| Plugin layouts and six-stage, seven-role workflow | The colorizer provides five manifest formats and its own marketplace entry, commands, prompts, and references. |
 
 ## Upstream modules and dependencies excluded
 

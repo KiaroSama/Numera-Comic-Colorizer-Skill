@@ -4,20 +4,20 @@
 
 Colorize manga, manhwa, manhua, and comics while preserving the original ink, text, and screentones.
 
-[![CI status](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/ci.yml/badge.svg?branch=main)](.github/workflows/ci.yml)
+[![CI status](https://img.shields.io/github/actions/workflow/status/KiaroSama/Numera-Comic-Colorizer-Skill/ci.yml?branch=main&style=flat-square&color=16a34a)](.github/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/KiaroSama/Numera-Comic-Colorizer-Skill?style=flat-square&color=2563eb)](LICENSE)
 [![Latest tag](https://img.shields.io/github/v/tag/KiaroSama/Numera-Comic-Colorizer-Skill?style=flat-square&color=ea580c&label=tag)](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags)
 [![Latest release](https://img.shields.io/github/v/release/KiaroSama/Numera-Comic-Colorizer-Skill?style=flat-square&color=dc2626&label=release)](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/releases)
-[![Cargo workspace tests](https://img.shields.io/badge/tests-Cargo%20workspace-0d9488)](#testing-and-verification)
-[![Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-8b5cf6)](rust-toolchain.toml)
-[![Windows and Linux, x64 and arm64](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%28x64%20%7C%20arm64%29-0891b2)](#install)
-[![Five plugin formats and portable CLI](https://img.shields.io/badge/install-5%20plugins%20%7C%20portable%20CLI-4f46e5)](#install)
-[![English documentation](https://img.shields.io/badge/docs-English-0284c7)](docs/specification.md)
+[![Cargo workspace tests](https://img.shields.io/badge/tests-Cargo%20workspace-0d9488?style=flat-square)](#testing-and-verification)
+[![Pinned Rust toolchain](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FKiaroSama%2FNumera-Comic-Colorizer-Skill%2Fmain%2Frust-toolchain.toml&query=%24.toolchain.channel&label=Rust&style=flat-square&color=8b5cf6)](rust-toolchain.toml)
+[![Windows and Linux, x64 and arm64](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%28x64%20%7C%20arm64%29-0891b2?style=flat-square)](#install)
+[![Five plugin formats and portable CLI](https://img.shields.io/badge/install-5%20plugins%20%7C%20portable%20CLI-4f46e5?style=flat-square)](#install)
+[![English documentation](https://img.shields.io/badge/docs-English-0284c7?style=flat-square)](docs/specification.md)
 [![Repository size](https://img.shields.io/github/repo-size/KiaroSama/Numera-Comic-Colorizer-Skill?style=flat-square&color=ca8a04)](#workspace-layout)
-[![Pure Rust and wgpu](https://img.shields.io/badge/runtime-pure%20Rust%20%7C%20wgpu-059669)](#architecture)
-[![Manga, manhwa, manhua, and comics](https://img.shields.io/badge/scope-manga%20%7C%20manhwa%20%7C%20manhua%20%7C%20comics-e11d48)](#overview)
-[![Six stages and seven roles](https://img.shields.io/badge/workflow-6%20stages%20%7C%207%20roles-7c3aed)](skills/numera-comic-colorizer/references/multi-agent-workflow.md)
-[![Signed release archives](https://img.shields.io/badge/releases-signed%20archives-b45309)](#releases-and-tags)
+[![Pure Rust and wgpu](https://img.shields.io/badge/runtime-pure%20Rust%20%7C%20wgpu-059669?style=flat-square)](#architecture)
+[![Manga, manhwa, manhua, and comics](https://img.shields.io/badge/scope-manga%20%7C%20manhwa%20%7C%20manhua%20%7C%20comics-e11d48?style=flat-square)](#overview)
+[![Six stages and seven roles](https://img.shields.io/badge/workflow-6%20stages%20%7C%207%20roles-7c3aed?style=flat-square)](skills/numera-comic-colorizer/references/multi-agent-workflow.md)
+[![Signed release archives](https://img.shields.io/badge/releases-signed%20archives-b45309?style=flat-square)](#releases-and-tags)
 [![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)
 
 </div>
@@ -59,29 +59,31 @@ numera-comic-colorizer uninstall --target <dir> [--json]
 
 Use `agent-plugins`, `claude-code`, `codex`, `cursor`, `antigravity`, or `portable-binary` for `<format>`. Pass `--overwrite-modified` only if you intend to replace modified owned files. Keep one canonical runtime executable under `bin/`.
 
-PowerShell 7 (`pwsh`) example. Replace the destination with the directory you intend to install into:
+In PowerShell 7 (`pwsh`), extract the verified ZIP into `$BundleRoot`. Keep `$PluginRoot` outside the bundle. Run the executable directly from the bundle's `bin` directory.
 
 ```powershell
-$ColorizerRoot = 'G:\Program Files\Numera Comic Colorizer Skill'
-$ColorizerBin = Join-Path $ColorizerRoot 'bin\numera-comic-colorizer.exe'
+$BundleRoot = "$env:LOCALAPPDATA\Numera Comic Colorizer Bundle"
+$PluginRoot = "$env:LOCALAPPDATA\Numera Comic Colorizer Plugins\Claude"
+$ColorizerBin = Join-Path $BundleRoot 'bin\numera-comic-colorizer.exe'
 & $ColorizerBin doctor
 if ($LASTEXITCODE -ne 0) { throw 'Doctor failed.' }
-& $ColorizerBin install --source $ColorizerRoot --target 'G:\Program Files\Numera Comic Colorizer Skill\Claude Plugin' --format claude-code
+& $ColorizerBin install --source $BundleRoot --target $PluginRoot --format claude-code
+if ($LASTEXITCODE -ne 0) { throw 'Claude plugin installation failed.' }
 ```
 
 ## Usage
 
-The CLI contract is listed below. Use a separate work directory and stop if any command fails:
+Run this in the same PowerShell session. Give `import --out` the project base directory. Import creates `work` inside it; later commands take the `project.json` file.
 
 ```powershell
-$ColorizerBin = 'G:\Program Files\Numera Comic Colorizer Skill\bin\numera-comic-colorizer.exe'
-$ColorizerWork = 'G:\Comics\Chapter 01 Color\work'
-$ColorizerProject = Join-Path $ColorizerWork 'project.json'
-& $ColorizerBin import 'G:\Comics\Chapter 01.cbz' --out $ColorizerWork
+$ProjectBase = "C:\Comics\Chapter 01 Color"
+$ProjectFile = "$ProjectBase\work\project.json"
+& $ColorizerBin import 'C:\Comics\Chapter 01.cbz' --out $ProjectBase
 if ($LASTEXITCODE -ne 0) { throw 'Import failed.' }
-& $ColorizerBin references discover --project $ColorizerProject
+& $ColorizerBin references discover --project $ProjectFile
 if ($LASTEXITCODE -ne 0) { throw 'Reference discovery failed.' }
-& $ColorizerBin status --project $ColorizerProject --json
+& $ColorizerBin status --project $ProjectFile --json
+if ($LASTEXITCODE -ne 0) { throw 'Status failed.' }
 ```
 
 | Command | Purpose |
@@ -144,7 +146,7 @@ The host and local renderer exchange files. An image tool supplies proposals; th
 
 ## Logging
 
-Project logs live in `work/logs/`. The active files are `run.log` for people and `run.jsonl` for tools. Records use `YYYY-MM-DD HH:mm:ss UTC` timestamps and one of four levels: `DEBUG`, `INFO`, `WARNING`, or `ERROR`. When a file reaches the rotation limit, the logger keeps a bounded set of numbered backups.
+The CLI timestamps console diagnostics and project logs in UTC. Project logs live in `work/logs/`: `run.log` for reading and `run.jsonl` for tools. Records use `YYYY-MM-DD HH:mm:ss UTC` timestamps and one of four levels: `DEBUG`, `INFO`, `WARNING`, or `ERROR`. When a file reaches the rotation limit, the logger keeps a bounded set of numbered backups.
 
 The logger redacts credentials, authorization headers, credentialed URLs, and raw image payloads. Check the log before sharing it. For support, attach the relevant log or excerpt and include the command, exit status, and time of the failure. Leave out source art and private data.
 
@@ -165,7 +167,7 @@ Offline evaluation uses local fixtures. It does not verify that a particular hos
 
 ## Releases and tags
 
-[Tags](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags) identify source revisions. The [release workflow](.github/workflows/release.yml) publishes signed ZIPs, detached signatures, and a signed `SHA256SUMS` file to [GitHub Releases](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/releases).
+[Tags](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags) identify source revisions. Starting with `v1.0.1`, the [release workflow](.github/workflows/release.yml) builds from the tag's exact commit and includes its SHA in `PROVENANCE.json`. The signed `SHA256SUMS` covers both the provenance file and the ZIPs. Existing release assets can only be replaced by a manual release run with `allow_overwrite` enabled.
 
 Use the trusted source copy of [`docs/signing/publisher.json`](docs/signing/publisher.json) to obtain the public key. Do not trust a replacement key solely because it came with the ZIP. In PowerShell 7, change to the download directory. The following commands require OpenSSL on `PATH` and a trusted source checkout at the example path. Replace the ZIP name with the asset you downloaded. Verify the signatures and checksum before extracting the ZIP.
 
@@ -174,13 +176,15 @@ $ColorizerPublisher = Get-Content -Raw -Encoding utf8 'G:\Program Files\Numera C
 Set-Content -Encoding ascii -NoNewline -LiteralPath 'publisher-key.pem' -Value $ColorizerPublisher.public_key_pem
 openssl dgst -sha256 -verify publisher-key.pem -signature SHA256SUMS.sig SHA256SUMS
 if ($LASTEXITCODE -ne 0) { throw 'Checksum signature verification failed.' }
-$ColorizerArchive = 'numera-comic-colorizer-1.0.0-windows-x64.zip'
+$ColorizerArchive = 'numera-comic-colorizer-1.0.1-windows-x64.zip'
 openssl dgst -sha256 -verify publisher-key.pem -signature "$ColorizerArchive.sig" $ColorizerArchive
 if ($LASTEXITCODE -ne 0) { throw 'Archive signature verification failed.' }
 $ColorizerExpected = @(Get-Content -Encoding utf8 -LiteralPath 'SHA256SUMS' | Where-Object { ($_ -split '  ', 2)[1] -ceq $ColorizerArchive })
 $ColorizerActual = (Get-FileHash -Algorithm SHA256 -LiteralPath $ColorizerArchive).Hash
 if ($ColorizerExpected.Count -ne 1 -or ($ColorizerExpected[0] -split '  ', 2)[0] -ine $ColorizerActual) { throw 'Archive checksum did not match.' }
 ```
+
+For releases that include `PROVENANCE.json`, compare its SHA-256 hash with its line in the verified `SHA256SUMS` before trusting the recorded tag and source SHA.
 
 ## Limitations
 
