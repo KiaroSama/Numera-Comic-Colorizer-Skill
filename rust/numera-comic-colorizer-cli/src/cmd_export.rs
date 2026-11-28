@@ -2,7 +2,9 @@ use crate::{
     cli::{Format, Qa},
     files::*,
 };
-use colorizer_io::{ExportFormat, ExportSpec, export_preview, export_project, verify_package};
+use colorizer_io::{
+    ExportFormat, ExportQuality, ExportSpec, export_preview, export_project, verify_package,
+};
 use colorizer_ir::*;
 use colorizer_review::{
     QaPolicy, build_review_pack, check_page, publication_gate, record_review, review_receipt,
@@ -78,6 +80,7 @@ pub(crate) fn export(
     out: PathBuf,
     format: Option<Format>,
     preview: bool,
+    quality: ExportQuality,
 ) -> ColorizerResult<Value> {
     let (root, p) = project(project_path)?;
     let format = format.map(ExportFormat::from).unwrap_or_else(|| {
@@ -92,7 +95,15 @@ pub(crate) fn export(
             _ => ExportFormat::PngDir,
         }
     });
-    let spec = ExportSpec { format, path: out };
+    let spec = ExportSpec {
+        format,
+        path: out,
+        quality: if preview {
+            ExportQuality::Lossless
+        } else {
+            quality
+        },
+    };
     if preview {
         return value(export_preview(&p, &root, &spec)?);
     }

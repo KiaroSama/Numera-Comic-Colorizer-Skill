@@ -10,6 +10,12 @@ The geometric protection checks have synthetic test coverage. Handwritten manga 
 
 `colorizer-io` accepts `reading_direction` in `ImportOptions` as a reserved option. Import keeps source order and preserves spreads as single pages. The field is not persisted in `project.json` and does not reorder pages.
 
+## Delivery compression
+
+`export` defaults to `--quality lossless`. It writes a lossless PNG folder, CBZ, or Flate-compressed raster PDF. The optional JPEG levels are `very-low` (50), `low` (68), `medium` (82), and `high` (92). They use pure Rust JPEG encoding only for delivery: `.jpg` pages in folders or CBZ, and `DCTDecode` raster streams in PDF. Export leaves originals and approved working renders untouched.
+
+Use `lossless` when the recipient needs exact decoded pixels. `qa package` detects the encoding and reports `lossless_verified: true` only after verifying exact pixel equality. For JPEG delivery it checks page count, natural order, exact dimensions, valid decoding, and bounded RGB fidelity, and reports `lossless_verified: false`.
+
 ## Archives and allocation limits
 
 Malformed CBR rejection has a test. Valid RAR4 and RAR5 CBR decoding uses the pure Rust `rars` library; no external `unrar` executable is called. Real valid RAR4 and RAR5 archives were not part of the reported test run, so it does not establish coverage of all compression or archive variants.

@@ -98,7 +98,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Reference discovery failed.' }
 | `repair plan` | Plan bounded repairs for failed regions. |
 | `recolor` | Update only the work affected by a character-state palette revision. |
 | `preview` | Save an explicitly unfinished preview. |
-| `export` | Write a lossless PNG folder, CBZ, or raster PDF after QA passes. |
+| `export` | Write a page folder, CBZ, or raster PDF after QA passes. Select compression with `--quality`. |
 | `batch plan`, `batch merge`, `batch status` | Coordinate and reconcile batch shards. |
 | `resume` | Recover committed state and reconcile pending work. |
 | `status` | Inspect current project state. |
@@ -108,7 +108,24 @@ if ($LASTEXITCODE -ne 0) { throw 'Reference discovery failed.' }
 
 All 19 subcommands accept `--json` for structured output on stdout. Diagnostics go to stderr. `compose --device auto` prefers a supported hardware GPU and reports any CPU fallback. `--device gpu` requires a GPU; `--device cpu` selects the CPU path.
 
-Treat previews as unfinished. Before `export`, run `qa check` and `qa verify-review`. Then run `qa package` on the exact output. There is no force-export bypass.
+Treat previews as unfinished. Before `export`, run `qa check` and `qa verify-review`. There is no force-export bypass.
+
+```text
+export --project <path> --out <path> [--format png-dir|cbz|pdf] [--quality very-low|low|medium|high|lossless]
+qa package --project <path> --package <path>
+```
+
+| `--quality` | Delivery encoding |
+| --- | --- |
+| `very-low` | JPEG quality 50 |
+| `low` | JPEG quality 68 |
+| `medium` | JPEG quality 82 |
+| `high` | JPEG quality 92 |
+| `lossless` (default) | Lossless PNG folder, CBZ, or Flate-compressed raster PDF |
+
+The four JPEG levels use a pure Rust encoder and affect only the delivery files: `.jpg` pages in folders and CBZ, or `DCTDecode` raster streams in PDF. Export leaves `work/originals/` and `work/rendered/` untouched. The `png-dir` format option produces a `.jpg` page folder when you select a JPEG quality level. `preview` remains a lossless PNG folder and has no `--quality` flag.
+
+Run `qa package` on the exact output. It detects the encoding and reopens the delivery. A lossless pass verifies exact pixel equality and reports `lossless_verified: true`. A JPEG pass checks page count, natural order, exact dimensions, valid decoding, and bounded RGB fidelity. It reports `lossless_verified: false`.
 
 ## Architecture
 

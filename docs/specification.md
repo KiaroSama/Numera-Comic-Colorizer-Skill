@@ -24,7 +24,7 @@ Numera Comic Colorizer Skill (`numera-comic-colorizer` / `numera-comic-colorizer
 | R09 | Zero changed samples in protected (`P`), uncertain (`U`), and unauthorized (`!E`) canonical pixels | `colorizer-vision`, `colorcore-rs`, `colorizer-review` |
 | R10 | Zero required provider, server, model ID, API key, HTTP or TLS client, or MCP client in Rust core | `colorizer-host`, `deny.toml`, `xtask` |
 | R11 | Single provider-neutral local job, attempt, and result exchange contract for native, MCP, or fixture tools | `colorizer-host`, `schemas/`, `examples/host-exchange/` |
-| R12 | Safe PNG, JPEG, WebP, TIFF, CBZ, CBR, and PDF import and verified lossless PNG, CBZ, and Flate-PDF export | `colorizer-io`, CLI |
+| R12 | Safe PNG, JPEG, WebP, TIFF, CBZ, CBR, and PDF import. Verified lossless export by default, with optional JPEG encoding for delivery only | `colorizer-io`, CLI |
 | R13 | Optional `wgpu` compute (`--device auto\|gpu\|cpu`, 512 MiB working buffer budget) with CPU parity fallback | `colorcore-rs`, `colorizer-gpu` |
 | R14 | Atomic journaled state, resumable jobs, stale-work rejection, and bounded retries or repairs (3 and 3) | `colorizer-ir`, `colorizer-host`, `colorizer-review` |
 | R15 | Four-level redacted UTC logs (`DEBUG`, `INFO`, `WARNING`, `ERROR`), English documentation, and PowerShell 7 examples | `colorizer-ir`, CLI, `README.md`, `docs/` |
@@ -59,7 +59,13 @@ if P[x] || U[x] || !E[x] {
 }
 ```
 
-Final protected-pixel restoration runs in canonical encoded representation after all color math, GPU compute, filtering, or quantization.
+Final protected-pixel restoration runs in canonical encoded representation after all color math, GPU compute, filtering, or quantization. The invariant applies to `work/rendered/` and to decoded lossless deliveries. JPEG deliveries may change decoded samples; they never replace the approved working pages or the files under `work/originals/`.
+
+## Export quality
+
+`export --quality` accepts `very-low` (JPEG 50), `low` (JPEG 68), `medium` (JPEG 82), `high` (JPEG 92), and `lossless` (default). Lossless delivery uses PNG folders, CBZ, or Flate-compressed raster PDF. For the four JPEG levels, the pure Rust encoder writes `.jpg` pages in folders and CBZ or `DCTDecode` raster streams in PDF. `preview` has no quality option and writes a lossless PNG folder.
+
+`qa package` detects the encoding and reopens the delivery. It checks exact pixel equality for lossless exports and reports `lossless_verified: true`. For JPEG exports it checks page count, natural order, exact dimensions, valid decoding, and bounded RGB fidelity, and reports `lossless_verified: false`.
 
 ## Acceptance matrix
 
@@ -78,7 +84,7 @@ These cases define the expected behavior. The offline evaluation command is `car
 | A09 | Bounded search finds no reliable reference | Mark the reference provisional or unresolved. Do not invent an official color. |
 | A10 | Light, dark, colored, empty, open, or tailed balloon | Preserve every protected sample in the balloon. |
 | A11 | Vertical Japanese, Persian, Latin, handwriting, or SFX | Keep text intact without recoloring, erasing, translating, or retypesetting it. |
-| A12 | Number badge, signature, watermark, credits, or gutter | Preserve protected samples exactly in the decoded export. |
+| A12 | Number badge, signature, watermark, credits, or gutter | Preserve protected samples exactly in the approved render and in the decoded lossless export. |
 | A13 | Anti-aliased art or protected text and balloon edges | Keep protected samples exact and use source coverage on editable art without adding fringes. |
 | A14 | White artwork interior | Apply the approved visible color without forcing the original luminance globally. |
 | A15 | Solid black hair or clothing | Keep the source ink without adding highlights. |
@@ -99,7 +105,7 @@ These cases define the expected behavior. The offline evaluation command is `car
 | A30 | Repair changes a reviewed page | Invalidate the old review and require a fresh review in the declared mode. |
 | A31 | Review row is absent or duplicated, or a repair is approved without a fresh Stage 5a pass | Block final export. A fresh Stage 5a pass in declared sequential mode remains valid. |
 | A32 | Attempt or repair limit reached | Report the blocker without looping or marking the work complete. |
-| A33 | PNG, CBZ, and PDF round trips with spreads and natural page sorting | Verify approved pixels, page order, and dimensions after reopening. |
+| A33 | Folder, CBZ, and PDF round trips with spreads and natural page sorting | Reopen the delivery and verify page count, order, dimensions, and decoding. Require exact pixels for lossless export and bounded RGB fidelity for JPEG export. |
 | A34 | Windows, WSL, or remote paths contain spaces or Unicode | Transfer artifacts to the correct local environment and report paths that cannot be used. |
 | A35 | Install the five plugin packages with Revayat Comic present | Use distinct package identity and assets. Leave Revayat Comic files untouched. |
 | A36 | Core workflow runs with networking disabled and no MCP server | Complete the workflow using a valid local fixture exchange. |

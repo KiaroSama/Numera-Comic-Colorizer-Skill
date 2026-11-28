@@ -24,9 +24,12 @@ Import and export support black-and-white and mixed-color manga, manhwa, manhua,
 | Direction | Formats |
 | --- | --- |
 | Import | Still PNG, JPEG, WebP, and TIFF images; CBZ and CBR archives; rasterized PDF pages |
-| Export | Lossless PNG directory, CBZ, and Flate-compressed raster PDF |
+| Export (default) | Lossless PNG directory, CBZ, and Flate-compressed raster PDF |
+| Export (JPEG) | `.jpg` pages in a directory or CBZ, or `DCTDecode` raster streams in PDF |
 
-Edited pages are exported from approved raster buffers. CBZ can also preserve original bytes for eligible, already-colored pages. A PDF export contains raster pages; it does not recreate the original vector objects or text layer.
+`export --quality` defaults to `lossless`. The pure Rust JPEG encoder uses quality 50 for `very-low`, 68 for `low`, 82 for `medium`, and 92 for `high`. Compression affects delivery files only; `work/originals/` and `work/rendered/` remain untouched. Lossless CBZ can preserve original bytes for eligible, already-colored pages. A PDF export contains raster pages; it does not recreate the original vector objects or text layer.
+
+`qa package` detects the encoding. It requires exact decoded pixels for lossless deliveries (`lossless_verified: true`). For JPEG deliveries it checks page count, natural order, exact dimensions, valid decoding, and bounded RGB fidelity (`lossless_verified: false`). `preview` remains a lossless PNG directory with no quality flag.
 
 ## Host packages
 

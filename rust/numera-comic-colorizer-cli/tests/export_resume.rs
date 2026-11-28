@@ -4,7 +4,7 @@ mod support;
 
 use std::fs;
 
-use colorizer_ir::{ColorBible, ReviewEntry, ReviewLedger, ReviewMode, WorkRoot};
+use colorizer_ir::{ColorBible, ReviewEntry, ReviewLedger, ReviewMode, Sha256Digest, WorkRoot};
 use colorizer_review::{ReviewPack, ReviewPass, review_entry};
 use flow::{Flow, write};
 use serde_json::Value;
@@ -77,6 +77,140 @@ fn preview_is_marked_and_only_reviewed_pages_can_be_exported() {
             f.ok(["qa", "package", "--project", p, "--package", out])
         );
     }
+}
+
+#[test]
+fn export_quality_is_verified_without_changing_reviewed_bytes() {
+    let (temp, input) = support::chapter().unwrap();
+    let texture = |x: u32, y: u32| ((73 * x + 113 * y + 13 * x * y) % 23) as u8;
+    image::RgbImage::from_fn(192, 128, |x, y| {
+        let gray = if y == 0 {
+            0
+        } else {
+            190 + (x / 8) as u8 + texture(x, y)
+        };
+        image::Rgb([gray; 3])
+    })
+    .save(input.join("page_2.png"))
+    .unwrap();
+    image::RgbImage::from_fn(192, 128, |x, y| {
+        let grain = texture(x, y);
+        image::Rgb([
+            170 + (x / 4) as u8 + grain,
+            55 + (y / 2) as u8 + grain,
+            115 + (x / 6) as u8 + grain,
+        ])
+    })
+    .save(input.join("page_10.png"))
+    .unwrap();
+    support::ok(
+        temp.path(),
+        ["import", input.to_str().unwrap(), "--out", "Story 色"],
+    );
+    let f = Flow {
+        work: temp.path().join("Story 色/work"),
+        temp,
+    };
+    let p = f.project_arg();
+    f.lock_palette(1);
+    f.build_masks(1);
+    assert_eq!(f.compose().as_array().unwrap().len(), 1);
+    f.review();
+
+    let snapshot = || {
+        ["originals", "rendered"]
+            .into_iter()
+            .flat_map(|directory| {
+                fs::read_dir(f.work.join(directory)).unwrap().map(|entry| {
+                    let path = entry.unwrap().path();
+                    let digest = Sha256Digest::from_file(&path).unwrap();
+                    (path, digest)
+                })
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = snapshot();
+    assert!(
+        before
+            .keys()
+            .any(|file| file.starts_with(f.work.join("originals")))
+    );
+    assert!(
+        before
+            .keys()
+            .any(|file| file.starts_with(f.work.join("rendered")))
+    );
+    let check = |out: &str, report: Value, lossless: bool| {
+        assert_eq!(report["page_count"], 2);
+        assert_eq!(report["lossless_verified"], lossless, "{out}");
+        let reopened = f.ok(["qa", "package", "--project", p, "--package", out]);
+        assert_eq!(reopened["page_count"], 2);
+        assert_eq!(reopened["lossless_verified"], lossless, "reopened {out}");
+    };
+    check(
+        "default.cbz",
+        f.ok([
+            "export",
+            "--project",
+            p,
+            "--out",
+            "default.cbz",
+            "--format",
+            "cbz",
+        ]),
+        true,
+    );
+    for (out, format, quality) in [
+        ("very-low.cbz", "cbz", "very-low"),
+        ("low.cbz", "cbz", "low"),
+        ("medium.cbz", "cbz", "medium"),
+        ("high.cbz", "cbz", "high"),
+        ("lossless.cbz", "cbz", "lossless"),
+        ("medium.pdf", "pdf", "medium"),
+        ("compressed pages", "png-dir", "low"),
+    ] {
+        let report = f.ok([
+            "export",
+            "--project",
+            p,
+            "--out",
+            out,
+            "--format",
+            format,
+            "--quality",
+            quality,
+        ]);
+        check(out, report, quality == "lossless");
+    }
+    let size = |out: &str| fs::metadata(f.temp.path().join(out)).unwrap().len();
+    let small = size("very-low.cbz");
+    for larger in ["high.cbz", "lossless.cbz"] {
+        let large = size(larger);
+        assert!(
+            small < large,
+            "very-low ({small} bytes) must be smaller than {larger} ({large} bytes)"
+        );
+    }
+    assert_eq!(snapshot(), before);
+    let typo = run(
+        f.temp.path(),
+        [
+            "export",
+            "--project",
+            p,
+            "--out",
+            "typo.cbz",
+            "--quality",
+            "loseless",
+        ],
+    );
+    assert!(!typo.status.success());
+    let error = String::from_utf8(typo.stderr).unwrap();
+    assert!(
+        error.contains("invalid value 'loseless'") && error.contains("--quality"),
+        "{error}"
+    );
+    assert!(!f.temp.path().join("typo.cbz").exists());
 }
 
 #[test]

@@ -8,7 +8,7 @@ mod order;
 mod package;
 mod pdf;
 
-pub use export::{ExportFormat, ExportSpec, export_preview, export_project};
+pub use export::{ExportFormat, ExportQuality, ExportSpec, export_preview, export_project};
 pub use import::{ImportOptions, InputSpec, ReadingDirection, import_project};
 pub use order::{is_spread, natural_cmp};
 pub use package::{PackageReport, verify_package};

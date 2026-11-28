@@ -82,6 +82,7 @@ fn io_case() -> Result<String> {
     )?;
     page.rendered_rev = Some(1);
     let blocked = ExportSpec {
+        quality: colorizer_io::ExportQuality::Lossless,
         format: ExportFormat::PngDir,
         path: temp.path().join("blocked"),
     };
@@ -100,6 +101,7 @@ fn io_case() -> Result<String> {
             &project,
             &root,
             &ExportSpec {
+                quality: colorizer_io::ExportQuality::Lossless,
                 format,
                 path: path.clone(),
             },

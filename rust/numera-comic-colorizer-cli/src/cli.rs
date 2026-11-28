@@ -92,6 +92,8 @@ pub enum Command {
         out: PathBuf,
         #[arg(long, value_enum)]
         format: Option<Format>,
+        #[arg(long, value_enum, default_value = "lossless")]
+        quality: Quality,
     },
     Batch {
         #[command(subcommand)]
@@ -313,6 +315,25 @@ impl From<Format> for colorizer_io::ExportFormat {
             Format::PngDir => Self::PngDir,
             Format::Cbz => Self::Cbz,
             Format::Pdf => Self::Pdf,
+        }
+    }
+}
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Quality {
+    VeryLow,
+    Low,
+    Medium,
+    High,
+    Lossless,
+}
+impl From<Quality> for colorizer_io::ExportQuality {
+    fn from(value: Quality) -> Self {
+        match value {
+            Quality::VeryLow => Self::VeryLow,
+            Quality::Low => Self::Low,
+            Quality::Medium => Self::Medium,
+            Quality::High => Self::High,
+            Quality::Lossless => Self::Lossless,
         }
     }
 }

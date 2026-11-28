@@ -23,10 +23,44 @@ pub enum ExportFormat {
     Pdf,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExportQuality {
+    VeryLow,
+    Low,
+    Medium,
+    High,
+    #[default]
+    Lossless,
+}
+
+impl ExportQuality {
+    pub fn jpeg_quality(self) -> Option<u8> {
+        match self {
+            Self::VeryLow => Some(50),
+            Self::Low => Some(68),
+            Self::Medium => Some(82),
+            Self::High => Some(92),
+            Self::Lossless => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ExportSpec {
     pub format: ExportFormat,
     pub path: PathBuf,
+    pub quality: ExportQuality,
+}
+
+impl ExportSpec {
+    pub fn new(format: ExportFormat, path: impl Into<PathBuf>) -> Self {
+        Self {
+            format,
+            path: path.into(),
+            quality: ExportQuality::Lossless,
+        }
+    }
 }
 
 pub(crate) const PREVIEW: &str = "PREVIEW-UNFINISHED.txt";
@@ -126,7 +160,7 @@ pub fn export_preview(
     root: &WorkRoot,
     spec: &ExportSpec,
 ) -> ColorizerResult<PackageReport> {
-    if spec.format != ExportFormat::PngDir {
+    if spec.format != ExportFormat::PngDir || spec.quality != ExportQuality::Lossless {
         return Err(ColorizerError::UnsupportedInput(
             "unfinished previews require a PNG folder".into(),
         ));
@@ -151,12 +185,13 @@ fn write_export(
         .prefix("colorizer-export-")
         .tempdir_in(parent)?;
     let destination = stage.path().join("payload");
+    let quality = spec.quality.jpeg_quality();
     match spec.format {
         ExportFormat::PngDir => {
             fs::create_dir(&destination)?;
             for (i, page) in project.pages.iter().enumerate() {
-                let (_, bytes, ext) = page_buffer(page, root, spec.format, preview)?;
-                fs::write(destination.join(entry_name(i, ext)), bytes)?;
+                let (name, bytes) = raster_payload(page, root, spec.format, preview, i, quality)?;
+                fs::write(destination.join(name), bytes)?;
             }
             if preview {
                 fs::write(
@@ -170,8 +205,8 @@ fn write_export(
             let options = zip::write::SimpleFileOptions::default()
                 .compression_method(zip::CompressionMethod::Stored);
             for (i, page) in project.pages.iter().enumerate() {
-                let (_, bytes, ext) = page_buffer(page, root, spec.format, false)?;
-                zip.start_file(entry_name(i, ext), options)
+                let (name, bytes) = raster_payload(page, root, spec.format, false, i, quality)?;
+                zip.start_file(name, options)
                     .map_err(|e| invalid(format!("CBZ write: {e}")))?;
                 zip.write_all(&bytes)?;
             }
@@ -180,11 +215,16 @@ fn write_export(
                 .sync_all()?;
         }
         ExportFormat::Pdf => {
-            let bytes = write_pdf(project, root)?;
+            let bytes = write_pdf(project, root, quality)?;
             fs::write(&destination, bytes)?;
         }
     }
     let report = verify_at(project, root, &destination, spec.format, preview)?;
+    if report.lossless_verified != quality.is_none() {
+        return Err(invalid(
+            "package encoding differs from requested export quality",
+        ));
+    }
     if spec.format == ExportFormat::PngDir {
         if spec.path.symlink_metadata().is_ok() {
             return Err(ColorizerError::Conflict("export destination exists".into()));
@@ -203,7 +243,7 @@ pub(crate) fn pdf_content(w: u32, h: u32) -> String {
     format!("q\n{w} 0 0 {h} 0 0 cm\n/Scan Do\nQ\n")
 }
 
-fn write_pdf(project: &Project, root: &WorkRoot) -> ColorizerResult<Vec<u8>> {
+fn write_pdf(project: &Project, root: &WorkRoot, quality: Option<u8>) -> ColorizerResult<Vec<u8>> {
     let mut pdf = Pdf::new();
     let (catalog, tree, info) = (Ref::new(1), Ref::new(2), Ref::new(3));
     let mut refs = Ref::new(4);
@@ -226,15 +266,24 @@ fn write_pdf(project: &Project, root: &WorkRoot) -> ColorizerResult<Vec<u8>> {
         out.resources().x_objects().pair(Name(b"Scan"), image_ref);
         out.finish();
         pdf.stream(content_ref, pdf_content(w, h).as_bytes());
-        let (rgb, alpha) = pdf_channels(&image);
-        let rgb = zlib(&rgb)?;
-        let alpha_ref = image.color().has_alpha().then(|| refs.bump());
+        let (rgb, alpha, depth, filter) = if let Some(q) = quality {
+            (jpeg(&image, q)?, Vec::new(), 8, Filter::DctDecode)
+        } else {
+            let (rgb, alpha) = pdf_channels(&image);
+            (
+                zlib(&rgb)?,
+                alpha,
+                i32::from(images::depth(&image)),
+                Filter::FlateDecode,
+            )
+        };
+        let alpha_ref = (quality.is_none() && image.color().has_alpha()).then(|| refs.bump());
         let mut stream = pdf.image_xobject(image_ref, &rgb);
         stream
             .width(w as i32)
             .height(h as i32)
-            .bits_per_component(i32::from(images::depth(&image)))
-            .filter(Filter::FlateDecode);
+            .bits_per_component(depth)
+            .filter(filter);
         stream.color_space().device_rgb();
         if let Some(id) = alpha_ref {
             stream.s_mask(id);
@@ -254,6 +303,38 @@ fn write_pdf(project: &Project, root: &WorkRoot) -> ColorizerResult<Vec<u8>> {
         }
     }
     Ok(pdf.finish())
+}
+
+fn raster_payload(
+    page: &Page,
+    root: &WorkRoot,
+    format: ExportFormat,
+    preview: bool,
+    index: usize,
+    quality: Option<u8>,
+) -> ColorizerResult<(String, Vec<u8>)> {
+    let (image, bytes, ext) = page_buffer(page, root, format, preview)?;
+    match quality {
+        Some(q) => Ok((format!("{:04}.jpg", index + 1), jpeg(&image, q)?)),
+        None => Ok((entry_name(index, ext), bytes)),
+    }
+}
+
+pub(crate) fn white_rgb(image: &DynamicImage) -> image::RgbImage {
+    let rgba = image.to_rgba16();
+    image::RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+        let [r, g, b, a] = rgba.get_pixel(x, y).0.map(u64::from);
+        let max = u64::from(u16::MAX);
+        image::Rgb([r, g, b].map(|c| ((c * a + max * (max - a) + max * 128) / (max * 257)) as u8))
+    })
+}
+
+fn jpeg(image: &DynamicImage, quality: u8) -> ColorizerResult<Vec<u8>> {
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality)
+        .encode_image(&white_rgb(image))
+        .map_err(|e| invalid(format!("JPEG encode: {e}")))?;
+    Ok(bytes)
 }
 
 fn zlib(bytes: &[u8]) -> ColorizerResult<Vec<u8>> {

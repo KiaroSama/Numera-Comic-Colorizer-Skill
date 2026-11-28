@@ -122,12 +122,19 @@ fn execute(command: Command) -> ColorizerResult<Value> {
             project,
             out,
             format,
-        } => cmd_export::export(&project, out, format, true),
+        } => cmd_export::export(
+            &project,
+            out,
+            format,
+            true,
+            colorizer_io::ExportQuality::Lossless,
+        ),
         Command::Export {
             project,
             out,
             format,
-        } => cmd_export::export(&project, out, format, false),
+            quality,
+        } => cmd_export::export(&project, out, format, false, quality.into()),
         Command::Batch { action } => cmd_workflow::batch(action),
         Command::Resume { project } | Command::Status { project } => {
             cmd_workflow::recovery(&project)

@@ -11,7 +11,7 @@ Colorize from the imported source. The Rust CLI owns local import, exchange vali
 
 ## Start or resume
 
-Get the source, output location and format (PNG folder, CBZ, or PDF), and any user-locked colors or approved references. Keep originals, working files, and exports separate. For an existing project, run `status` and `resume` before starting work. Run sequentially unless parallel mode is authorized for this workflow; [parallel coordination](references/parallel-workflow.md) governs workers and merges.
+Get the source, output location and format (page folder, CBZ, or raster PDF), and any user-locked colors or approved references. Use lossless delivery unless the user requests a JPEG quality level. Keep originals, working files, and exports separate. For an existing project, run `status` and `resume` before starting work. Run sequentially unless parallel mode is authorized for this workflow; [parallel coordination](references/parallel-workflow.md) governs workers and merges.
 
 PowerShell 7 example (replace the input and work paths):
 
@@ -34,9 +34,15 @@ Check each command's exit status before continuing. Use `--json` for machine out
 | 4 | Color Application Agent | Route requests to verified host capabilities or local input, ingest validated candidates, and locally compose from the source |
 | 5a | Adversarial Color & Preservation Reviewer | Open every full rendered page and required crop; record artifact-bound pass/fail receipts. Read-only on art, masks, and palettes |
 | 5b | Targeted Color Defect Repair Agent | Change only failed regions and affected dependencies within the repair budget. Return changed artifacts to 5a; never approve own repair |
-| 6 | Final Continuity & Delivery Agent | Verify current QA and review receipts, inspect continuity, and reopen the lossless package after export. Never waive failures |
+| 6 | Final Continuity & Delivery Agent | Verify current QA and review receipts, inspect continuity, and run `qa package` on the export. Never waive failures |
 
 [Workflow and prompts](references/multi-agent-workflow.md) defines the handoffs. When no repair is needed, record that 5b had no input. Do not claim independent review if the same agent performed separate role passes.
+
+## Delivery quality
+
+Use `export --quality lossless` (the default) for lossless PNG folders, CBZ, or Flate-compressed raster PDF. The optional pure Rust JPEG levels are `very-low` (50), `low` (68), `medium` (82), and `high` (92). They write `.jpg` pages in folders or CBZ, or `DCTDecode` raster streams in PDF. They affect only delivery files. Leave `work/originals/` and `work/rendered/` untouched. `preview` is a lossless PNG folder and has no `--quality` flag.
+
+Run `qa package` on the delivery. It detects the encoding and verifies exact decoded pixels for lossless exports (`lossless_verified: true`). For JPEG exports it checks page count, natural order, exact dimensions, valid decoding, and bounded RGB fidelity (`lossless_verified: false`). Report the result without claiming exact equality for JPEG.
 
 ## What blocks publication
 
