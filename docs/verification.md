@@ -8,12 +8,13 @@ The integrated workspace run on Windows 11 x64 with Rust `1.100.1` (`2026-11-28`
 | --- | --- | --- |
 | Format | `cargo fmt --all --check` | Exit 0 |
 | Lint | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0, zero warnings |
-| Tests | `cargo test --workspace --locked` | Exit 0: 77 passed, 0 failed, 1 ignored (opt-in debug timing harness) |
-| Policy | `cargo deny check` | Exit 0: advisories, bans, licenses, and sources passed |
+| Rustdoc | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` | Exit 0, zero warnings |
+| Tests | `cargo test --workspace --locked` | Exit 0: 79 passed, 0 failed, 1 ignored (opt-in debug timing harness) |
+| Policy | `cargo deny --locked check` | Exit 0: advisories, bans, licenses, and sources passed |
 | Advisories | `cargo audit --no-fetch` | Exit 0: zero vulnerabilities |
-| Static verify | `cargo run --locked -p xtask -- verify` | Exit 0: 5 manifests, 9 schemas, exchange pack, QA policy, signing metadata, 4-target graphs, 105 Rust files |
+| Static verify | `cargo run --locked -p xtask -- verify` | Exit 0: 5 manifests, 9 schemas, exchange pack, QA policy, signing metadata, 4-target graphs |
 | Offline acceptance | `cargo run --locked -p xtask -- evaluate --offline` | Exit 0: 38 passing probes, 1 pending live host (`A22`) |
-| Static security scan | `Semgrep 1.184.0` across 12 security-sensitive Rust files | Zero findings |
+| Static security scan | `Semgrep 1.184.0` on security-sensitive Rust files and workflows | Zero findings |
 
 | Crate | Passed | Coverage note |
 | --- | ---: | --- |
@@ -21,23 +22,73 @@ The integrated workspace run on Windows 11 x64 with Rust `1.100.1` (`2026-11-28`
 | `colorcore-rs` | 6/6 | Linear-light composition, smooth-field checks, and property tests for protected-pixel preservation |
 | `colorizer-gpu` | 2/2 | Parity suite passed in 1.10 s on an NVIDIA GeForce RTX 4070 Ti, DX12, driver `32.0.16.2124` (1 opt-in benchmark ignored by default) |
 | `colorizer-vision` | 8/8 | Synthetic protection masks, reference crops, and correspondence checks |
-| `colorizer-io` | 5/5 | Bounded image, archive, and PDF import, lossless PNG/CBZ/Flate-PDF export, and readback verification |
+| `colorizer-io` | 6/6 | Bounded image, archive, and PDF import, all 5 export quality tiers across PNG/CBZ/PDF, and readback verification |
 | `colorizer-host` | 10/10 | Offline exchange contract, A22 claimed digest and dimension checks, and real fixture hashes |
 | `colorizer-review` | 9/9 | All 15 QA defect codes, review packs, artifact-bound ledger, and A37 scoped palette invalidation |
-| `colorizer-install` | 8/8 | Transactional install, update, uninstall, rollback, and Revayat Comic coexistence |
-| `numera-comic-colorizer-cli` | 9/9 | 2 unit tests plus 7 binary integration tests across import, workflow, export, resume, A22, A35, A36, and A37 |
-| `xtask` | 3/3 | Packaging target mapping, verification checks, and offline acceptance harness |
+| `colorizer-install` | 8/8 | Transactional install, update, uninstall, rollback, private state lock directory, and Revayat Comic coexistence |
+| `numera-comic-colorizer-cli` | 10/10 | 2 unit tests plus 8 binary integration tests across import, workflow, export quality tiers, resume, A22, A35, A36, and A37 |
+| `xtask` | 3/3 | Packaging target mapping, verification checks, and offline plus live-results acceptance harness |
 
 The repository contains nine JSON schemas declaring Draft 2020-12, 15 QA defect codes, five plugin manifests, and one separate marketplace index.
 
 The GPU parity fixture used an 8 KiB tile budget. CPU and GPU preserved protected samples exactly in RGBA8 and RGBA16. Editable samples differed by at most one least-significant bit. See [performance](performance.md) for the separate debug timing run.
 
-## Pending: GitHub Actions and signing
+## GitHub Actions CI and security workflows
 
-- Record the exact commit SHA and run URLs for all four targets in [compatibility](compatibility.md) and for `Gitleaks / Gitleaks secret scan (push)`. A skipped scan does not pass.
-- Record the published `v1.0.0` tag and the `numera-signing` release run. Verify the four shipped archives and `SHA256SUMS` against their detached signatures with `openssl dgst -sha256 -verify`.
+Commit `3d17df1f3cd9172f877cdcd38e95e8f2a18a78b3` on `main` passed all 17 check runs on `2026-11-28` with zero open Code Scanning alerts:
 
-## Pending: canonical executable and optional host sample
+| Workflow | Check | Result |
+| --- | --- | --- |
+| `CI` (run `46096030644`) | Repository hygiene (pure Rust), Format/Clippy/Rustdoc, Schema/Manifest/Signing Integrity, Offline acceptance matrix (A01-A39), Rust workspace (`linux-x64`, `linux-arm64`, `windows-x64`, `windows-arm64`) | 8/8 `success` |
+| `Dependency Audit` (run `46096030858`) | RustSec vulnerability audit (`cargo-audit 0.23.0`), License and ban policy audit (`cargo-deny 0.22.2`) | 2/2 `success` |
+| `Gitleaks` (run `46096030655`) | `Gitleaks secret scan` on push (never skipped) | `success` |
+| `Semgrep` (run `46096030649`) | `Semgrep SAST (Rust & Workflows)` with SARIF upload | `success` (0 open alerts) |
+| `CodeQL` (run `46096030685`) | `Analyze (rust)`, `Analyze (actions)` (`extended` query suite) | 2/2 `success` |
+| `Dependabot` (runs `46096035485`, `46096036189`) | `.github/dependabot.yml` config validation plus Cargo and Actions updates | `success` |
 
-- Verify the signed `bin/numera-comic-colorizer.exe` extracted from the Windows x64 release archive and run `doctor --json` from that exact path.
-- Run `cargo run --locked -p xtask -- evaluate --live-results <manifest>` with an optional live host sample and record the actual result without changing the offline Rust core.
+Repository configurations for CodeRabbit (`.coderabbit.yaml`), Socket Security (`socket.yml`), PR dependency review (`.github/workflows/dependency-review.yml`), and `.github/FUNDING.yml` are tracked in the repository. GitHub Secret Scanning, Push Protection, Dependabot alerts and security updates, Private Vulnerability Reporting, and `delete_branch_on_merge` are enabled on the repository.
+
+## Signed `v1.0` four-target release
+
+Tag `v1.0` (`3d17df1f3cd9172f877cdcd38e95e8f2a18a78b3`) completed Release workflow run `46097097676` (5/5 jobs `success`) and tag-push Gitleaks run `46097097624` (`success`) on `2026-11-28`.
+
+The protected `numera-signing` environment signed all four 64-bit platform archives and `SHA256SUMS` with RSA-3072 SHA-256 detached signatures and published 17 assets to release `v1.0`:
+
+- `numera-comic-colorizer-1.0-windows-x64.zip` (`9,108,385` bytes) + `.sha256` + `.sig`
+- `numera-comic-colorizer-1.0-windows-arm64.zip` (`8,203,676` bytes) + `.sha256` + `.sig`
+- `numera-comic-colorizer-1.0-linux-x64.zip` (`8,665,024` bytes) + `.sha256` + `.sig`
+- `numera-comic-colorizer-1.0-linux-arm64.zip` (`7,917,306` bytes) + `.sha256` + `.sig`
+- `SHA256SUMS`, `SHA256SUMS.sig`, `publisher-key.pem`, `publisher-cert.pem`, and `publisher.json`
+
+Local verification downloaded the `windows-x64` release archive and signatures into a temporary folder, confirmed `publisher-key.pem` matched tracked `docs/signing/publisher.json`, verified `SHA256SUMS.sig` and `numera-comic-colorizer-1.0-windows-x64.zip.sig` with `openssl dgst -sha256 -verify` (`Verified OK`), confirmed a 1-byte tampered copy failed verification, matched SHA-256 `b90fee37bfad4d86b3be9d8849b4f0aff92c759c62d11c1fbe2d90bbb66b1d23`, and installed the single canonical executable at `bin/numera-comic-colorizer.exe` (SHA-256 `cda3ddbfc2831702e8dde7d31ea8b8356b317f6f81a7097bee6b0e9132df654d`).
+
+## Canonical binary and T12 end-to-end verification
+
+`bin/numera-comic-colorizer.exe doctor --json` reported `ok: true`, `schema_version: 1`, `network: false`, all seven codecs (`PNG`, `JPEG`, `WebP`, `TIFF`, `CBZ`, `CBR`, `PDF`), and hardware compute `Dx12` on `NVIDIA GeForce RTX 4070 Ti` with `fallback_reason: null`.
+
+Live optional host check (`Numera-Gen-mcp`, connection `default`, model `cx/gpt-6.2-sol`):
+
+- `generate_image` produced a verified `1536x1024` monochrome manga page (`output_id: e0707794-f03e-45d4-a88f-59fcd72bb279`, SHA-256 `4fb063f68ee554fb040b281c3236b556d4345345fcfa42a5ed8b00901b46d57b`).
+- `edit_image` on `cx/gpt-6.2-sol` returned upstream HTTP 400 (`upstream_terminal: failed`). No automatic retry or provider switch ran, matching the host contract.
+
+The signed `bin/numera-comic-colorizer.exe` binary then ran end to end on a two-page test chapter combining a colored cover (`p00001`, `128x128`) and a downscaled version of the generated manga page (`p00002`, `640x426`):
+
+- `import`, `references discover`, `palette propose`, `palette lock`, `masks build` (`1,531` regions), `masks revise`, `plan`, `jobs prepare`, `jobs begin-attempt`, and `jobs ingest` (`candidate_ready`) all passed.
+- `compose --device gpu --mode smooth-field` ran on `NVIDIA GeForce RTX 4070 Ti` (`Dx12`) in `769 ms` with `fallback_reason: null` and `protected_changed_pixels: 0`.
+- `qa check` passed on both pages (`hard_gate_failures: 0`, `protected_changed_pixels: 0`), and `qa verify-review` recorded `2` artifact-bound review entries.
+- `export` and `qa package` passed across every quality tier and format:
+
+| Output | Quality | Size (bytes) | `lossless_verified` |
+| --- | --- | ---: | --- |
+| `chapter-lossless.cbz` | `lossless` (default) | 378,180 | `true` |
+| `chapter-high.cbz` | `high` | 81,118 | `false` |
+| `chapter-medium.cbz` | `medium` | 58,666 | `false` |
+| `chapter-low.cbz` | `low` | 47,658 | `false` |
+| `chapter-very-low.cbz` | `very-low` | 40,264 | `false` |
+| `chapter-png` | `lossless` | 377,950 | `true` |
+| `chapter-lossless.pdf` | `lossless` | 225,251 | `true` |
+| `chapter-medium.pdf` | `medium` | 59,800 | `false` |
+
+- Misspelled `--quality loseless` failed with exit code `2` (`error: invalid value 'loseless' for '--quality <QUALITY>'`).
+- `cargo run --locked -p xtask -- evaluate --live-results <bundle>` passed with `counts: {"pass": 38, "pending_live_host": 1}` and `live.status: "pass"`. Case `A22` remains marked `pending_live_host` because live host edit attribution is outside local verification.
+- Structured UTC logs (`work/logs/run.log` and `work/logs/run.jsonl`, 29 lines each) recorded `[YYYY-MM-DD HH:mm:ss UTC]` entries with zero secret leakage.
