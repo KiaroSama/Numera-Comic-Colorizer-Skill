@@ -11,9 +11,8 @@ use colorizer_io::{
     verify_package,
 };
 use colorizer_ir::{
-    CapabilitySupport, ColorLayer, ColorMode, HostCapabilities, IngestOutcome, JobState, Project,
-    RelativeWorkPath, RenderJobRequest, RenderJobResult, SCHEMA_VERSION, Sha256Digest, WorkRoot,
-    load_project, load_project_unlocked,
+    ColorLayer, ColorMode, IngestOutcome, JobState, Project, RelativeWorkPath, RenderJobRequest,
+    RenderJobResult, Sha256Digest, WorkRoot, load_project, load_project_unlocked,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -298,15 +297,6 @@ fn host_ingestion(root: &WorkRoot, project: &Project) -> Result<()> {
     if load_project_unlocked(root)? != *project {
         return Err("project changed during evaluation".into());
     }
-    let caps: HostCapabilities = read_json(&local(root.path(), "host-capabilities.json")?)?;
-    require(
-        caps.schema_version == SCHEMA_VERSION
-            && !caps.tool_identity.trim().is_empty()
-            && !caps.schema_evidence.trim().is_empty()
-            && caps.observed_utc.ends_with('Z')
-            && caps.original_retrieval == CapabilitySupport::Supported,
-        "invalid host capability snapshot or original retrieval not supported",
-    )?;
     for entry in fs::read_dir(local(root.path(), "jobs")?)? {
         let name = entry?.file_name();
         if let Some(name) = name.to_str().filter(|name| name.ends_with(".json"))
@@ -314,7 +304,7 @@ fn host_ingestion(root: &WorkRoot, project: &Project) -> Result<()> {
             && let Ok(job) = read_json::<RenderJobRequest>(&file)
             && (name == format!("{}.json", job.render_job_id)
                 || name == format!("{}.request.json", job.render_job_id))
-            && verify_host_page(root, project, &caps, &job).is_ok()
+            && verify_host_page(root, project, &job).is_ok()
         {
             return Ok(());
         }
@@ -322,13 +312,8 @@ fn host_ingestion(root: &WorkRoot, project: &Project) -> Result<()> {
     Err("no successful, current host original receipt matches a rendered page".into())
 }
 
-fn verify_host_page(
-    root: &WorkRoot,
-    project: &Project,
-    caps: &HostCapabilities,
-    job: &RenderJobRequest,
-) -> Result<()> {
-    let receipt = colorizer_host::verify_render_ingestion(root, project, job, caps)?;
+fn verify_host_page(root: &WorkRoot, project: &Project, job: &RenderJobRequest) -> Result<()> {
+    let receipt = colorizer_host::verify_render_ingestion(root, project, job)?;
     let page = project
         .pages
         .iter()
@@ -541,7 +526,10 @@ fn raster_evidence(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use colorizer_ir::{ReviewLedger, ReviewMode, ValidatedCandidate, commit_project};
+    use colorizer_ir::{
+        CapabilitySupport, HostCapabilities, ReviewLedger, ReviewMode, ValidatedCandidate,
+        commit_project,
+    };
     use colorizer_review::{
         QaPolicy, ReviewPass, build_render_evidence, build_review_pack, check_page, layer_digest,
         record_review, review_entry, write_render_evidence,
@@ -552,7 +540,7 @@ mod tests {
         Ok(())
     }
 
-    fn live_fixture(base: &Path, host: bool) -> Result<(WorkRoot, RenderJobRequest)> {
+    fn live_fixture(base: &Path, host: bool) -> Result<(WorkRoot, RenderJobRequest, Project)> {
         let staging = base.join("fixture");
         colorizer_host::generate_exchange_examples(&staging)?;
         let fixture = WorkRoot::open(&staging)?;
@@ -562,6 +550,7 @@ mod tests {
             WorkRoot::create(base.join("offline"))?
         };
         let mut project = load_project(&fixture)?;
+        let before_review = project.clone();
         let job = read_json(&staging.join("request.json"))?;
         let candidate = if host {
             let result = read_json(&staging.join("result.json"))?;
@@ -686,7 +675,7 @@ mod tests {
                 "artifacts": [{ "path": render, "sha256": evidence.rendered_sha256, "width": w, "height": h }]
             }),
         )?;
-        Ok((root, job))
+        Ok((root, job, before_review))
     }
 
     fn assert_live(base: &Path, expected: &str) -> Result<()> {
@@ -704,9 +693,32 @@ mod tests {
     }
 
     #[test]
+    fn a22_keeps_passing_after_another_tool_starts() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (root, job, before_review) = live_fixture(temp.path(), true)?;
+        assert_live(temp.path(), "pass")?;
+        let mut tool_b: HostCapabilities = read_json(&root.path().join("host-capabilities.json"))?;
+        tool_b.tool_identity = "tool B".into();
+        tool_b.native_mask = CapabilitySupport::Supported;
+        let staging = temp.path().join("fixture");
+        let later = colorizer_host::prepare_jobs(
+            &before_review,
+            &root,
+            &tool_b,
+            &read_json(&staging.join("palette.json"))?,
+            &read_json(&staging.join("style.json"))?,
+            job.mode,
+        )?;
+        let later = later.first().ok_or("missing alternate host job")?;
+        assert_ne!(later.render_job_id, job.render_job_id);
+        colorizer_host::begin_attempt(&root, &later.render_job_id, &tool_b)?;
+        assert_live(temp.path(), "pass")
+    }
+
+    #[test]
     fn a22_requires_current_successful_original_ingestion() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let (root, job) = live_fixture(temp.path(), true)?;
+        let (root, job, _) = live_fixture(temp.path(), true)?;
         assert_live(temp.path(), "pass")?;
         let job_path = |suffix| {
             root.path()

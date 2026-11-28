@@ -10,7 +10,7 @@ The geometric protection checks have synthetic test coverage. Handwritten manga 
 
 Import stores `reading_direction` in `project.json`, keeps source order, and preserves spreads as single pages. Set `--reading-direction <ltr|rtl>` explicitly if the `ComicInfo.xml` metadata is absent or wrong.
 
-Supply `r` as a pixel array to maintain semantic region labels in a mask override, particularly when making pixels editable. To clear a false positive before review, set `allow_false_positive_removal: true` and supply `--reason` or a nonblank JSON `reason`. The correction can remove only untouched automatic protection. A prior label edit or correction does not lock the remaining automatic pixels. If a legacy manual revision lacks `auto_p_relpath`, the tool cannot reconstruct its provenance.
+Supply `r` as a pixel array to maintain semantic region labels in a mask override, particularly when making pixels editable. To clear a false positive before review, set `allow_false_positive_removal: true` and supply `--reason` or a nonblank JSON `reason`. The correction can remove only untouched automatic protection. A prior label edit or correction leaves the remaining automatic pixels eligible. `masks build` still refuses to overwrite confirmed or manually added protection after a semantic-only edit. Use `masks revise`. If a legacy manual revision lacks `auto_p_relpath`, the tool cannot reconstruct its provenance.
 
 `compose-v2` checks local shading at multiple scales and QA compares ink contrast against the allowed baseline. Visual review is still required for ambiguous art.
 
@@ -22,7 +22,11 @@ Use `lossless` when the recipient needs exact decoded pixels. `qa package` detec
 
 ## Archives and allocation limits
 
-Tests cover malformed CBR rejection and byte-exact import from real RAR4 store and WinRAR 7.23 RAR5 archives. The Rust reader does not call `unrar`. Import rejects incomplete chapters with unsupported page files rather than silently skipping them. An OS file lock protects import, and the next import can recover abandoned staging. PDF export preserves the source page's physical geometry, including the effective crop when one is present. `qa package` checks the geometry and raster placement. Export rasterizes the content; editable PDF vectors and text do not survive.
+Tests cover malformed CBR rejection and byte-exact import from real RAR4 store and WinRAR 7.23 RAR5 archives. The Rust reader does not call `unrar`. Import rejects incomplete chapters with unsupported page files by default. An OS file lock protects import, and the next import can recover abandoned staging.
+
+CBZ export keeps only the [ten supported `ComicInfo.xml` fields](compatibility.md#supported-formats), then regenerates `PageCount` and `BlackAndWhite=No`. Unsupported fields such as `Publisher` and XML comments do not survive export.
+
+PDF export preserves physical page geometry, including the effective crop. `qa package` checks the geometry and raster placement. Editable PDF vectors and text do not survive rasterization. For saved projects with `geometry_version < 2`, export and package verification compare the media box, rotation, and crop to the retained original. Matching cropped and uncropped pages still work. If the project omitted a direct or inherited `/CropBox`, both operations stop. Reimport the source and redo the masks and review.
 
 Unusual legacy RAR compression filters, encrypted headers, and split volumes remain untested.
 

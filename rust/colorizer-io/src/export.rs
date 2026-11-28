@@ -2,7 +2,7 @@ use crate::{
     images::{self, MAX_PAGE_BYTES, MAX_PIXELS, read_file},
     invalid, metadata,
     package::{PackageReport, verify_at},
-    pdf::export_transform,
+    pdf::{export_transform, verify_pdf_originals},
 };
 use colorizer_ir::{
     ColorizerError, ColorizerResult, Page, PageClassification, Project, RelativeWorkPath,
@@ -152,7 +152,11 @@ pub fn export_project(
     root: &WorkRoot,
     spec: &ExportSpec,
 ) -> ColorizerResult<PackageReport> {
-    colorizer_ir::verify_originals_immutable(root, project)?;
+    if spec.format == ExportFormat::Pdf {
+        verify_pdf_originals(root, project)?;
+    } else {
+        colorizer_ir::verify_originals_immutable(root, project)?;
+    }
     write_export(project, root, spec, false)
 }
 
@@ -257,11 +261,11 @@ fn write_pdf(project: &Project, root: &WorkRoot, quality: Option<u8>) -> Coloriz
     pdf.document_info(info)
         .producer(TextStr("Numera Comic Colorizer"));
     for (page, page_ref) in project.pages.iter().zip(pages) {
+        let geometry = export_transform(root, page)?;
         let (image, _, _) = page_buffer(page, root, ExportFormat::Pdf, false)?;
         let (w, h) = (image.width(), image.height());
         let image_ref = refs.bump();
         let content_ref = refs.bump();
-        let geometry = export_transform(page);
         let [mx0, my0, mx1, my1] = geometry.media_box;
         let [x0, y0, x1, y1] = geometry.effective_box();
         let mut out = pdf.page(page_ref);

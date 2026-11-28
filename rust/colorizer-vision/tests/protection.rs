@@ -306,6 +306,7 @@ fn semantic_only_edit_preserves_automatic_protection_provenance() {
 #[test]
 fn false_positive_removal_requires_an_unreviewed_proposal_and_reason() {
     let (root, mut page, masks, buffers) = correction_fixture("correction");
+    assert!(!has_confirmed_or_manual_protection(&page, &masks, &root).unwrap());
     let corrected = |mut mask: MaskBuffers, i: usize| {
         assert_ne!(mask.p[i], 0);
         mask.p[i] = 0;
@@ -348,6 +349,7 @@ fn false_positive_removal_requires_an_unreviewed_proposal_and_reason() {
     page.layer_rev = Some(2);
     let (next, buffers, _) =
         apply_mask_revision_with_options(&mut page, &masks, revised, &root, options).unwrap();
+    assert!(!has_confirmed_or_manual_protection(&page, &next, &root).unwrap());
     assert_eq!(next.revision, masks.revision + 1);
     assert_ne!(next.mask_sha256, masks.mask_sha256);
     assert_eq!(
@@ -408,6 +410,8 @@ fn manually_added_protection_cannot_be_removed() {
     buffers.a[pixel] = 0;
     buffers.r[pixel] = 0;
     let (next, mut buffers, _) = apply_mask_revision(&mut page, &masks, buffers, &root).unwrap();
+    assert!(!protection_reviewed(&page, &next, &root).unwrap());
+    assert!(has_confirmed_or_manual_protection(&page, &next, &root).unwrap());
     assert_eq!(
         load_auto_protection(&page, &next, &root).unwrap().unwrap()[pixel],
         0
@@ -424,6 +428,12 @@ fn manually_added_protection_cannot_be_removed() {
 #[test]
 fn ledger_confirmed_protection_stays_locked_after_semantic_edit() {
     let (root, mut page, masks, mut buffers) = correction_fixture("ledger-protection");
+    let pixel = buffers.e.iter().position(|&e| e != 0).unwrap();
+    buffers.p[pixel] = 255;
+    buffers.e[pixel] = 0;
+    buffers.a[pixel] = 0;
+    buffers.r[pixel] = 0;
+    let (masks, mut buffers, _) = apply_mask_revision(&mut page, &masks, buffers, &root).unwrap();
     let digest = &masks.mask_sha256;
     let ledger = ReviewLedger {
         schema_version: SCHEMA_VERSION,
@@ -467,6 +477,8 @@ fn ledger_confirmed_protection_stays_locked_after_semantic_edit() {
     }
     let (next, mut buffers, _) = apply_mask_revision(&mut page, &masks, buffers, &root).unwrap();
     assert!(!protection_reviewed(&page, &next, &root).unwrap());
+    assert!(has_confirmed_or_manual_protection(&page, &next, &root).unwrap());
+    assert_eq!(buffers.p[pixel], 255);
     buffers.p[FIRST_OUTLINE_PIXEL] = 0;
     assert!(matches!(
         apply_mask_revision_with_options(&mut page, &next, buffers, &root, CORRECTION),
@@ -492,6 +504,10 @@ fn automatic_protection_raster_must_match_the_bound_path_dimensions_and_digest()
     assert!(serde_json::from_value::<MaskSet>(serialized).is_err());
 
     image::GrayImage::new(1, 1).save(&path).unwrap();
+    assert!(matches!(
+        has_confirmed_or_manual_protection(&page, &masks, &root),
+        Err(ColorizerError::Validation(_))
+    ));
     assert!(matches!(
         apply_mask_revision(&mut page, &masks, buffers.clone(), &root),
         Err(ColorizerError::Validation(_))
@@ -561,14 +577,17 @@ fn legacy_protection_needs_matching_automatic_metadata() {
         std::fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
     };
     buffers.p[FIRST_OUTLINE_PIXEL] = 0;
+    assert!(has_confirmed_or_manual_protection(&page, &masks, &root).unwrap());
     for (automatic, hash) in [(false, &legacy_hash), (true, &original_hash)] {
         record(automatic, hash);
+        assert!(has_confirmed_or_manual_protection(&page, &masks, &root).unwrap());
         assert!(matches!(
             apply_mask_revision_with_options(&mut page, &masks, buffers.clone(), &root, CORRECTION),
             Err(ColorizerError::Conflict(message)) if message == "confirmed or unverified protection cannot be removed"
         ));
     }
     record(true, &legacy_hash);
+    assert!(!has_confirmed_or_manual_protection(&page, &masks, &root).unwrap());
     let (next, buffers, _) =
         apply_mask_revision_with_options(&mut page, &masks, buffers, &root, CORRECTION).unwrap();
     assert_eq!(

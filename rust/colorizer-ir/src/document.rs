@@ -4,6 +4,8 @@ use std::collections::BTreeSet;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub const SCHEMA_VERSION: u32 = 1;
+/// PDF imports at this geometry version record whether the original page has a crop box.
+pub const PDF_GEOMETRY_VERSION: u32 = 2;
 
 pub(crate) const fn default_schema_version() -> u32 {
     SCHEMA_VERSION
@@ -76,8 +78,15 @@ pub enum ProjectStatus {
     Completed,
 }
 
+// Keep old project journal payloads byte-identical when reserialized.
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PdfTransform {
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub geometry_version: u32,
     pub dpi: f32,
     pub media_box: [f32; 4],
     #[serde(default, skip_serializing_if = "Option::is_none")]

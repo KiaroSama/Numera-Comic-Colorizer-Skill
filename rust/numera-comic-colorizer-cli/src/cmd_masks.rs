@@ -134,7 +134,22 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
     let root = open(project_path)?;
     let lock = root.lock()?;
     let mut p = load_project_unlocked(&root)?;
-    let ids: Vec<_> = pages(&p, selected)?
+    let selected_pages = pages(&p, selected)?;
+    if matches!(action, Masks::Build { .. }) {
+        for &page in &selected_pages {
+            if page.mask_rev.is_none() {
+                continue;
+            }
+            let (current, _, _) = load(&root, page)?;
+            if colorizer_vision::has_confirmed_or_manual_protection(page, &current, &root)? {
+                return Err(ColorizerError::Conflict(format!(
+                    "page {} has confirmed or manual protection, or its protection provenance is unverified; use `masks revise` instead of `masks build`",
+                    page.page_id
+                )));
+            }
+        }
+    }
+    let ids: Vec<_> = selected_pages
         .into_iter()
         .map(|p| p.page_id.clone())
         .collect();
@@ -189,14 +204,6 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
             )?;
             (m, b, regions, Some((r, o.regions, removed)))
         } else {
-            if page.mask_rev.is_some() {
-                let (current, _, _) = load(&root, page)?;
-                if colorizer_vision::protection_reviewed(page, &current, &root)? {
-                    return Err(ColorizerError::Conflict(
-                        "cannot rebuild reviewed protection".into(),
-                    ));
-                }
-            }
             let (m, b, r) = colorizer_vision::build_masks(page, &img, &policy, &root)?;
             page.mask_rev = Some(m.revision);
             page.invalidate_color();

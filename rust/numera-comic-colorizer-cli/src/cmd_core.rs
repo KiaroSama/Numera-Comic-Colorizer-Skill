@@ -4,7 +4,7 @@ use colorizer_ir::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::{Path, PathBuf},
 };
 
@@ -33,17 +33,26 @@ fn record_search_round(
     receipt_id: String,
     submission_sha256: Sha256Digest,
 ) -> ColorizerResult<()> {
-    let matching = |r: &&SearchRound| r.character_id == character_id && r.state_id == state_id;
-    let mut prior = rounds.iter().filter(matching);
-    if let Some(receipt) = prior.find(|r| r.receipt_id == receipt_id) {
-        if receipt.submission_sha256 == submission_sha256 {
-            return Ok(());
+    let mut completed = 0;
+    let mut replay = false;
+    for round in rounds.iter() {
+        let same_target = round.character_id == character_id && round.state_id == state_id;
+        if same_target {
+            completed += 1;
         }
-        return Err(ColorizerError::Conflict(
-            "search round ID already has different evidence".into(),
-        ));
+        if round.receipt_id == receipt_id {
+            if !same_target {
+                return Err(ColorizerError::Conflict(
+                    "search round ID already belongs to a different character or state".into(),
+                ));
+            }
+            replay = true;
+        }
     }
-    if rounds.iter().filter(matching).count() >= MAX_SEARCH_ROUNDS {
+    if replay {
+        return Ok(());
+    }
+    if completed >= MAX_SEARCH_ROUNDS {
         return Err(ColorizerError::BudgetExhausted(format!(
             "reference search rounds for {character_id}:{state_id}"
         )));
@@ -129,24 +138,32 @@ pub(crate) fn references(action: References) -> ColorizerResult<Value> {
     let p = load_project_unlocked(&root)?;
     let mut bank: ReferenceBankFile =
         optional(&path(&root, "references/bank.json")?)?.unwrap_or_default();
-    let mut rounds: Vec<SearchRound> = optional(&path(&root, SEARCH_ROUNDS)?)?.unwrap_or_default();
     let mut briefs = Vec::new();
-    let ingest = matches!(action, References::Ingest { .. });
-    let mut explicit = None;
-    let submission = match action {
+    let (submission, explicit) = match action {
         References::Ingest {
             manifest,
             record_search_round,
             search_round_id,
             ..
         } => {
-            if let (Some(key), Some(id)) = (record_search_round, search_round_id) {
-                let (character, state) = key.split_once(':').unwrap_or((&key, "default"));
-                explicit = Some((search_key(character, state)?, PageId::new(id)?.to_string()));
-            }
-            read(&manifest)?
+            let explicit = match (record_search_round, search_round_id) {
+                (Some(key), Some(id)) => {
+                    let (character, state) = key.split_once(':').unwrap_or((&key, "default"));
+                    Some((search_key(character, state)?, PageId::new(id)?.to_string()))
+                }
+                (None, None) => None,
+                (None, Some(_)) => {
+                    return Err(invalid("--search-round-id requires --record-search-round"));
+                }
+                (Some(_), None) => {
+                    return Err(invalid("--record-search-round requires --search-round-id"));
+                }
+            };
+            (read(&manifest)?, explicit)
         }
         References::Discover { .. } => {
+            let rounds: Vec<SearchRound> =
+                optional(&path(&root, SEARCH_ROUNDS)?)?.unwrap_or_default();
             let mut records = Vec::new();
             for page in &p.pages {
                 if page.classification == PageClassification::Monochrome {
@@ -200,53 +217,38 @@ pub(crate) fn references(action: References) -> ColorizerResult<Value> {
                     .map(|c| (c.character_id, c.state_id))
                     .collect();
                 let mut counts = BTreeMap::<_, u8>::new();
-                for round in &rounds {
+                for round in rounds {
                     let count = counts
-                        .entry((round.character_id.clone(), round.state_id.clone()))
+                        .entry((round.character_id, round.state_id))
                         .or_default();
                     *count = count.saturating_add(1);
                 }
                 briefs = build_search_briefs(&unresolved, &counts);
             }
-            ReferenceSubmission {
-                schema_version: SCHEMA_VERSION,
-                records,
-            }
+            (
+                ReferenceSubmission {
+                    schema_version: SCHEMA_VERSION,
+                    records,
+                },
+                None,
+            )
         }
     };
     let added = ingest_references(&root, &mut bank, &submission)?;
-    if ingest {
+    for record in &added {
+        if let Some(character) = &record.character_id {
+            PageId::new(character.as_str())?;
+        }
+        if let Some(state) = &record.state_id {
+            PageId::new(state.as_str())?;
+        }
+    }
+    if let Some((key, id)) = explicit {
+        let mut rounds: Vec<SearchRound> =
+            optional(&path(&root, SEARCH_ROUNDS)?)?.unwrap_or_default();
         let initial = rounds.len();
         let digest = Sha256Digest::from_bytes(&serde_json::to_vec(&submission)?);
-        let targets = added
-            .iter()
-            .filter_map(|record| {
-                record.character_id.as_deref().map(|character| {
-                    search_key(character, record.state_id.as_deref().unwrap_or("default"))
-                })
-            })
-            .collect::<ColorizerResult<BTreeSet<_>>>()?;
-        if let Some((key, id)) = &explicit {
-            let already_recorded = !submission.records.is_empty()
-                && rounds.iter().any(|r| {
-                    r.character_id == key.0 && r.state_id == key.1 && r.submission_sha256 == digest
-                });
-            if !already_recorded
-                || rounds
-                    .iter()
-                    .any(|r| r.character_id == key.0 && r.state_id == key.1 && r.receipt_id == *id)
-            {
-                record_search_round(&mut rounds, key.clone(), id.clone(), digest.clone())?;
-            }
-        }
-        for key in targets {
-            if explicit
-                .as_ref()
-                .is_none_or(|(explicit, _)| *explicit != key)
-            {
-                record_search_round(&mut rounds, key, digest.to_string(), digest.clone())?;
-            }
-        }
+        record_search_round(&mut rounds, key, id, digest)?;
         if rounds.len() != initial {
             // Write receipts first so retry can finish a bank update without spending again.
             crate::files::json(&root, SEARCH_ROUNDS, &rounds)?;

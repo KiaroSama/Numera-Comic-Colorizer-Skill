@@ -10,5 +10,15 @@ pub mod references;
 pub mod regions;
 
 pub use {
-    classify::*, correspondence::*, crops::*, detect::*, masks::*, references::*, regions::*,
+    classify::*,
+    correspondence::*,
+    crops::*,
+    detect::*,
+    masks::{
+        MaskBuffers, MaskRevisionOptions, ProtectionPolicy, apply_mask_revision,
+        apply_mask_revision_with_options, build_masks, has_confirmed_or_manual_protection,
+        load_auto_protection, protection_reviewed, render_mask_overlay_png, validate_masks,
+    },
+    references::*,
+    regions::*,
 };

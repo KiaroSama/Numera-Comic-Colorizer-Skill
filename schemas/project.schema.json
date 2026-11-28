@@ -198,6 +198,7 @@
         "scale_y"
       ],
       "properties": {
+        "geometry_version": { "type": "integer", "minimum": 0 },
         "dpi": {
           "type": "number",
           "exclusiveMinimum": 0

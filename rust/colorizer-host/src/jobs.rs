@@ -292,6 +292,25 @@ pub(crate) fn stale_job_context(
     })
 }
 
+pub(crate) fn validate_attempt_route(
+    root: &WorkRoot,
+    job: &RenderJobRequest,
+    caps: &HostCapabilities,
+) -> ColorizerResult<()> {
+    let route = select_capability_route(caps, job.mode, job.references.len())?;
+    let job_id = &job.render_job_id;
+    let prompt: PromptPack = read_json(&path(root, format!("jobs/{job_id}.prompt.json"))?)?;
+    if route != prompt.route
+        || prompt.prompt != job.prompt_text
+        || prompt.forbidden_changes != job.forbidden_changes
+    {
+        return Err(ColorizerError::Conflict(
+            "host route changed; prepare a new job".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub fn begin_attempt(
     root: &WorkRoot,
     job_id: &str,
@@ -305,16 +324,7 @@ pub fn begin_attempt(
         return Err(error);
     }
     let mut history = read_history(root, &job)?;
-    let route = select_capability_route(caps, job.mode, job.references.len())?;
-    let prompt: PromptPack = read_json(&path(root, format!("jobs/{job_id}.prompt.json"))?)?;
-    if route != prompt.route
-        || prompt.prompt != job.prompt_text
-        || prompt.forbidden_changes != job.forbidden_changes
-    {
-        return Err(ColorizerError::Conflict(
-            "host route changed; prepare a new job".into(),
-        ));
-    }
+    validate_attempt_route(root, &job, caps)?;
     let attempt = RenderAttempt::begin(
         &job,
         format!("attempt-{:04}", history.len() + 1),

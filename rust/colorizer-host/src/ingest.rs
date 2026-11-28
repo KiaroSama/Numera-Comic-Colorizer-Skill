@@ -1,5 +1,8 @@
 use crate::{
-    jobs::{history_path, read_history, read_request, stale_job_context, validate_job_source},
+    jobs::{
+        history_path, read_history, read_request, stale_job_context, validate_attempt_route,
+        validate_job_source,
+    },
     store::*,
 };
 use colorizer_ir::*;
@@ -237,12 +240,12 @@ pub fn load_eligible_candidate(
             })
     }))
 }
-/// Verify the successful original used by a current render. Hold the workspace lock.
+/// Verify the successful original used by a current render against its attempt's capabilities.
+/// Hold the workspace lock.
 pub fn verify_render_ingestion(
     root: &WorkRoot,
     project: &Project,
     job: &RenderJobRequest,
-    capabilities: &HostCapabilities,
 ) -> ColorizerResult<ValidatedCandidate> {
     job.validate()?;
     let job_id = &job.render_job_id;
@@ -256,11 +259,9 @@ pub fn verify_render_ingestion(
         .ok_or_else(|| ColorizerError::MissingArtifact("host attempt".into()))?;
     let mut state = JobState::AwaitingHostRender;
     let mut succeeded = false;
-    if attempt.capabilities != *capabilities
-        || attempt.events.first().is_none_or(|e| e.state != state)
-    {
+    if attempt.events.first().is_none_or(|e| e.state != state) {
         return Err(ColorizerError::Conflict(
-            "host attempt capability or intent mismatch".into(),
+            "host attempt intent mismatch".into(),
         ));
     }
     for event in &attempt.events[1..] {
@@ -287,6 +288,17 @@ pub fn verify_render_ingestion(
             "no successful host attempt".into(),
         ));
     }
+    let caps = &attempt.capabilities;
+    if caps.tool_identity.trim().is_empty()
+        || caps.schema_evidence.trim().is_empty()
+        || !caps.observed_utc.ends_with('Z')
+        || caps.original_retrieval != CapabilitySupport::Supported
+    {
+        return Err(ColorizerError::Validation(
+            "invalid host capability snapshot or original retrieval not supported".into(),
+        ));
+    }
+    validate_attempt_route(root, job, caps)?;
     let active: Option<ValidatedCandidate> = optional_json(&candidate_path(root, job_id)?)?;
     let archived: Option<ValidatedCandidate> =
         optional_json(&attempt_candidate_path(root, job_id, &attempt.attempt_id)?)?;

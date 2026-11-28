@@ -5,7 +5,9 @@ use colorizer_io::{
     ExportFormat, ExportSpec, ImportOptions, InputSpec, export_project, import_project,
     verify_package,
 };
-use colorizer_ir::{Project, WorkRoot, load_project};
+use colorizer_ir::{
+    ColorizerError, PDF_GEOMETRY_VERSION, Project, WorkRoot, commit_project, load_project,
+};
 use image::{DynamicImage, ImageFormat};
 use lopdf::{Document, Object};
 use pdf_writer::{Content, Finish, Pdf, Rect, Ref};
@@ -25,7 +27,7 @@ const COMIC_INFO: &str = r#"<?xml version="1.0" encoding="utf-8"?>
   <Manga>YesAndRightToLeft</Manga>
 </ComicInfo>"#;
 
-fn cropped_pdf(path: &Path, origin: (f32, f32), rotation: i32, inherited: bool) {
+fn source_pdf(path: &Path, origin: (f32, f32), rotation: i32, inherited: bool, cropped: bool) {
     let (x, y) = origin;
     let (x0, y0, x1, y1) = (x + 18.0, y + 27.0, x + 90.0, y + 135.0);
     let crop = Rect::new(x0, y0, x1, y1);
@@ -36,7 +38,9 @@ fn cropped_pdf(path: &Path, origin: (f32, f32), rotation: i32, inherited: bool) 
     tree_node.kids([page]).count(1);
     if inherited {
         tree_node.media_box(Rect::new(x, y, x + 144.0, y + 216.0));
-        tree_node.pair(pdf_writer::Name(b"CropBox"), crop);
+        if cropped {
+            tree_node.pair(pdf_writer::Name(b"CropBox"), crop);
+        }
         tree_node.pair(pdf_writer::Name(b"Rotate"), rotation);
     }
     tree_node.finish();
@@ -49,8 +53,10 @@ fn cropped_pdf(path: &Path, origin: (f32, f32), rotation: i32, inherited: bool) 
     if !inherited {
         page_node
             .media_box(Rect::new(x, y, x + 144.0, y + 216.0))
-            .crop_box(crop)
             .rotate(rotation);
+        if cropped {
+            page_node.crop_box(crop);
+        }
     }
     page_node.finish();
     let mut art = Content::new();
@@ -90,7 +96,7 @@ fn cropped_pdf_round_trip_keeps_size_and_corner() {
     .into_iter()
     .enumerate()
     {
-        cropped_pdf(&input, origin, rotation, inherited);
+        source_pdf(&input, origin, rotation, inherited, true);
         let root = WorkRoot::create(temp.path().join(format!("input-{i}"))).unwrap();
         let source = import_pdf(&input, dpi, &root);
         let output = temp.path().join(format!("output-{i}.pdf"));
@@ -141,7 +147,7 @@ fn pdf_verifier_rejects_changed_crop_or_scale_with_same_image() {
     let temp = tempfile::tempdir().unwrap();
     let root = WorkRoot::create(temp.path()).unwrap();
     let input = temp.path().join("source.pdf");
-    cropped_pdf(&input, (0.0, 0.0), 0, true);
+    source_pdf(&input, (0.0, 0.0), 0, true, true);
     let project = import_pdf(&input, 144.0, &root);
     let output = temp.path().join("output.pdf");
     export_project(
@@ -177,6 +183,144 @@ fn pdf_verifier_rejects_changed_crop_or_scale_with_same_image() {
         let error = verify_package(&project, &root, &path).unwrap_err();
         let expected = if change_crop { "crop box" } else { "placement" };
         assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
+fn save_legacy_pdf_project(root: &WorkRoot, mut project: Project) -> Project {
+    for page in &mut project.pages {
+        let transform = page.pdf_transform.as_mut().unwrap();
+        assert_eq!(transform.geometry_version, PDF_GEOMETRY_VERSION);
+        transform.geometry_version = 0;
+    }
+    commit_project(root, &project).unwrap();
+    let saved = fs::read_to_string(root.path().join("project.json")).unwrap();
+    assert!(!saved.contains("\"geometry_version\""));
+    let saved = load_project(root).unwrap();
+    assert!(
+        saved
+            .pages
+            .iter()
+            .all(|page| page.pdf_transform.as_ref().unwrap().geometry_version == 0)
+    );
+    saved
+}
+
+fn assert_legacy_pdf_reimport(error: ColorizerError, cause: &str) {
+    assert!(matches!(&error, ColorizerError::Validation(_)), "{error}");
+    let message = error.to_string();
+    assert!(
+        message.contains(cause) && message.contains("reimport"),
+        "{error}"
+    );
+}
+
+#[test]
+fn legacy_cropped_pdf_refuses_export_and_package_verification() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("source.pdf");
+    for inherited in [false, true] {
+        source_pdf(&input, (0.0, 0.0), 0, inherited, true);
+        let root = WorkRoot::create(temp.path().join(format!("work-{inherited}"))).unwrap();
+        let mut pre_fix = import_pdf(&input, 144.0, &root);
+        let stretched = temp.path().join(format!("stretched-{inherited}.pdf"));
+        // Recreate the old placement: the cropped raster fills the entire media box.
+        pre_fix.pages[0].pdf_transform.as_mut().unwrap().crop_box = None;
+        export_project(
+            &pre_fix,
+            &root,
+            &ExportSpec::new(ExportFormat::Pdf, &stretched),
+        )
+        .unwrap();
+        let legacy = save_legacy_pdf_project(&root, pre_fix);
+        let output = temp.path().join(format!("blocked-{inherited}.pdf"));
+        let spec = ExportSpec::new(ExportFormat::Pdf, &output);
+        assert_legacy_pdf_reimport(
+            export_project(&legacy, &root, &spec).unwrap_err(),
+            "/CropBox",
+        );
+        assert!(!output.exists());
+        assert_legacy_pdf_reimport(
+            verify_package(&legacy, &root, &stretched).unwrap_err(),
+            "/CropBox",
+        );
+    }
+}
+
+#[test]
+fn legacy_uncropped_pdf_exports_and_verifies_losslessly() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = WorkRoot::create(temp.path()).unwrap();
+    let input = temp.path().join("source.pdf");
+    source_pdf(&input, (-33.0, 12.0), 90, true, false);
+    let project = import_pdf(&input, 72.0, &root);
+    let legacy = save_legacy_pdf_project(&root, project);
+    let output = temp.path().join("output.pdf");
+    let spec = ExportSpec::new(ExportFormat::Pdf, &output);
+    let exported = export_project(&legacy, &root, &spec).unwrap();
+    let verified = verify_package(&legacy, &root, &output).unwrap();
+    assert!(exported.lossless_verified);
+    assert!(verified.lossless_verified);
+}
+
+#[test]
+fn unversioned_pdf_with_recorded_crop_requires_matching_geometry() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = WorkRoot::create(temp.path()).unwrap();
+    let input = temp.path().join("source.pdf");
+    source_pdf(&input, (-33.0, 12.0), 90, true, true);
+    let project = import_pdf(&input, 72.0, &root);
+    let legacy = save_legacy_pdf_project(&root, project);
+    let output = temp.path().join("output.pdf");
+    let spec = ExportSpec::new(ExportFormat::Pdf, &output);
+    let exported = export_project(&legacy, &root, &spec).unwrap();
+    let verified = verify_package(&legacy, &root, &output).unwrap();
+    assert!(exported.lossless_verified);
+    assert!(verified.lossless_verified);
+
+    let blocked = ExportSpec::new(ExportFormat::Pdf, temp.path().join("blocked.pdf"));
+    let original = legacy.pages[0].pdf_transform.as_ref().unwrap();
+    let mut media = original.clone();
+    media.media_box[0] -= 1.0;
+    let mut rotation = original.clone();
+    rotation.rotation_deg = 0;
+    let mut crop = original.clone();
+    crop.crop_box.as_mut().unwrap()[0] += 1.0;
+    let mut mismatch = legacy;
+    for transform in [media, rotation, crop] {
+        mismatch.pages[0].pdf_transform = Some(transform);
+        let cause = "legacy PDF geometry mismatch";
+        let export_error = export_project(&mismatch, &root, &blocked).unwrap_err();
+        let verify_error = verify_package(&mismatch, &root, &output).unwrap_err();
+        assert_legacy_pdf_reimport(export_error, cause);
+        assert_legacy_pdf_reimport(verify_error, cause);
+    }
+}
+
+#[test]
+fn legacy_pdf_missing_or_unreadable_original_requires_reimport() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = WorkRoot::create(temp.path()).unwrap();
+    let input = temp.path().join("source.pdf");
+    source_pdf(&input, (0.0, 0.0), 0, false, false);
+    let project = import_pdf(&input, 72.0, &root);
+    let package = temp.path().join("package.pdf");
+    export_project(
+        &project,
+        &root,
+        &ExportSpec::new(ExportFormat::Pdf, &package),
+    )
+    .unwrap();
+    let legacy = save_legacy_pdf_project(&root, project);
+    let original = root.resolve(&legacy.pages[0].original_relpath).unwrap();
+    fs::remove_file(&original).unwrap();
+    let spec = ExportSpec::new(ExportFormat::Pdf, temp.path().join("blocked.pdf"));
+    let cause = "retained original PDF is missing or unreadable";
+    for replace_with_directory in [false, true] {
+        if replace_with_directory {
+            fs::create_dir(&original).unwrap();
+        }
+        assert_legacy_pdf_reimport(export_project(&legacy, &root, &spec).unwrap_err(), cause);
+        assert_legacy_pdf_reimport(verify_package(&legacy, &root, &package).unwrap_err(), cause);
     }
 }
 

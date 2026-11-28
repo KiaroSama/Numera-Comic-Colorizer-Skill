@@ -29,9 +29,13 @@ Import and export support black-and-white and mixed-color manga, manhwa, manhua,
 
 `export --quality` defaults to `lossless`. The pure Rust JPEG encoder uses quality 50 for `very-low`, 68 for `low`, 82 for `medium`, and 92 for `high`. Compression affects delivery files only; `work/originals/` and `work/rendered/` remain untouched. Lossless CBZ can preserve original bytes for eligible, already-colored pages. A PDF export contains raster pages; it does not recreate the original vector objects or text layer.
 
-CBZ, CBR, and folder imports read `ComicInfo.xml` when present. `<Manga>YesAndRightToLeft</Manga>` sets right-to-left unless you pass `--reading-direction ltr` or `--reading-direction rtl`. CBZ export writes chapter metadata with `<BlackAndWhite>No</BlackAndWhite>` and the delivered `<PageCount>`.
+CBZ, CBR, and folder imports read `ComicInfo.xml` when present. The ten fields supported through CBZ export are `Title`, `Series`, `Number`, `Volume`, `Summary`, `Writer`, `Penciller`, `Colorist`, `LanguageISO`, and `Manga`. Export regenerates `PageCount` from the delivery and writes `BlackAndWhite=No` when it emits `ComicInfo.xml`. It drops unsupported fields such as `Publisher` and XML comments.
+
+`<Manga>YesAndRightToLeft</Manga>` sets right-to-left unless you pass `--reading-direction ltr` or `--reading-direction rtl`. Export updates `Manga` to reflect that choice.
 
 `qa package` detects the encoding. It requires exact decoded pixels for lossless deliveries (`lossless_verified: true`). For JPEG deliveries it checks page count, natural order, exact dimensions, valid decoding, and bounded RGB fidelity (`lossless_verified: false`). It checks CBZ metadata and verifies that cropped PDF rasters occupy the effective visible page rectangle. `preview` remains a lossless PNG directory with no quality flag.
+
+For saved PDF projects with `geometry_version < 2`, PDF export and package verification check the retained original. A missing version counts as `0`. Uncropped pre-`v1.0.2` pages and cropped `v1.0.2` pages without a version still work when the saved `/MediaBox`, rotation, and effective `/CropBox` (if any) match. Both boxes are compared within 0.001 PDF points. If the original has a direct or inherited `/CropBox` that the project did not record, both operations stop and ask you to reimport. Reimport is also needed if the original is missing or unreadable, or any saved geometry differs. Redo the page masks and review after reimporting.
 
 ## Host packages
 

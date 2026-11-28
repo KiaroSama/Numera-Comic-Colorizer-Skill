@@ -27,7 +27,6 @@ pub fn verify_package(
     path: &Path,
 ) -> ColorizerResult<PackageReport> {
     project.validate()?;
-    colorizer_ir::verify_originals_immutable(root, project)?;
     let format = if path.is_dir() {
         ExportFormat::PngDir
     } else {
@@ -46,6 +45,11 @@ pub fn verify_package(
             }
         }
     };
+    if format == ExportFormat::Pdf {
+        pdf::verify_pdf_originals(root, project)?;
+    } else {
+        colorizer_ir::verify_originals_immutable(root, project)?;
+    }
     verify_at(project, root, path, format, false)
 }
 
@@ -323,6 +327,7 @@ fn verify_pdf(project: &Project, root: &WorkRoot, path: &Path) -> ColorizerResul
     same_count(ids.len(), project.pages.len())?;
     for (i, id) in ids.into_iter().enumerate() {
         let page = &project.pages[i];
+        let geometry = pdf::export_transform(root, page)?;
         let (expected, _, _) = page_buffer(page, root, ExportFormat::Pdf, false)?;
         let d = pdf_get(doc.get_dictionary(id))?;
         exact_keys(
@@ -337,7 +342,6 @@ fn verify_pdf(project: &Project, root: &WorkRoot, path: &Path) -> ColorizerResul
                 b"Resources",
             ],
         )?;
-        let geometry = pdf::export_transform(page);
         let actual = pdf::read_transform(&doc, d, geometry.dpi)?;
         if !matches_points(&actual.media_box, &geometry.media_box) {
             return Err(invalid(format!(

@@ -2,11 +2,59 @@
 mod flow;
 mod support;
 
-use colorizer_ir::{ReferenceBankFile, Sha256Digest};
+use colorizer_ir::{
+    ColorizerError, ReferenceBankFile, ReferenceSourceType, SCHEMA_VERSION, Sha256Digest,
+};
 use flow::{Flow, write};
+use numera_comic_colorizer_cli::cli::{Cli, Command, References};
 use serde_json::{Value, json};
 use std::fs;
-use support::read;
+use support::{read, run};
+
+fn reference_manifest(f: &Flow, id: &str, tone: u8, source_type: ReferenceSourceType) -> String {
+    let relative = format!("references/{id}.png");
+    let image = f.work.join(&relative);
+    image::RgbImage::from_pixel(8, 8, image::Rgb([235, 122, tone]))
+        .save(&image)
+        .unwrap();
+    let manifest = format!("{id}.json");
+    write(
+        f.temp.path().join(&manifest),
+        &json!({"schema_version": SCHEMA_VERSION, "records": [{
+            "ref_id": id,
+            "local_relpath": relative,
+            "sha256": Sha256Digest::from_file(&image).unwrap(),
+            "source_type": source_type,
+            "priority": source_type.priority(),
+            "retrieved_utc": "2026-11-29T00:00:00Z",
+            "crop_rect": [0, 0, 8, 8],
+            "character_id": "character-1",
+            "state_id": "default",
+            "status": "approved"
+        }]}),
+    );
+    manifest
+}
+
+fn search_args<'a>(
+    project: &'a str,
+    manifest: &'a str,
+    target: &'a str,
+    id: &'a str,
+) -> [&'a str; 10] {
+    [
+        "references",
+        "ingest",
+        "--project",
+        project,
+        "--manifest",
+        manifest,
+        "--record-search-round",
+        target,
+        "--search-round-id",
+        id,
+    ]
+}
 
 #[test]
 fn completed_search_submissions_survive_replay_and_planning() {
@@ -23,55 +71,165 @@ fn completed_search_submissions_survive_replay_and_planning() {
     assert_eq!(plan()["search_briefs"][0]["round"], 1);
     assert!(!path.exists());
 
-    let bank: ReferenceBankFile = read(f.work.join("references/bank.json"));
-    let mut record = serde_json::to_value(&bank.records[0]).unwrap();
-    let relpath = "references/new-reference.png";
-    image::RgbImage::from_pixel(8, 8, image::Rgb([235, 122, 42]))
-        .save(f.work.join(relpath))
-        .unwrap();
-    record["local_relpath"] = json!(relpath);
-    record["ref_id"] = json!("new-reference");
-    record["sha256"] = json!(Sha256Digest::from_file(f.work.join(relpath)).unwrap());
-    record["character_id"] = json!("character-1");
-    record["state_id"] = json!("default");
-    write(
-        f.temp.path().join("batch.json"),
-        &json!({"schema_version": 1, "records": [record]}),
+    let batch_a = reference_manifest(&f, "official-a", 42, ReferenceSourceType::OfficialMaterial);
+    let batch_b = reference_manifest(&f, "official-b", 43, ReferenceSourceType::OfficialMaterial);
+    let submit = |manifest: &str, id: &str| f.ok(search_args(p, manifest, "character-1", id));
+    assert_eq!(
+        submit(&batch_a, "completed-1")["added"][0]["ref_id"],
+        "official-a"
     );
-    let manifest = |file| f.ok(["references", "ingest", "--project", p, "--manifest", file]);
-    assert_eq!(manifest("batch.json")["added"].as_array().unwrap().len(), 1);
     let first = fs::read(&path).unwrap();
+    let receipts: Value = serde_json::from_slice(&first).unwrap();
+    assert_eq!(receipts.as_array().unwrap().len(), 1);
+    assert_eq!(receipts[0]["state_id"], "default");
     assert_eq!(plan()["search_briefs"][0]["round"], 2);
-    assert_eq!(manifest("batch.json")["added"].as_array().unwrap().len(), 0);
+    assert_eq!(submit(&batch_a, "completed-1")["added"], json!([]));
+    assert_eq!(
+        submit(&batch_b, "completed-1")["added"][0]["ref_id"],
+        "official-b"
+    );
     assert_eq!(fs::read(&path).unwrap(), first);
+    let bank: ReferenceBankFile = read(f.work.join("references/bank.json"));
+    assert_eq!(bank.records.len(), 3);
+    for id in ["official-a", "official-b"] {
+        assert!(bank.records.iter().any(|record| record.ref_id == id));
+    }
 
     write(
         f.temp.path().join("empty.json"),
-        &json!({"schema_version": 1, "records": []}),
+        &json!({"schema_version": SCHEMA_VERSION, "records": []}),
     );
-    manifest("empty.json");
+    f.ok([
+        "references",
+        "ingest",
+        "--project",
+        p,
+        "--manifest",
+        "empty.json",
+    ]);
     assert_eq!(fs::read(&path).unwrap(), first);
-    let submit = |id| {
-        f.ok([
+    submit("empty.json", "completed-2");
+    assert_eq!(plan()["search_briefs"][0]["round"], 3);
+    let second = fs::read(&path).unwrap();
+    submit("empty.json", "completed-2");
+    assert_eq!(fs::read(&path).unwrap(), second);
+    submit("empty.json", "completed-3");
+    assert_eq!(plan()["search_briefs"], json!([]));
+}
+
+#[test]
+fn local_cover_crops_spend_no_search_rounds() {
+    let f = Flow::new(1);
+    for tone in 1..=4 {
+        let id = format!("cover-{tone}");
+        let manifest = reference_manifest(&f, &id, tone, ReferenceSourceType::LocalColoredPage);
+        let result = f.ok([
             "references",
             "ingest",
             "--project",
-            p,
+            f.project_arg(),
             "--manifest",
-            "empty.json",
-            "--record-search-round",
-            "character-1",
+            &manifest,
+        ]);
+        assert_eq!(result["added"][0]["ref_id"], id);
+    }
+    let bank: ReferenceBankFile = read(f.work.join("references/bank.json"));
+    assert_eq!(bank.records.len(), 4);
+    assert!(!f.work.join("references/search-rounds.json").exists());
+}
+
+#[test]
+fn exhausted_search_budget_only_blocks_new_rounds_for_the_same_target() {
+    let f = Flow::new(1);
+    let p = f.project_arg();
+    let target = "character-1:default";
+    let first = reference_manifest(&f, "official-a", 42, ReferenceSourceType::OfficialMaterial);
+    let next = reference_manifest(&f, "official-b", 43, ReferenceSourceType::OfficialMaterial);
+    for id in ["r1", "r2", "r3"] {
+        f.ok(search_args(p, &first, target, id));
+    }
+    let bank_path = f.work.join("references/bank.json");
+    let project_path = f.work.join("project.json");
+    let round_path = f.work.join("references/search-rounds.json");
+    let bank_before = fs::read(&bank_path).unwrap();
+    let project_before = fs::read(&project_path).unwrap();
+    let rounds_before = fs::read(&round_path).unwrap();
+    let receipts: Value = serde_json::from_slice(&rounds_before).unwrap();
+    assert_eq!(receipts.as_array().unwrap().len(), 3);
+    let rejected = run(f.temp.path(), search_args(p, &next, target, "r4"));
+    assert!(!rejected.status.success());
+    let error: Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    assert_eq!(error["code"], "BUDGET_EXHAUSTED");
+    assert_eq!(fs::read(&bank_path).unwrap(), bank_before);
+    assert_eq!(fs::read(&project_path).unwrap(), project_before);
+    assert_eq!(fs::read(&round_path).unwrap(), rounds_before);
+
+    let locked = reference_manifest(&f, "locked", 44, ReferenceSourceType::UserLocked);
+    let result = f.ok([
+        "references",
+        "ingest",
+        "--project",
+        p,
+        "--manifest",
+        &locked,
+    ]);
+    assert_eq!(result["added"][0]["ref_id"], "locked");
+    assert_eq!(
+        f.ok(search_args(p, &next, target, "r1"))["added"][0]["ref_id"],
+        "official-b"
+    );
+    assert_eq!(fs::read(&round_path).unwrap(), rounds_before);
+
+    for (other_target, id) in [
+        ("character-1:alternate", "r4"),
+        ("character-2:default", "r5"),
+    ] {
+        let rejected = run(f.temp.path(), search_args(p, &first, other_target, "r1"));
+        assert!(!rejected.status.success());
+        let error: Value = serde_json::from_slice(&rejected.stdout).unwrap();
+        assert_eq!(error["code"], "CONFLICT");
+        f.ok(search_args(p, &first, other_target, id));
+    }
+    let receipts: Value = read(round_path);
+    assert_eq!(receipts.as_array().unwrap().len(), 5);
+}
+
+#[test]
+fn search_round_id_requires_an_explicit_target() {
+    let f = Flow::new(1);
+    let manifest = reference_manifest(&f, "cover", 42, ReferenceSourceType::LocalColoredPage);
+    let rejected = run(
+        f.temp.path(),
+        [
+            "references",
+            "ingest",
+            "--project",
+            f.project_arg(),
+            "--manifest",
+            &manifest,
             "--search-round-id",
-            id,
-        ])
-    };
-    submit("completed-2");
-    assert_eq!(plan()["search_briefs"][0]["round"], 3);
-    let second = fs::read(&path).unwrap();
-    submit("completed-2");
-    assert_eq!(fs::read(&path).unwrap(), second);
-    submit("completed-3");
-    assert_eq!(plan()["search_briefs"], json!([]));
+            "r1",
+        ],
+    );
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("--record-search-round"));
+
+    let error = numera_comic_colorizer_cli::run(Cli {
+        json: true,
+        command: Command::References {
+            action: References::Ingest {
+                project: f.work.clone(),
+                manifest: f.temp.path().join(manifest),
+                record_search_round: None,
+                search_round_id: Some("r1".into()),
+            },
+        },
+    })
+    .unwrap_err();
+    assert!(matches!(error, ColorizerError::Validation(message)
+        if message == "--search-round-id requires --record-search-round"));
+    assert!(!f.work.join("references/bank.json").exists());
+    assert!(!f.work.join("references/search-rounds.json").exists());
 }
 
 #[test]

@@ -110,9 +110,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Status failed.' }
 
 All 19 subcommands accept `--json` for structured output on stdout. Diagnostics go to stderr. `compose --device auto` prefers a supported hardware GPU and reports any CPU fallback. `--device gpu` requires a GPU; `--device cpu` selects the CPU path.
 
-When `--reading-direction` is omitted, import uses `<Manga>YesAndRightToLeft</Manga>` from `ComicInfo.xml` in a CBZ, CBR, or folder to select right-to-left. CBZ export carries chapter metadata forward and sets `<BlackAndWhite>No</BlackAndWhite>` and the delivered `<PageCount>`.
+CBZ import and export support ten `ComicInfo.xml` fields: `Title`, `Series`, `Number`, `Volume`, `Summary`, `Writer`, `Penciller`, `Colorist`, `LanguageISO`, and `Manga`. When exporting `ComicInfo.xml`, the CLI sets `PageCount` to the delivered page count and sets `BlackAndWhite=No`. It drops unsupported fields such as `Publisher` and XML comments. CBZ, CBR, and folder imports use `<Manga>YesAndRightToLeft</Manga>` to select right-to-left unless you pass `--reading-direction`. CBZ export writes `Manga` to reflect the chosen direction.
 
-Before protection review, `masks revise` can remove false positives with `allow_false_positive_removal: true` in the override and a nonblank `--reason` or JSON `reason`. Label edits and earlier corrections leave untouched automatic protection eligible for later correction. Manually added and reviewed protection stay locked. Keep the existing `r` labels for unchanged editable pixels.
+`references ingest` does not spend external search rounds on local cover crops or user-locked references. To count a completed external search, pass both `--record-search-round` and `--search-round-id`.
+
+`masks build` refuses to replace confirmed or manually added protection, even after an edit that only changed region labels. Use `masks revise` instead. Before protection review, you can remove false positives in untouched automatic protection by setting `allow_false_positive_removal: true` and giving a nonblank `--reason` or JSON `reason`. Keep the existing `r` labels for unchanged editable pixels.
 
 Treat previews as unfinished. Before `export`, run `qa check` and `qa verify-review`. There is no force-export bypass.
 
@@ -135,7 +137,7 @@ Run `qa package` on the exact output. It detects the encoding and reopens the de
 
 ## Architecture
 
-The host and local renderer exchange files. The CLI checks the canonical source before recording a submission intent or accepting a host result. `compose-v2` applies approved colors in linear-light sRGB, retains local source shading, and restores protected pixels after color processing. CPU composition uses bounded strip scratch. See [architecture](docs/architecture.md) for the data flow and [performance](docs/performance.md) for buffer sizes.
+The host and local renderer exchange files. The CLI checks the canonical source before recording a submission intent or accepting a host result. Host ingestion verification checks the successful attempt's saved capability snapshot in `jobs/<job_id>.attempts.json`, regardless of later changes to `work/host-capabilities.json`. `compose-v2` applies approved colors in linear-light sRGB, retains local source shading, and restores protected pixels after color processing. `ComposeBudget` limits CPU strip scratch only. See [architecture](docs/architecture.md) for the data flow and [performance](docs/performance.md) for buffer sizes.
 
 ## Workspace layout
 
@@ -192,7 +194,9 @@ For releases that include `PROVENANCE.json`, compare its SHA-256 hash with its l
 
 ## Limitations
 
-PDF export preserves the approved page rasters. It does not retain editable PDF vectors or text. There is no GUI, bundled image provider, macOS build, or 32-bit build. Visual review remains required even when machine QA passes.
+PDF export preserves the approved page rasters. It does not retain editable PDF vectors or text. For saved projects with `geometry_version < 2`, PDF export and package verification check the saved media box, rotation, and crop against the retained original. Uncropped pages and cropped pages with matching geometry still work. If an older project did not record the source crop, reimport the PDF and redo its masks and review. See [format compatibility](docs/compatibility.md#supported-formats).
+
+There is no GUI, bundled image provider, macOS build, or 32-bit build. Visual review remains required even when machine QA passes.
 
 ## Author
 

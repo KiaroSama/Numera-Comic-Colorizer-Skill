@@ -2,13 +2,14 @@
 
 use colorizer_host::{
     begin_attempt, generate_exchange_examples, ingest_result, load_eligible_candidate,
+    prepare_jobs, verify_render_ingestion,
 };
 use colorizer_ir::*;
 use serde::de::DeserializeOwned;
 use std::{fs, path::Path};
 
 struct Exchange {
-    _temp: tempfile::TempDir,
+    temp: tempfile::TempDir,
     root: WorkRoot,
     job: RenderJobRequest,
     first: RenderAttempt,
@@ -24,7 +25,7 @@ impl Exchange {
             job: read(temp.path(), "request.json"),
             first: read(temp.path(), "attempt.json"),
             result: read(temp.path(), "result.json"),
-            _temp: temp,
+            temp,
         }
     }
 
@@ -76,6 +77,24 @@ impl Exchange {
 
     fn project(&self) -> Project {
         load_project(&self.root).unwrap()
+    }
+
+    fn with_second_page(mut self) -> Self {
+        let mut project = self.project();
+        let second = self.second_page(&mut project);
+        project.pages.push(second);
+        project.source_spec.kind = SourceKind::Folder;
+        project.revision = 0;
+        let root = WorkRoot::create(self.temp.path().join("two-pages")).unwrap();
+        for dir in ["jobs", "originals", "source", "candidates"] {
+            for entry in fs::read_dir(self.root.path().join(dir)).unwrap() {
+                let entry = entry.unwrap();
+                fs::copy(entry.path(), root.path().join(dir).join(entry.file_name())).unwrap();
+            }
+        }
+        commit_project(&root, &project).unwrap();
+        self.root = root;
+        self
     }
 
     fn second_page(&self, project: &mut Project) -> Page {
@@ -181,23 +200,8 @@ fn multi_job_attempt_ids_are_scoped_during_recovery() {
 
 #[test]
 fn begin_rejects_a_job_after_its_palette_revision_changes() {
-    let mut ex = Exchange::new();
-    let mut project = ex.project();
-    let next = ex.second_page(&mut project);
-    project.pages.push(next);
-    project.source_spec.kind = SourceKind::Folder;
-    project.revision = 0;
-    let temp = tempfile::tempdir().unwrap();
-    let root = WorkRoot::create(temp.path()).unwrap();
-    for dir in ["jobs", "originals", "source", "candidates"] {
-        for entry in fs::read_dir(ex.root.path().join(dir)).unwrap() {
-            let entry = entry.unwrap();
-            fs::copy(entry.path(), root.path().join(dir).join(entry.file_name())).unwrap();
-        }
-    }
-    ex.root = root;
-    ex._temp = temp;
-    let project = commit_project(&ex.root, &project).unwrap();
+    let ex = Exchange::new().with_second_page();
+    let project = ex.project();
     ex.close(ResultOutcome::Failed);
     let prior_history = ex.history();
     for (mask, palette, style, scene) in [
@@ -401,6 +405,113 @@ fn ingest_checks_canonical_bytes_without_replacing_candidate_or_receipts() {
     });
     assert_eq!(candidate(ex.ingest(&ex.result)), original);
     assert_eq!(ex.history(), before);
+}
+
+#[test]
+fn later_host_intents_do_not_invalidate_a_reviewed_original() {
+    for same_page in [true, false] {
+        let ex = if same_page {
+            Exchange::new()
+        } else {
+            Exchange::new().with_second_page()
+        };
+        let original = candidate(ex.ingest(&ex.result));
+        let mut project = ex.project();
+        let mut tool_b = ex.first.capabilities.clone();
+        tool_b.tool_identity = "tool B".into();
+        tool_b.native_mask = CapabilitySupport::Supported;
+        if !same_page {
+            tool_b.original_retrieval = CapabilitySupport::Unsupported;
+        }
+        let target = &project.pages[if same_page { 0 } else { 1 }].page_id;
+        let later_job = prepare_jobs(
+            &project,
+            &ex.root,
+            &tool_b,
+            &read(ex.temp.path(), "palette.json"),
+            &read(ex.temp.path(), "style.json"),
+            ex.job.mode,
+        )
+        .unwrap()
+        .into_iter()
+        .find(|job| &job.page_id == target)
+        .unwrap();
+        assert_ne!(later_job.render_job_id, ex.job.render_job_id);
+
+        let rev = project.revision + 1;
+        let page = &mut project.pages[0];
+        page.layer_rev = Some(rev);
+        page.rendered_rev = Some(rev);
+        page.review_rev = Some(rev);
+        let project = commit_project(&ex.root, &project).unwrap();
+        begin_attempt(&ex.root, &later_job.render_job_id, &tool_b).unwrap();
+        assert_eq!(
+            read::<HostCapabilities>(ex.root.path(), "host-capabilities.json"),
+            tool_b
+        );
+        let _lock = ex.root.lock().unwrap();
+        assert_eq!(
+            verify_render_ingestion(&ex.root, &project, &ex.job).unwrap(),
+            original,
+            "same page: {same_page}"
+        );
+    }
+}
+
+#[test]
+fn successful_ingestion_requires_valid_attempt_capabilities() {
+    let ex = Exchange::new();
+    let original = candidate(ex.ingest(&ex.result));
+    let project = ex.project();
+    let _lock = ex.root.lock().unwrap();
+    assert_eq!(
+        verify_render_ingestion(&ex.root, &project, &ex.job).unwrap(),
+        original
+    );
+    let path = ex
+        .root
+        .path()
+        .join(format!("jobs/{}.attempts.json", ex.job.render_job_id));
+    let mut history = ex.history();
+    let caps = &ex.first.capabilities;
+    for invalid in [
+        HostCapabilities {
+            schema_version: SCHEMA_VERSION + 1,
+            ..caps.clone()
+        },
+        HostCapabilities {
+            original_retrieval: CapabilitySupport::Unsupported,
+            ..caps.clone()
+        },
+        HostCapabilities {
+            original_retrieval: CapabilitySupport::Unknown,
+            ..caps.clone()
+        },
+        HostCapabilities {
+            tool_identity: " ".into(),
+            ..caps.clone()
+        },
+        HostCapabilities {
+            schema_evidence: " ".into(),
+            ..caps.clone()
+        },
+        HostCapabilities {
+            observed_utc: "2026-11-28T00:00:00".into(),
+            ..caps.clone()
+        },
+        HostCapabilities {
+            native_mask: CapabilitySupport::Supported,
+            ..caps.clone()
+        },
+    ] {
+        history[0].capabilities = invalid;
+        fs::write(&path, serde_json::to_vec(&history).unwrap()).unwrap();
+        assert!(
+            verify_render_ingestion(&ex.root, &project, &ex.job).is_err(),
+            "accepted invalid snapshot: {:?}",
+            history[0].capabilities
+        );
+    }
 }
 
 #[test]

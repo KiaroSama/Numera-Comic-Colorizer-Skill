@@ -1,17 +1,12 @@
-use crate::{archive::check_count, images::check_pixels, invalid};
-use colorizer_ir::{ColorizerError, ColorizerResult, Page, PdfTransform};
-
-pub(crate) fn export_transform(page: &Page) -> PdfTransform {
-    // Standalone images use 72 DPI (one PDF point per pixel).
-    page.pdf_transform.clone().unwrap_or(PdfTransform {
-        dpi: 72.0,
-        media_box: [0.0, 0.0, page.width as f32, page.height as f32],
-        crop_box: None,
-        rotation_deg: 0,
-        scale_x: 1.0,
-        scale_y: 1.0,
-    })
-}
+use crate::{
+    archive::check_count,
+    images::{MAX_INPUT, check_pixels, read_file},
+    invalid,
+};
+use colorizer_ir::{
+    ColorizerError, ColorizerResult, PDF_GEOMETRY_VERSION, Page, PdfTransform, Project,
+    Sha256Digest, WorkRoot, verify_originals_immutable,
+};
 use hayro::{
     PixmapSettings, RenderCache, RenderSettings,
     hayro_interpret::InterpreterSettings,
@@ -23,6 +18,116 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+
+fn legacy_original_error(page: &Page, error: impl std::fmt::Display) -> ColorizerError {
+    invalid(format!(
+        "legacy PDF geometry cannot be verified for {}: the retained original PDF is missing or unreadable ({error}); reimport the source PDF",
+        page.page_id
+    ))
+}
+
+fn read_legacy_original(root: &WorkRoot, page: &Page) -> ColorizerResult<Vec<u8>> {
+    root.resolve(&page.original_relpath)
+        .and_then(|path| read_file(&path, MAX_INPUT))
+        .map_err(|error| legacy_original_error(page, error))
+}
+
+pub(crate) fn verify_pdf_originals(root: &WorkRoot, project: &Project) -> ColorizerResult<()> {
+    let Err(error) = verify_originals_immutable(root, project) else {
+        return Ok(());
+    };
+    // Give legacy sources reimport guidance without accepting an original that failed its check.
+    let missing = match &error {
+        ColorizerError::MissingArtifact(path) => Some(path.as_str()),
+        ColorizerError::Io(_) | ColorizerError::InvalidPath(_) => None,
+        _ => return Err(error),
+    };
+    for page in &project.pages {
+        if missing.is_none_or(|path| path == page.original_relpath.as_str())
+            && page
+                .pdf_transform
+                .as_ref()
+                .is_some_and(|pdf| pdf.geometry_version < PDF_GEOMETRY_VERSION)
+        {
+            drop(read_legacy_original(root, page)?);
+        }
+    }
+    Err(error)
+}
+
+fn legacy_box_matches(actual: [f32; 4], saved: [f32; 4]) -> bool {
+    actual
+        .into_iter()
+        .zip(saved)
+        .all(|(actual, saved)| (actual - saved).abs() <= 1e-3)
+}
+
+pub(crate) fn resolve_verified_transform(
+    root: &WorkRoot,
+    page: &Page,
+) -> ColorizerResult<Option<PdfTransform>> {
+    let Some(transform) = &page.pdf_transform else {
+        return Ok(None);
+    };
+    if transform.geometry_version >= PDF_GEOMETRY_VERSION {
+        return Ok(Some(transform.clone()));
+    }
+
+    let bytes = read_legacy_original(root, page)?;
+    if Sha256Digest::from_bytes(&bytes) != page.original_sha256 {
+        return Err(ColorizerError::DigestMismatch(
+            page.original_relpath.to_string(),
+        ));
+    }
+    let doc = inspect(&bytes).map_err(|error| legacy_original_error(page, error))?;
+    let id = doc.page_iter().nth(page.source_order).ok_or_else(|| {
+        invalid(format!(
+            "legacy PDF geometry mismatch for {}: the page is absent from the retained original PDF; reimport the source PDF",
+            page.page_id
+        ))
+    })?;
+    let original_page = doc
+        .get_dictionary(id)
+        .map_err(|error| legacy_original_error(page, error))?;
+    let original = read_transform(&doc, original_page, transform.dpi)
+        .map_err(|error| legacy_original_error(page, error))?;
+    let crop_matches = match (original.crop_box, transform.crop_box) {
+        (None, None) => true,
+        (Some(actual), Some(saved)) => legacy_box_matches(actual, saved),
+        (Some(_), None) => {
+            return Err(invalid(format!(
+                "legacy PDF page {} did not record the original /CropBox: export and verification refuse to stretch its raster because its masks and review hashes use legacy geometry; reimport the source PDF",
+                page.page_id
+            )));
+        }
+        (None, Some(_)) => false,
+    };
+    if !crop_matches
+        || original.rotation_deg != transform.rotation_deg
+        || !legacy_box_matches(original.media_box, transform.media_box)
+    {
+        return Err(invalid(format!(
+            "legacy PDF geometry mismatch for {}: saved geometry differs from the retained original PDF; reimport the source PDF",
+            page.page_id
+        )));
+    }
+    Ok(Some(transform.clone()))
+}
+
+pub(crate) fn export_transform(root: &WorkRoot, page: &Page) -> ColorizerResult<PdfTransform> {
+    // Standalone images use 72 DPI (one PDF point per pixel).
+    Ok(
+        resolve_verified_transform(root, page)?.unwrap_or(PdfTransform {
+            geometry_version: PDF_GEOMETRY_VERSION,
+            dpi: 72.0,
+            media_box: [0.0, 0.0, page.width as f32, page.height as f32],
+            crop_box: None,
+            rotation_deg: 0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+        }),
+    )
+}
 
 pub(crate) fn inspect(bytes: &[u8]) -> ColorizerResult<Document> {
     let pdf = Document::load_mem_with_options(
@@ -102,6 +207,7 @@ pub(crate) fn read_transform(
         return Err(invalid("invalid PDF page rotation"));
     }
     let mut transform = PdfTransform {
+        geometry_version: PDF_GEOMETRY_VERSION,
         dpi,
         media_box,
         crop_box,

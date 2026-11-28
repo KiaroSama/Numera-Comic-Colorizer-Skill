@@ -200,6 +200,15 @@ fn record_metadata(
     )
 }
 
+fn is_legacy_automatic_proposal(root: &WorkRoot, masks: &MaskSet) -> ColorizerResult<bool> {
+    let metadata = read_optional(root, &metadata_path(masks)?, 32 * 1024)?;
+    Ok(metadata
+        .as_deref()
+        .map(serde_json::from_slice::<MaskMetadata<'_>>)
+        .transpose()?
+        .is_some_and(|meta| meta.automatic_proposal && meta.mask_sha256 == masks.mask_sha256))
+}
+
 fn read_optional(
     root: &WorkRoot,
     path: &RelativeWorkPath,
@@ -237,6 +246,32 @@ pub fn protection_reviewed(page: &Page, masks: &MaskSet, root: &WorkRoot) -> Col
             && entry.mask_sha256 == masks.mask_sha256
             && entry.verdict == ReviewVerdict::Pass
     }))
+}
+
+/// Returns whether rebuilding would discard protection that is not known to be automatic.
+pub fn has_confirmed_or_manual_protection(
+    page: &Page,
+    masks: &MaskSet,
+    root: &WorkRoot,
+) -> ColorizerResult<bool> {
+    if protection_reviewed(page, masks, root)? {
+        return Ok(true);
+    }
+    let current_p = load_mask_raster(page, root, &masks.p_relpath)?
+        .into_luma8()
+        .into_raw();
+    let Some(auto_p) = load_auto_protection(page, masks, root)? else {
+        return Ok(!is_legacy_automatic_proposal(root, masks)?);
+    };
+    if auto_p.len() != current_p.len() {
+        return Err(invalid(
+            "automatic protection length does not match current protection",
+        ));
+    }
+    Ok(current_p
+        .iter()
+        .zip(&auto_p)
+        .any(|(&current, &auto)| current != 0 && auto == 0))
 }
 
 pub fn build_masks(
@@ -464,21 +499,8 @@ pub fn apply_mask_revision_with_options(
     }
     let mut auto_p = match auto_p {
         Some(bytes) => bytes,
-        None => {
-            let metadata = read_optional(root, &metadata_path(current)?, 32 * 1024)?;
-            let automatic = metadata
-                .as_deref()
-                .map(serde_json::from_slice::<MaskMetadata<'_>>)
-                .transpose()?
-                .is_some_and(|meta| {
-                    meta.automatic_proposal && meta.mask_sha256 == current.mask_sha256
-                });
-            if automatic {
-                prior.p.clone()
-            } else {
-                vec![0; n]
-            }
-        }
+        None if is_legacy_automatic_proposal(root, current)? => prior.p.clone(),
+        None => vec![0; n],
     };
     let reviewed = protection_reviewed(page, current, root)?;
     let reason = options
