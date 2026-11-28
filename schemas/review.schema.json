@@ -1,0 +1,239 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "review.schema.json",
+  "title": "Review ledger",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "run_id"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "run_id": {
+      "$ref": "#/$defs/id"
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/entry"
+      },
+      "uniqueItems": true
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,128}(?![\\s\\S])",
+      "not": {
+        "enum": [
+          ".",
+          ".."
+        ]
+      }
+    },
+    "sha256": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z(?![\\s\\S])"
+    },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "page_id",
+        "item_id",
+        "stage",
+        "artifact_rev",
+        "source_sha256",
+        "mask_sha256",
+        "region_map_sha256",
+        "context_sha256",
+        "layer_sha256",
+        "rendered_sha256",
+        "review_pack_sha256",
+        "reviewer_role",
+        "review_mode",
+        "verdict",
+        "recorded_utc"
+      ],
+      "properties": {
+        "run_id": {
+          "$ref": "#/$defs/id"
+        },
+        "page_id": {
+          "$ref": "#/$defs/id"
+        },
+        "item_id": {
+          "$ref": "#/$defs/id"
+        },
+        "stage": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 6
+        },
+        "artifact_rev": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "source_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "mask_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "region_map_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "context_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "layer_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "rendered_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "review_pack_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "reviewer_role": {
+          "type": "string",
+          "enum": [
+            "stage1_reference_planner",
+            "stage2_protection_layout_planner",
+            "stage3_reference_palette_review",
+            "stage4_color_application",
+            "stage5a_adversarial_reviewer",
+            "stage5b_defect_repair",
+            "stage6_final_delivery"
+          ]
+        },
+        "review_mode": {
+          "type": "string",
+          "enum": [
+            "sequential_role_pass",
+            "independent_agent"
+          ]
+        },
+        "worker_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verdict": {
+          "type": "string",
+          "enum": [
+            "pass",
+            "fail"
+          ]
+        },
+        "defects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/defect"
+          }
+        },
+        "recorded_utc": {
+          "$ref": "#/$defs/utc"
+        }
+      }
+    },
+    "defect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "severity",
+        "page_id",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "PROTECTED_PIXEL_CHANGED",
+            "SOURCE_MUTATED",
+            "BUBBLE_MASK_INCOMPLETE",
+            "TEXT_OR_SFX_TINTED",
+            "INK_DETAIL_LOST",
+            "SCREENTONE_CHANGED",
+            "COLOR_BLEED",
+            "WRONG_CHARACTER_STATE",
+            "PALETTE_DRIFT",
+            "STYLE_DRIFT",
+            "NEW_CHROMA_CONTOUR",
+            "CROP_ALIGNMENT_FAILED",
+            "ARTIFACT_NOT_ORIGINAL",
+            "STALE_RECEIPT",
+            "REGION_UNRESOLVED"
+          ]
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "hard_fail",
+            "warning",
+            "info"
+          ]
+        },
+        "page_id": {
+          "$ref": "#/$defs/id"
+        },
+        "region_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "measured_value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "threshold": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

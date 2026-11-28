@@ -1,0 +1,161 @@
+use crate::{ColorizerError, ColorizerResult};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::File,
+    io::{self, Write},
+    path::Path,
+};
+
+macro_rules! validated_string {
+    ($name:ident) => {
+        #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+        #[serde(try_from = "String", into = "String")]
+        pub struct $name(String);
+        impl $name {
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+        impl TryFrom<String> for $name {
+            type Error = ColorizerError;
+            fn try_from(value: String) -> ColorizerResult<Self> {
+                Self::new(value)
+            }
+        }
+        impl From<$name> for String {
+            fn from(value: $name) -> Self {
+                value.0
+            }
+        }
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+    };
+}
+
+validated_string!(Sha256Digest);
+impl Sha256Digest {
+    pub fn new(value: impl Into<String>) -> ColorizerResult<Self> {
+        let value = value.into();
+        if value.len() != 64
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || value.bytes().all(|b| b == b'0')
+        {
+            return Err(ColorizerError::Validation(
+                "expected a non-placeholder lowercase SHA-256 digest".into(),
+            ));
+        }
+        Ok(Self(value))
+    }
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        Self(encode_hex(&Sha256::digest(bytes)))
+    }
+    pub fn from_file(path: impl AsRef<Path>) -> ColorizerResult<Self> {
+        struct Sink(Sha256);
+        impl Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.update(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut hash = Sink(Sha256::new());
+        io::copy(&mut File::open(path)?, &mut hash)?;
+        Ok(Self(encode_hex(&hash.0.finalize())))
+    }
+}
+
+validated_string!(RelativeWorkPath);
+impl RelativeWorkPath {
+    pub fn new(value: impl Into<String>) -> ColorizerResult<Self> {
+        let value = value.into();
+        if value.split('/').any(|part| {
+            let stem = part
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .trim_end()
+                .to_ascii_uppercase();
+            part.is_empty()
+                || part.ends_with(['.', ' '])
+                || part
+                    .chars()
+                    .any(|c| c.is_control() || "\\:<>\"|?*".contains(c))
+                || matches!(
+                    stem.as_str(),
+                    "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+                )
+                || ["COM", "LPT"].iter().any(|prefix| {
+                    stem.strip_prefix(prefix).is_some_and(|s| {
+                        matches!(
+                            s,
+                            "0" | "1"
+                                | "2"
+                                | "3"
+                                | "4"
+                                | "5"
+                                | "6"
+                                | "7"
+                                | "8"
+                                | "9"
+                                | "¹"
+                                | "²"
+                                | "³"
+                        )
+                    })
+                })
+        }) {
+            return Err(ColorizerError::InvalidPath(
+                "expected portable UTF-8 components separated by '/'".into(),
+            ));
+        }
+        Ok(Self(value))
+    }
+}
+
+pub(crate) fn validate_id(value: &str) -> ColorizerResult<()> {
+    if value.is_empty()
+        || value.len() > 128
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        || matches!(value, "." | "..")
+    {
+        return Err(ColorizerError::Validation(
+            "invalid record identifier".into(),
+        ));
+    }
+    Ok(())
+}
+
+macro_rules! identifier {
+    ($name:ident) => {
+        validated_string!($name);
+        impl $name {
+            pub fn new(value: impl Into<String>) -> ColorizerResult<Self> {
+                let value = value.into();
+                validate_id(&value)?;
+                Ok(Self(value))
+            }
+        }
+    };
+}
+identifier!(PageId);
+identifier!(RegionId);
+
+fn encode_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        hex.push(char::from(HEX[usize::from(byte >> 4)]));
+        hex.push(char::from(HEX[usize::from(byte & 15)]));
+    }
+    hex
+}

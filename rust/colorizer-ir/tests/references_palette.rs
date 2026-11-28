@@ -1,0 +1,286 @@
+use colorizer_ir::*;
+
+#[test]
+fn evidence_precedence_is_explicit() {
+    use ReferenceSourceType::*;
+    let sources = [
+        UserLocked,
+        LocalColoredPage,
+        OfficialMaterial,
+        AnimeReference,
+        VerifiedWeb,
+        Provisional,
+    ];
+    assert_eq!(
+        sources.map(ReferenceSourceType::priority),
+        [0, 1, 2, 3, 4, 5]
+    );
+}
+
+#[test]
+fn search_budget_is_per_character_and_state() {
+    let states = [
+        ("a".to_owned(), "school".to_owned()),
+        ("a".to_owned(), "battle".to_owned()),
+    ];
+    let rounds = [(states[0].clone(), 3), (states[1].clone(), 1)]
+        .into_iter()
+        .collect();
+    let briefs = build_search_briefs(&states, &rounds);
+    assert_eq!(briefs.len(), 1);
+    assert_eq!(briefs[0].state_id, "battle");
+    assert_eq!(briefs[0].round, 2);
+}
+
+#[test]
+fn lighting_override_stays_on_its_page() {
+    let night = PageId::new("night").unwrap();
+    let day = PageId::new("day").unwrap();
+    let scene = SceneContext {
+        revision: 1,
+        overrides: vec![SceneLightingOverride {
+            scene_id: "city".into(),
+            page_ids: vec![night.clone()],
+            temperature_bias: -0.2,
+            saturation_multiplier: 0.8,
+        }],
+    };
+    assert_eq!(
+        scene.lighting_for(&night).unwrap().unwrap().scene_id,
+        "city"
+    );
+    assert!(scene.lighting_for(&day).unwrap().is_none());
+}
+
+#[test]
+fn reference_ingestion_deduplicates_verified_bytes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = WorkRoot::create(tmp.path()).unwrap();
+    let path = RelativeWorkPath::new("references/sample.png").unwrap();
+    std::fs::write(root.resolve(&path).unwrap(), b"staged fixture").unwrap();
+    let mut record = ReferenceRecord {
+        ref_id: "opening-page".into(),
+        local_relpath: path,
+        sha256: Sha256Digest::from_bytes(b"staged fixture"),
+        source_type: ReferenceSourceType::LocalColoredPage,
+        priority: 1,
+        source_page_url: None,
+        image_url_sanitized: None,
+        retrieved_utc: "2026-11-28T00:00:00Z".into(),
+        attribution: None,
+        crop_rect: None,
+        series_edition: None,
+        character_id: None,
+        state_id: None,
+        lighting_note: None,
+        status: ReviewStatus::Approved,
+    };
+    let mut bank = ReferenceBankFile::default();
+    let first = ReferenceSubmission {
+        schema_version: SCHEMA_VERSION,
+        records: vec![record.clone()],
+    };
+    assert_eq!(
+        ingest_references(&root, &mut bank, &first).unwrap().len(),
+        1
+    );
+    record.ref_id = "duplicate".into();
+    let second = ReferenceSubmission {
+        schema_version: SCHEMA_VERSION,
+        records: vec![record],
+    };
+    assert!(
+        ingest_references(&root, &mut bank, &second)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(bank.records.len(), 1);
+}
+
+fn state(character: &str, outfit: &str) -> CharacterState {
+    CharacterState {
+        character_id: character.into(),
+        state_id: outfit.into(),
+        aliases: vec!["similar names".into()],
+        distinguishing_features: vec!["collar".into()],
+        anchors: vec![],
+        swatches: [(
+            "coat.base".into(),
+            ColorSwatch {
+                key: "coat.base".into(),
+                srgb: [0, 0, 0],
+                linear_rgb: [0.; 3],
+                oklab: [0.; 3],
+                evidence_ids: vec!["opening".into()],
+                version: 1,
+                status: ReviewStatus::Approved,
+            },
+        )]
+        .into_iter()
+        .collect(),
+    }
+}
+
+#[test]
+fn palette_revision_invalidates_only_named_character_and_outfit() {
+    let digest = Sha256Digest::from_bytes(b"fixture");
+    let mut project = Project::new(
+        "book",
+        SourceSpec {
+            kind: SourceKind::Folder,
+            original_name: "book".into(),
+            page_count: 3,
+        },
+        "1",
+    )
+    .unwrap();
+    project.color_bible_rev = Some(1);
+    project.status = ProjectStatus::Completed;
+    for i in 0..3 {
+        let id = format!("p{i}");
+        project.pages.push(Page {
+            page_id: PageId::new(&id).unwrap(),
+            source_order: i,
+            display_name: id.clone(),
+            original_relpath: RelativeWorkPath::new(format!("originals/{id}.png")).unwrap(),
+            original_sha256: digest.clone(),
+            canonical_relpath: RelativeWorkPath::new(format!("source/{id}.png")).unwrap(),
+            canonical_sha256: digest.clone(),
+            width: 1,
+            height: 1,
+            bit_depth: 8,
+            has_alpha: false,
+            exif_orientation: None,
+            icc_policy: "srgb".into(),
+            pdf_transform: None,
+            is_spread: false,
+            classification: PageClassification::Monochrome,
+            color_pixel_ratio: 0.,
+            mask_rev: Some(1),
+            layer_rev: Some(1),
+            rendered_rev: Some(1),
+            review_rev: Some(1),
+        });
+    }
+    let current = ColorBible {
+        schema_version: SCHEMA_VERSION,
+        revision: 1,
+        locked: true,
+        characters: vec![
+            state("a", "school"),
+            state("a", "battle"),
+            state("b", "school"),
+        ],
+        content_sha256: digest,
+    };
+    let mut revised = current.clone();
+    revised.revision = 2;
+    revised.characters[0]
+        .swatches
+        .get_mut("coat.base")
+        .unwrap()
+        .version = 2;
+    let dependencies: Vec<_> = project
+        .pages
+        .iter()
+        .zip(&current.characters)
+        .map(|(p, c)| PaletteDependency {
+            page_id: p.page_id.clone(),
+            region_id: RegionId::new("coat").unwrap(),
+            character_id: c.character_id.clone(),
+            state_id: c.state_id.clone(),
+        })
+        .collect();
+    let changed = revise_character_palette(
+        &mut project,
+        &current,
+        &revised,
+        "a",
+        "school",
+        &dependencies,
+    )
+    .unwrap();
+    assert_eq!(changed.len(), 1);
+    assert!(changed.contains_key(&project.pages[0].page_id));
+    assert_eq!(
+        project
+            .pages
+            .iter()
+            .map(|p| p.review_rev)
+            .collect::<Vec<_>>(),
+        [None, Some(1), Some(1)]
+    );
+    assert_eq!(project.pages[0].mask_rev, Some(1));
+    assert_eq!(project.status, ProjectStatus::ReviewRequired);
+}
+
+#[test]
+fn verified_web_requires_original_provenance_and_provisional_cannot_be_approved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = WorkRoot::create(tmp.path()).unwrap();
+    let local_relpath = RelativeWorkPath::new("references/original.png").unwrap();
+    let bytes = b"staged original fixture";
+    std::fs::write(root.resolve(&local_relpath).unwrap(), bytes).unwrap();
+    let original = ReferenceRecord {
+        ref_id: "verified-original".into(),
+        local_relpath,
+        sha256: Sha256Digest::from_bytes(bytes),
+        source_type: ReferenceSourceType::VerifiedWeb,
+        priority: ReferenceSourceType::VerifiedWeb.priority(),
+        source_page_url: Some("https://example.test/series/character".into()),
+        image_url_sanitized: Some("https://example.test/images/character.png".into()),
+        retrieved_utc: "2026-11-28T00:00:00Z".into(),
+        attribution: None,
+        crop_rect: None,
+        series_edition: None,
+        character_id: None,
+        state_id: None,
+        lighting_note: None,
+        status: ReviewStatus::Approved,
+    };
+    let mut bank = ReferenceBankFile::default();
+    let mut ingest = |record| {
+        ingest_references(
+            &root,
+            &mut bank,
+            &ReferenceSubmission {
+                schema_version: SCHEMA_VERSION,
+                records: vec![record],
+            },
+        )
+    };
+    let mut missing = original.clone();
+    missing.source_page_url = None;
+    assert!(matches!(
+        ingest(missing),
+        Err(ColorizerError::Validation(_))
+    ));
+    let mut missing = original.clone();
+    missing.image_url_sanitized = None;
+    assert!(matches!(
+        ingest(missing),
+        Err(ColorizerError::Validation(_))
+    ));
+    let mut thumbnail = original.clone();
+    thumbnail.image_url_sanitized = Some("https://ENCRYPTED-TBN1.GSTATIC.COM/image".into());
+    assert!(matches!(
+        ingest(thumbnail),
+        Err(ColorizerError::Validation(_))
+    ));
+    let mut thumbnail = original.clone();
+    thumbnail.source_type = ReferenceSourceType::OfficialMaterial;
+    thumbnail.priority = thumbnail.source_type.priority();
+    thumbnail.source_page_url = Some("https://example.test/Thumbnails/card".into());
+    assert!(matches!(
+        ingest(thumbnail),
+        Err(ColorizerError::Validation(_))
+    ));
+    let mut provisional = original.clone();
+    provisional.source_type = ReferenceSourceType::Provisional;
+    provisional.priority = provisional.source_type.priority();
+    assert!(matches!(
+        ingest(provisional),
+        Err(ColorizerError::Validation(_))
+    ));
+    assert_eq!(ingest(original.clone()).unwrap(), vec![original]);
+}

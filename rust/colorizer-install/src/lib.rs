@@ -1,0 +1,15 @@
+//! Transactional, ownership-checked installation of local skill packages.
+#![forbid(unsafe_code)]
+
+mod apply;
+mod error;
+mod inventory;
+mod transaction;
+mod types;
+
+pub use apply::{apply_install, apply_uninstall, apply_update, default_install_path, plan_install};
+pub use error::{InstallError, InstallResult};
+pub use types::{
+    InstallConflict, InstallMode, InstallPlan, InstallReceipt, OWNERSHIP_MANIFEST,
+    OWNERSHIP_MARKER, OwnedFileRecord, OwnershipManifest, PluginFormat,
+};

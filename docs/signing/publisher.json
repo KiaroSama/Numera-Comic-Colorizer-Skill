@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "publisher": "KiaroSama",
+  "product": "Numera Comic Colorizer Skill",
+  "publisher_email": "Kiaro.Sama.Dev@gmail.com",
+  "signature_algorithm": "rsa-pkcs1-v1_5-sha256",
+  "key_bits": 3072,
+  "certificate_thumbprint": "37488FAB25A199A90E06B86EDB4376136FA9BBFD",
+  "certificate_sha256": "f1fb15ba1228ecc43f1ba074e2f65d642c93d35ca3523e5d5360e11e4fe6d91c",
+  "public_key_sha256": "d4134509ceb4053f9b248df267aa1249cd1a1185a6109fa3ccd0b1aad77f4a73",
+  "not_before_utc": "2026-11-27T22:28:01Z",
+  "not_after_utc": "2028-11-26T22:28:01Z",
+  "scope": "Detached OpenSSL SHA-256 signatures for 4-target 64-bit release ZIP archives and SHA256SUMS, plus optional Windows Authenticode signing via protected GitHub Actions environment numera-signing.",
+  "verification_command": "openssl dgst -sha256 -verify publisher-key.pem -signature SHA256SUMS.sig SHA256SUMS",
+  "certificate_pem": "-----BEGIN CERTIFICATE-----\nMIIEuzCCAyOgAwIBAgIUHBEIlEW+gqSU0Qjb8TQNJprl6fowDQYJKoZIhvcNAQEL\nBQAwbjEvMC0GA1UEAwwmTnVtZXJhIENvbWljIENvbG9yaXplciBTa2lsbCBQdWJs\naXNoZXIxEjAQBgNVBAoMCUtpYXJvU2FtYTEnMCUGCSqGSIb3DQEJARYYS2lhcm8u\nU2FtYS5EZXZAZ21haWwuY29tMB4XDTI2MTEyNzIyMjgwMVoXDTI4MTEyNjIyMjgw\nMVowbjEvMC0GA1UEAwwmTnVtZXJhIENvbWljIENvbG9yaXplciBTa2lsbCBQdWJs\naXNoZXIxEjAQBgNVBAoMCUtpYXJvU2FtYTEnMCUGCSqGSIb3DQEJARYYS2lhcm8u\nU2FtYS5EZXZAZ21haWwuY29tMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKC\nAYEAxVPU4DSdQPVZVUjBa6rA0eyF1768HffN0a2DkH6lnUYFVoBvFmSBZ1mX/Pnr\nbuWAyebPMgaOEESIVa53651vMNSOTEXfJpJtOuMHlVmdLzyth9X6ozSwam+wrz4Y\n/HqfwNjzisrnkKYtgYFa6Eb/qTzbo4dPoM/zaKYpE1b7FY1O8ca6NDXbrXlBfBcp\n6TtjuINwjMJpJQbS13o3G77bjKisRCWMYdPH+Z+yqAnq72iZ11S8gs+xB8URcmoy\nSu5kUYjCs4H+NkB5HjrYsNrcIKr4isQEmVpc03MTO6RJhcv+Mqm4vBqczhgd0x6p\n+xMB5KFIuWcmbQv/faWELiEuUXQU/h5uyJ2E4qtNDmJtcF9bC2cKmGuMvYTcfbRy\nLd6n3cPhnm5djT+1yzI3/PNfE6ETIXW8mskxmvBktXUV1/z4HH8JvJWwByRgjt24\nwSzuEAj4fc4EluI5AtJrLcbbujEvD/0zPMv4C6sLk1g20EHI/8XKKaozvZ4frH2t\nMk7fAgMBAAGjUTBPMAkGA1UdEwQCMAAwDgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQM\nMAoGCCsGAQUFBwMDMB0GA1UdDgQWBBRWTgvcUhC5w0krKRdKLx0lU7wGOTANBgkq\nhkiG9w0BAQsFAAOCAYEATildeCVp/jHxZfbZhxjU2n0/zab8YGdE8eSUWNdineDv\nVk7jP092EQgR7CVkWKvwhm1wDxY1FmmBHswKK9FbC3C/we/RyCXPbuqoWLq58d3z\nubWTdnjnFCvUEl4r8kYFQgxIUjjsB+oX/BjDjrInaFMtxb2W1p5IowSyCb+65rNO\naXKFuP1AV+Nky6I3aTd51b4ylJ3zxSHt0SOP5k2aME2P5CFC9FtqLwKtTmXlzs/f\n0FjlscNuUicCYU8oYtt733/2Cf0vKeeBH3nXk3PwIGR79KkHLbPiSAodvsHh6q/8\nLoCusTY31LCHK1Mady07vkrxjgy6mNkf8SU0eyiRUQAL2YNaOji4p9KJ/BrYeNzM\nW8BI6ZmEGBdk3AVPpY41KjA4dAwyEoLKJYjoqeazCCezb0LNjcpQ8z5A85hmkfpW\nzeImAXA9Fir2+bLUacuySHSGXSK08Sy/tw99i0gBnMwUGfyo/QY8ZY06ka2D3ipo\n65rzaw0hx5zKTCGJzb1y\n-----END CERTIFICATE-----\n",
+  "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAxVPU4DSdQPVZVUjBa6rA\n0eyF1768HffN0a2DkH6lnUYFVoBvFmSBZ1mX/PnrbuWAyebPMgaOEESIVa53651v\nMNSOTEXfJpJtOuMHlVmdLzyth9X6ozSwam+wrz4Y/HqfwNjzisrnkKYtgYFa6Eb/\nqTzbo4dPoM/zaKYpE1b7FY1O8ca6NDXbrXlBfBcp6TtjuINwjMJpJQbS13o3G77b\njKisRCWMYdPH+Z+yqAnq72iZ11S8gs+xB8URcmoySu5kUYjCs4H+NkB5HjrYsNrc\nIKr4isQEmVpc03MTO6RJhcv+Mqm4vBqczhgd0x6p+xMB5KFIuWcmbQv/faWELiEu\nUXQU/h5uyJ2E4qtNDmJtcF9bC2cKmGuMvYTcfbRyLd6n3cPhnm5djT+1yzI3/PNf\nE6ETIXW8mskxmvBktXUV1/z4HH8JvJWwByRgjt24wSzuEAj4fc4EluI5AtJrLcbb\nujEvD/0zPMv4C6sLk1g20EHI/8XKKaozvZ4frH2tMk7fAgMBAAE=\n-----END PUBLIC KEY-----\n"
+}

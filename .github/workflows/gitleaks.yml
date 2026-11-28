@@ -1,0 +1,58 @@
+name: Gitleaks
+
+on:
+  push:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  workflow_dispatch:
+  schedule:
+    - cron: '42 4 * * 0'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitleaks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gitleaks:
+    name: Gitleaks secret scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Protect scan diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_DEBUG:-0}" = "1" ]; then
+            echo "[ERROR] Disable Actions step debug logging before scanning." >&2
+            exit 1
+          fi
+          echo "[INFO] Diagnostic privacy guard passed."
+
+      - name: Check out complete Git history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan Git history with verified Gitleaks CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="8.30.1"
+          EXPECTED_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+          URL="https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          curl -fsSL "$URL" -o "$TMP_DIR/gitleaks.tar.gz"
+          ACTUAL_SHA256="$(sha256sum "$TMP_DIR/gitleaks.tar.gz" | awk '{print $1}')"
+          if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "[ERROR] Gitleaks archive SHA-256 mismatch: $ACTUAL_SHA256" >&2
+            exit 1
+          fi
+          tar -xzf "$TMP_DIR/gitleaks.tar.gz" -C "$TMP_DIR" gitleaks
+          chmod +x "$TMP_DIR/gitleaks"
+          "$TMP_DIR/gitleaks" git --no-banner --redact=100 --report-format json --report-path "$TMP_DIR/report.json" .
+          echo "[INFO] Gitleaks scan passed with zero findings."

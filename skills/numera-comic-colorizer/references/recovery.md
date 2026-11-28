@@ -1,0 +1,23 @@
+# Recovery and resume
+
+Run `status --project <path>` and `resume --project <path>` on the existing project. Read the journal and `work/logs/` to locate the last committed step. Preserve original files, accepted pages, and passing receipts whose evidence has not changed. Resume only missing or invalidated work.
+
+| State | Action |
+| --- | --- |
+| Intent persisted, outcome unknown | Look up the same attempt ID and existing external handle if present. Do not automatically send another submission. If the host cannot settle the outcome, report it and seek a deliberate decision within the remaining budget. |
+| Submitted or pending | Check the original job with bounded waits. Save confirmed status; do not interpret a status event as an image. |
+| Successful artifact not ingested | Retrieve the original bytes from that attempt and ingest its matching result. Do not submit again to retrieve an existing artifact. |
+| Failed or cancelled | Record the terminal state. A retry needs a deliberate new attempt and remaining budget; do not recycle the old attempt ID. |
+| Partial or quarantined | Keep the evidence outside the accepted composite. Confirm role, digest, dimensions, crop identity, and transform; inspect missing or rejected components. |
+| Merge interrupted | Reconcile the project journal and receipts. Reject stale generations, refresh changed inputs, and let only the coordinator commit the merge. |
+| Review evidence changed | Rebuild affected reports and packs. Obtain fresh Stage 5a receipts, then run `qa verify-review` before export. |
+
+```powershell
+$colorizerRoot = 'G:\Program Files\Numera Comic Colorizer Skill'
+$colorizerExe = Join-Path $colorizerRoot 'bin\numera-comic-colorizer.exe'
+$colorizerProject = 'G:\Comics\Chapter 01 Color\work\project.json'
+& $colorizerExe status --project $colorizerProject --json
+& $colorizerExe resume --project $colorizerProject --json
+```
+
+Check each exit status before proceeding. If you cannot recover the required state, keep the working artifacts for diagnosis and label any preview unfinished. Keep credentials, private URLs, and raw image bytes out of shared diagnostics.

@@ -1,0 +1,20 @@
+{
+  "name": "numera-comic-colorizer-skill",
+  "interface": {
+    "displayName": "Numera Comic Colorizer"
+  },
+  "plugins": [
+    {
+      "name": "numera-comic-colorizer",
+      "source": {
+        "source": "url",
+        "url": "https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill.git"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "NONE"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

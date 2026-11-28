@@ -1,0 +1,55 @@
+# Compatibility
+
+## Release targets
+
+The release workflow defines four 64-bit targets. macOS and 32-bit targets are not supported. See [verification](verification.md) for the status of builds and signed downloads.
+
+| Package | Rust target | Executable |
+| --- | --- | --- |
+| `windows-x64` | `x86_64-pc-windows-msvc` | `numera-comic-colorizer.exe` |
+| `windows-arm64` | `aarch64-pc-windows-msvc` | `numera-comic-colorizer.exe` |
+| `linux-x64` | `x86_64-unknown-linux-gnu` | `numera-comic-colorizer` |
+| `linux-arm64` | `aarch64-unknown-linux-gnu` | `numera-comic-colorizer` |
+
+The source workspace pins Rust `1.100.1` and uses edition `2024` with Cargo resolver `3`. Rust is a source development requirement; the packaged CLI is a native executable.
+
+## Compute backends
+
+The workspace locks `wgpu` at `30.0.2` and enables DX12 and Vulkan. `--device auto` prefers an available hardware GPU and reports why it falls back to CPU. A software adapter does not count as hardware acceleration. `--device gpu` fails if the program cannot initialize a hardware adapter; `--device cpu` requests the CPU implementation without probing for a GPU. The default GPU tile budget is 512 MiB; it does not cap whole-process memory. See [performance](performance.md) for the measured DX12 run and [known limitations](known-limitations.md) for hardware checks still open.
+
+## Comic formats
+
+| Direction | Formats |
+| --- | --- |
+| Import | Still PNG, JPEG, WebP, and TIFF images; CBZ and CBR archives; rasterized PDF pages |
+| Export | Lossless PNG directory, CBZ, and Flate-compressed raster PDF |
+
+Edited pages are exported from approved raster buffers. CBZ can also preserve original bytes for eligible, already-colored pages. A PDF export contains raster pages; it does not recreate the original vector objects or text layer.
+
+## Host packages
+
+| Distribution | Manifest |
+| --- | --- |
+| Agent plugin | `plugin.json` |
+| Claude Code | `.claude-plugin/plugin.json` |
+| Codex | `.codex-plugin/plugin.json` |
+| Cursor | `.cursor-plugin/plugin.json` |
+| Antigravity | `.antigravity-plugin/plugin.json` |
+
+`.agents/plugins/marketplace.json` indexes the plugin. All five formats point to the same skill. The installer tracks the assets it owns, refuses unmanaged collisions, and leaves unrelated files alone. The coexistence test covers installing, updating, and uninstalling with Revayat Comic files present. No live host installation is implied by the presence of a manifest.
+
+## Paths and UTF-8
+
+Quote shell arguments that contain spaces. The CLI accepts paths native to the process running it: drive paths on Windows and POSIX paths on Linux or in WSL. In WSL, use the Linux path visible to the Linux process, such as `/mnt/c/Comics/Chapter 01` for a mounted Windows folder. A remote host or a separate environment must transfer original output files to a local workspace before ingestion; its private paths are not local artifact references.
+
+JSON and text files use UTF-8. Persisted artifact paths are relative to `work/`, use `/` separators, and reject absolute paths, URLs, traversal, and symlink escapes. Unicode names may be used where the underlying filesystem supports them.
+
+PowerShell 7 examples from the project directory, after placing the matching verified executable in `bin/`:
+
+```powershell
+$cli = Join-Path $PWD 'bin/numera-comic-colorizer.exe'
+& $cli doctor --json
+& $cli import 'C:\Comics\Chapter 01.cbz' --out 'C:\Comics\Working Chapter 01' --json
+```
+
+In PowerShell 7 on Linux or WSL, use `bin/numera-comic-colorizer` and native POSIX input and output paths.

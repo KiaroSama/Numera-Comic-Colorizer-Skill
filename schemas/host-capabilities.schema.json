@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "host-capabilities.schema.json",
+  "title": "Host capabilities",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "tool_identity",
+    "observed_utc",
+    "schema_evidence",
+    "source_edit",
+    "native_mask",
+    "output_size_control",
+    "original_retrieval",
+    "seed_control",
+    "async_jobs"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "tool_identity": {
+      "type": "string",
+      "minLength": 1
+    },
+    "model_identity": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "observed_utc": {
+      "$ref": "#/$defs/utc"
+    },
+    "schema_evidence": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source_edit": {
+      "$ref": "#/$defs/support"
+    },
+    "max_references": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "native_mask": {
+      "$ref": "#/$defs/support"
+    },
+    "output_size_control": {
+      "$ref": "#/$defs/support"
+    },
+    "original_retrieval": {
+      "$ref": "#/$defs/support"
+    },
+    "seed_control": {
+      "$ref": "#/$defs/support"
+    },
+    "async_jobs": {
+      "$ref": "#/$defs/support"
+    }
+  },
+  "$defs": {
+    "utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z(?![\\s\\S])"
+    },
+    "support": {
+      "type": "string",
+      "enum": [
+        "supported",
+        "unsupported",
+        "unknown"
+      ]
+    }
+  }
+}

@@ -1,0 +1,279 @@
+use std::collections::BTreeSet;
+use std::fs::{self, File, Metadata};
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+use crate::types::TRANSACTION_DIR;
+use crate::{
+    InstallError, InstallResult, OWNERSHIP_MANIFEST, OWNERSHIP_MARKER, OwnedFileRecord,
+    PluginFormat,
+};
+
+const INVENTORY: &str = "install/skill-files.txt";
+const MARKETPLACE: &str = ".agents/plugins/marketplace.json";
+const FORMATS: [PluginFormat; 5] = [
+    PluginFormat::AgentPlugins,
+    PluginFormat::ClaudeCode,
+    PluginFormat::Codex,
+    PluginFormat::Cursor,
+    PluginFormat::Antigravity,
+];
+const MAX_METADATA_BYTES: u64 = 8 * 1024 * 1024;
+
+pub(crate) fn safe_rel(path: &str) -> InstallResult<()> {
+    let invalid = path.split('/').any(|part| {
+        let stem = part
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end()
+            .to_ascii_uppercase();
+        let reserved = matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) || ["COM", "LPT"].iter().any(|prefix| {
+            stem.strip_prefix(prefix).is_some_and(|suffix| {
+                matches!(
+                    suffix,
+                    "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+        });
+        part.is_empty()
+            || part.ends_with(['.', ' '])
+            || reserved
+            || part
+                .chars()
+                .any(|c| c.is_control() || "\\:<>\"|?*".contains(c))
+    });
+    if invalid {
+        return Err(InstallError::UnsafePath(path.into()));
+    }
+    Ok(())
+}
+
+pub(crate) fn asset_path(path: &str) -> InstallResult<()> {
+    safe_rel(path)?;
+    let top = path.split('/').next().unwrap_or_default();
+    if [OWNERSHIP_MANIFEST, TRANSACTION_DIR]
+        .iter()
+        .any(|name| top.eq_ignore_ascii_case(name))
+    {
+        return Err(InstallError::UnsafePath(path.into()));
+    }
+    Ok(())
+}
+
+pub(crate) fn unique_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> InstallResult<()> {
+    let mut keys = BTreeSet::new();
+    for path in paths {
+        asset_path(path)?;
+        if !keys.insert(path.to_uppercase()) {
+            return Err(InstallError::Invalid(
+                "duplicate or case-aliasing asset paths",
+            ));
+        }
+    }
+    for key in &keys {
+        if key
+            .match_indices('/')
+            .any(|(index, _)| keys.contains(&key[..index]))
+        {
+            return Err(InstallError::Invalid(
+                "an asset path is an ancestor of another asset",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn metadata(path: &Path) -> InstallResult<Option<Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            #[cfg(windows)]
+            let reparse = {
+                use std::os::windows::fs::MetadataExt;
+                meta.file_attributes() & 0x400 != 0
+            };
+            #[cfg(not(windows))]
+            let reparse = false;
+            if meta.file_type().is_symlink() || reparse {
+                return Err(InstallError::UnsafePath(path.into()));
+            }
+            Ok(Some(meta))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(crate) fn checked(root: &Path, rel: &str, directory: bool) -> InstallResult<Option<PathBuf>> {
+    safe_rel(rel)?;
+    let mut path = root.to_owned();
+    let mut parts = rel.split('/').peekable();
+    while let Some(part) = parts.next() {
+        path.push(part);
+        let Some(meta) = metadata(&path)? else {
+            return Ok(None);
+        };
+        if (parts.peek().is_some() || directory) && !meta.is_dir()
+            || parts.peek().is_none() && !directory && !meta.is_file()
+        {
+            return Err(InstallError::UnsafePath(path));
+        }
+    }
+    if fs::canonicalize(&path)? != path {
+        return Err(InstallError::UnsafePath(path));
+    }
+    Ok(Some(path))
+}
+
+pub(crate) fn normalize_root(path: &Path) -> InstallResult<PathBuf> {
+    let absolute = std::path::absolute(path)?;
+    if absolute
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(InstallError::UnsafePath(absolute));
+    }
+    let mut normalized = None;
+    for ancestor in absolute
+        .ancestors()
+        .filter(|part| part.has_root())
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+    {
+        if let Some(meta) = metadata(ancestor)? {
+            if !meta.is_dir() {
+                return Err(InstallError::UnsafePath(ancestor.into()));
+            }
+            normalized = Some(fs::canonicalize(ancestor)?);
+        } else {
+            let base = normalized
+                .as_mut()
+                .ok_or(InstallError::UnsafePath(absolute.clone()))?;
+            let name = ancestor
+                .file_name()
+                .ok_or(InstallError::UnsafePath(absolute.clone()))?;
+            let name = name
+                .to_str()
+                .ok_or(InstallError::UnsafePath(ancestor.into()))?;
+            safe_rel(name)?;
+            base.push(name);
+        }
+    }
+    normalized.ok_or(InstallError::UnsafePath(absolute))
+}
+
+pub(crate) fn read_metadata(path: &Path) -> InstallResult<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_METADATA_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_METADATA_BYTES {
+        return Err(InstallError::Invalid(
+            "installer metadata exceeds its size limit",
+        ));
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn digest(bytes: &[u8]) -> String {
+    hex(Sha256::digest(bytes).as_slice())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut result = String::with_capacity(2 * bytes.len());
+    for &byte in bytes {
+        result.push(char::from(HEX[usize::from(byte >> 4)]));
+        result.push(char::from(HEX[usize::from(byte & 15)]));
+    }
+    result
+}
+
+pub(crate) fn valid_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub(crate) fn digest_file(path: &Path) -> InstallResult<String> {
+    let mut file = File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0_u8; 16 * 1024];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => hash.update(&buffer[..n]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(hex(hash.finalize().as_slice()))
+}
+
+pub(crate) fn current_digest(root: &Path, rel: &str) -> InstallResult<Option<String>> {
+    checked(root, rel, false)?
+        .as_deref()
+        .map(digest_file)
+        .transpose()
+}
+
+pub(crate) fn inventory(
+    root: &Path,
+    format: PluginFormat,
+    explicit: Option<&[String]>,
+) -> InstallResult<Vec<OwnedFileRecord>> {
+    let mut paths = if let Some(paths) = explicit {
+        paths.to_vec()
+    } else if format == PluginFormat::PortableBinary {
+        vec![format.manifest().to_owned()]
+    } else {
+        let file = checked(root, INVENTORY, false)?
+            .ok_or(InstallError::Invalid("install/skill-files.txt is missing"))?;
+        let text = String::from_utf8(read_metadata(&file)?)
+            .map_err(|_| InstallError::Invalid("install/skill-files.txt must be UTF-8"))?;
+        let mut paths: Vec<_> = text
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(str::to_owned)
+            .collect();
+        unique_paths(paths.iter().map(String::as_str))?;
+        if !paths.iter().any(|path| path == format.manifest()) {
+            return Err(InstallError::Invalid(
+                "the requested plugin manifest is absent from the asset list",
+            ));
+        }
+        paths.retain(|path| {
+            if path.eq_ignore_ascii_case(MARKETPLACE) {
+                return format == PluginFormat::AgentPlugins;
+            }
+            !FORMATS
+                .iter()
+                .any(|item| item != &format && path.eq_ignore_ascii_case(item.manifest()))
+        });
+        paths
+    };
+    unique_paths(paths.iter().map(String::as_str))?;
+    if paths.is_empty() {
+        return Err(InstallError::Invalid("no files to install"));
+    }
+    paths.sort_unstable();
+    paths
+        .into_iter()
+        .map(|relpath| {
+            let path = checked(root, &relpath, false)?
+                .ok_or_else(|| InstallError::Changed(root.join(&relpath)))?;
+            Ok(OwnedFileRecord {
+                relpath,
+                sha256: digest_file(&path)?,
+                ownership: OWNERSHIP_MARKER.to_owned(),
+            })
+        })
+        .collect()
+}

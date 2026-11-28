@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "style-lock.schema.json",
+  "title": "Style lock",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "revision",
+    "mode",
+    "line_preservation",
+    "saturation_range",
+    "temperature_bias",
+    "shading_policy",
+    "texture_policy",
+    "highlight_policy",
+    "background_policy",
+    "content_sha256"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709551615
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "source_tone_preserving"
+      ]
+    },
+    "line_preservation": {
+      "type": "boolean"
+    },
+    "saturation_range": {
+      "type": "array",
+      "prefixItems": [
+        {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      ],
+      "items": false,
+      "minItems": 2
+    },
+    "temperature_bias": {
+      "type": "number",
+      "minimum": -1,
+      "maximum": 1
+    },
+    "shading_policy": {
+      "type": "string",
+      "minLength": 1
+    },
+    "texture_policy": {
+      "type": "string",
+      "minLength": 1
+    },
+    "highlight_policy": {
+      "type": "string",
+      "minLength": 1
+    },
+    "background_policy": {
+      "type": "string",
+      "minLength": 1
+    },
+    "calibration_pages": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/id"
+      }
+    },
+    "content_sha256": {
+      "$ref": "#/$defs/sha256"
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,128}(?![\\s\\S])",
+      "not": {
+        "enum": [
+          ".",
+          ".."
+        ]
+      }
+    },
+    "sha256": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    }
+  }
+}

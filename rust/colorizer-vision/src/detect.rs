@@ -1,0 +1,282 @@
+use crate::{
+    Rect,
+    crops::{overlaps, pad, union},
+};
+use colorizer_ir::{ColorizerError, ColorizerResult};
+use image::{DynamicImage, GrayImage};
+use imageproc::region_labelling::{Connectivity, connected_components};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProtectionKind {
+    Balloon,
+    OpenBalloon,
+    TextOrMark,
+    Border,
+    Gutter,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProtectionShape {
+    pub bounds: Rect,
+    pub kind: ProtectionKind,
+}
+#[derive(Clone, Debug)]
+pub struct Detection {
+    pub shapes: Vec<ProtectionShape>,
+    pub protected: Vec<u8>,
+    pub uncertain: Vec<u8>,
+}
+
+#[derive(Clone, Copy)]
+struct Component {
+    bounds: Rect,
+    area: u32,
+}
+
+fn census(labels: &image::ImageBuffer<image::Luma<u32>, Vec<u32>>) -> BTreeMap<u32, Component> {
+    let mut components = BTreeMap::<u32, Component>::new();
+    for (x, y, pixel) in labels.enumerate_pixels() {
+        let k = pixel.0[0];
+        if k == 0 {
+            continue;
+        }
+        let row = components.entry(k).or_insert(Component {
+            bounds: [x, y, 1, 1],
+            area: 0,
+        });
+        row.bounds = union(row.bounds, [x, y, 1, 1]);
+        row.area += 1;
+    }
+    components
+}
+
+fn paint(mask: &mut [u8], width: u32, rect: Rect) {
+    let [x, y, w, h] = rect;
+    for row in y..y + h {
+        let start = (row * width + x) as usize;
+        mask[start..start + w as usize].fill(255);
+    }
+}
+
+fn enclosing_extent(
+    labels: &image::ImageBuffer<image::Luma<u32>, Vec<u32>>,
+    label: u32,
+    rect: Rect,
+    mask: &mut [u8],
+    halo: u32,
+) {
+    let [x, y, w, h] = rect;
+    let size = [labels.width(), labels.height()];
+    for row in y..y + h {
+        let first = (x..x + w).find(|&col| labels.get_pixel(col, row).0[0] == label);
+        let last = (x..x + w).rfind(|&col| labels.get_pixel(col, row).0[0] == label);
+        if let (Some(left), Some(right)) = (first, last) {
+            paint(
+                mask,
+                size[0],
+                pad([left, row, right - left + 1, 1], halo, size),
+            );
+        }
+    }
+}
+
+fn is_balloon_outline(
+    labels: &image::ImageBuffer<image::Luma<u32>, Vec<u32>>,
+    label: u32,
+    c: Component,
+) -> bool {
+    let [x, y, w, h] = c.bounds;
+    if w < 9
+        || h < 7
+        || c.area * 2 >= w * h
+        || w > labels.width() / 2
+        || h > labels.height() / 2
+        || w > 5 * h
+        || h > 4 * w
+    {
+        return false;
+    }
+    // A bounded outline must surround both axes and leave a real interior.
+    let hit = |a, b| labels.get_pixel(a, b).0[0] == label;
+    let mx = x + w / 2;
+    let my = y + h / 2;
+    (x..x + w / 3).any(|a| hit(a, my))
+        && (x + 2 * w / 3..x + w).any(|a| hit(a, my))
+        && (y..y + h / 3).any(|b| hit(mx, b))
+        && (y + 2 * h / 3..y + h).any(|b| hit(mx, b))
+        && !hit(mx, my)
+        && (x + w / 3..x + 2 * w / 3).filter(|&a| !hit(a, my)).count() >= (w / 5) as usize
+}
+
+fn marks(
+    mask: &mut [u8],
+    shapes: &mut Vec<ProtectionShape>,
+    glyphs: Vec<Rect>,
+    size: [u32; 2],
+    halo: u32,
+) {
+    let mut clusters: Vec<(Rect, u32)> = Vec::new();
+    // Sorted row order limits clustering to physically adjacent marks.
+    let mut glyphs = glyphs;
+    glyphs.sort_by_key(|r| (r[1], r[0]));
+    for b in glyphs {
+        if let Some((bounds, count)) = clusters.iter_mut().rev().take(64).find(|(r, _)| {
+            r[2].max(b[2]) <= 8 * r[2].min(b[2]).max(1)
+                && overlaps(pad(*r, 3, size), b)
+                && union(*r, b)[2] <= 96
+                && union(*r, b)[3] <= 96
+        }) {
+            *bounds = union(*bounds, b);
+            *count += 1;
+        } else {
+            clusters.push((b, 1));
+        }
+    }
+    for (bounds, count) in clusters {
+        if count >= 2 || (bounds[2] <= 22 && bounds[3] <= 22) {
+            let bounds = pad(bounds, halo, size);
+            paint(mask, size[0], bounds);
+            shapes.push(ProtectionShape {
+                bounds,
+                kind: ProtectionKind::TextOrMark,
+            });
+        }
+    }
+}
+
+pub fn detect_protection(img: &DynamicImage, halo: u32) -> ColorizerResult<Detection> {
+    let size = [img.width(), img.height()];
+    let pixels = u64::from(size[0]) * u64::from(size[1]);
+    if pixels == 0 || pixels > 64 * 1024 * 1024 || !(1..=2).contains(&halo) {
+        return Err(ColorizerError::Validation(
+            "invalid protection geometry or halo".into(),
+        ));
+    }
+    let luma = img.to_luma8();
+    let threshold = imageproc::contrast::otsu_level(&luma).clamp(20, 235);
+    let mut protected = vec![0; pixels as usize];
+    let mut uncertain = vec![0; pixels as usize];
+    let mut shapes = Vec::new();
+    let mut glyphs = Vec::new();
+    for pass in 0..3 {
+        let binary = GrayImage::from_fn(size[0], size[1], |x, y| {
+            let v = luma.get_pixel(x, y).0[0];
+            // Local contrast recovers outlines merged with their fill by global Otsu.
+            let selected = match pass {
+                0 => v <= threshold,
+                1 => v > threshold,
+                _ => [
+                    (x.saturating_sub(1), y),
+                    ((x + 1).min(size[0] - 1), y),
+                    (x, y.saturating_sub(1)),
+                    (x, (y + 1).min(size[1] - 1)),
+                ]
+                .into_iter()
+                .any(|(nx, ny)| v.abs_diff(luma.get_pixel(nx, ny).0[0]) >= 40),
+            };
+            image::Luma([if selected { 255 } else { 0 }])
+        });
+        let labels = connected_components(&binary, Connectivity::Eight, image::Luma([0]));
+        let components = census(&labels);
+        for (id, c) in components {
+            let [x, y, w, h] = c.bounds;
+            if is_balloon_outline(&labels, id, c) {
+                enclosing_extent(&labels, id, c.bounds, &mut protected, halo);
+                shapes.push(ProtectionShape {
+                    bounds: pad(c.bounds, halo, size),
+                    kind: ProtectionKind::Balloon,
+                });
+            } else if (w >= size[0] / 2 && h <= 4 && w >= 8)
+                || (h >= size[1] / 2 && w <= 4 && h >= 8)
+            {
+                let bounds = pad(c.bounds, halo, size);
+                paint(&mut protected, size[0], bounds);
+                shapes.push(ProtectionShape {
+                    bounds,
+                    kind: ProtectionKind::Border,
+                });
+            } else if w >= 9
+                && h >= 7
+                && w <= size[0] / 3
+                && h <= size[1] / 3
+                && w <= 5 * h
+                && h <= 4 * w
+                && c.area * 4 <= w * h
+                && (x..x + w)
+                    .filter(|&col| labels.get_pixel(col, y + h / 2).0[0] == id)
+                    .count()
+                    >= 1
+                && (y..y + h)
+                    .filter(|&row| labels.get_pixel(x + w / 2, row).0[0] == id)
+                    .count()
+                    >= 1
+            {
+                // Open outlines stay inside their local evidence bounds, never the panel.
+                let bounds = pad(c.bounds, halo, size);
+                paint(&mut protected, size[0], bounds);
+                shapes.push(ProtectionShape {
+                    bounds,
+                    kind: ProtectionKind::OpenBalloon,
+                });
+            } else if c.area >= 2
+                && w <= 40
+                && h <= 40
+                && w <= size[0] / 3
+                && h <= size[1] / 3
+                && (c.area * 5 >= w * h || w <= 4 || h <= 4)
+            {
+                glyphs.push(c.bounds);
+            } else if c.area == 1 && x > 0 && y > 0 && x + 1 < size[0] && y + 1 < size[1] {
+                uncertain[(y * size[0] + x) as usize] = 255;
+            }
+        }
+    }
+    glyphs.sort_unstable();
+    glyphs.dedup();
+    marks(&mut protected, &mut shapes, glyphs, size, halo);
+    for horizontal in [true, false] {
+        let (lines, along) = if horizontal {
+            (size[1], size[0])
+        } else {
+            (size[0], size[1])
+        };
+        let clear = |line| {
+            (0..along).all(|i| {
+                if horizontal {
+                    luma.get_pixel(i, line).0[0] >= 250
+                } else {
+                    luma.get_pixel(line, i).0[0] >= 250
+                }
+            })
+        };
+        let mut pos = 0;
+        while pos < lines {
+            if !clear(pos) {
+                pos += 1;
+                continue;
+            }
+            let start = pos;
+            while pos < lines && clear(pos) {
+                pos += 1;
+            }
+            if pos - start >= 2 && pos - start <= lines / 6 && (start > 0 || pos < lines) {
+                let bounds = if horizontal {
+                    [0, start, along, pos - start]
+                } else {
+                    [start, 0, pos - start, along]
+                };
+                let bounds = pad(bounds, halo, size);
+                paint(&mut protected, size[0], bounds);
+                shapes.push(ProtectionShape {
+                    bounds,
+                    kind: ProtectionKind::Gutter,
+                });
+            }
+        }
+    }
+    Ok(Detection {
+        shapes,
+        protected,
+        uncertain,
+    })
+}

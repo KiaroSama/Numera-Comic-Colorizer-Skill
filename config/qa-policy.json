@@ -1,0 +1,53 @@
+{
+  "policy_version": "1.0.0",
+  "calibration_note": "The measured limits are fixture-calibrated operating limits, not universal guarantees. Their acceptance bands come from the synthetic cases described below and need validation on representative pages. Zero changes in protected pixels is an exact requirement and does not depend on calibration.",
+  "thresholds": {
+    "max_protected_changed_pixels": {
+      "value": 0,
+      "unit": "pixels",
+      "basis": "Compare canonical decoded samples pixel for pixel within P, U, and outside E. Any changed channel counts as one changed pixel. A fixture with one changed protected pixel must fail."
+    },
+    "max_novel_chroma_edge_ratio": {
+      "value": 0.01,
+      "unit": "ratio",
+      "basis": "Use a 100-position editable edge fixture. Accept at most one new chroma edge position unsupported by a source luminance edge, divided by the editable positions checked."
+    },
+    "max_color_bleed_outside_region_ratio": {
+      "value": 0,
+      "unit": "ratio",
+      "basis": "For a flat region bordered by another eligible region, divide the pixels influenced outside the intended region by the pixels checked outside the region. The one-pixel-spill fixture must fail even when the spilled pixel is editable."
+    },
+    "min_ink_contrast_visibility_ratio": {
+      "value": 0.95,
+      "unit": "ratio",
+      "basis": "On a dark line over a flat fill, compare rendered ink-to-neighbor linear luminance contrast with source contrast. The visibility score is the rendered contrast divided by nonzero source contrast. Allow at most a five-percent loss on this fixture."
+    },
+    "max_screentone_energy_drift_ratio": {
+      "value": 0.05,
+      "unit": "ratio",
+      "basis": "Use a periodic tone crop with nonzero source energy. Divide the absolute change in high-frequency linear luminance energy by source energy; accept at most a five-percent change on this fixture."
+    },
+    "max_palette_oklab_distance": {
+      "value": 0.04,
+      "unit": "oklab_distance",
+      "basis": "Compare a uniform rendered midtone swatch with its reference using Euclidean distance in unscaled OKLab. For the synthetic swatch case, a 0.03 single-axis change stays inside the limit and 0.05 falls outside."
+    }
+  },
+  "defects": {
+    "PROTECTED_PIXEL_CHANGED": {"severity":"hard_fail","unit":"pixels","description":"A canonical pixel in P, U, or outside E differs from the source."},
+    "SOURCE_MUTATED": {"severity":"hard_fail","unit":"sha256_match","description":"The immutable source digest differs from the recorded digest."},
+    "BUBBLE_MASK_INCOMPLETE": {"severity":"hard_fail","unit":"regions","description":"A speech or thought bubble, including its tail, lacks complete protection."},
+    "TEXT_OR_SFX_TINTED": {"severity":"hard_fail","unit":"pixels","description":"Text or sound effects were tinted."},
+    "INK_DETAIL_LOST": {"severity":"hard_fail","unit":"ratio","description":"Ink-to-neighbor contrast falls below the visibility limit."},
+    "SCREENTONE_CHANGED": {"severity":"hard_fail","unit":"ratio","description":"Screentone energy drift exceeds the fixture limit."},
+    "COLOR_BLEED": {"severity":"hard_fail","unit":"ratio","description":"A region's color leaked outside its approved boundary."},
+    "WRONG_CHARACTER_STATE": {"severity":"hard_fail","unit":"regions","description":"A region uses the wrong character state or outfit."},
+    "PALETTE_DRIFT": {"severity":"hard_fail","unit":"oklab_distance","description":"A rendered swatch is too far from its locked palette color."},
+    "STYLE_DRIFT": {"severity":"hard_fail","unit":"review_findings","description":"A visual check found a deviation from the locked style."},
+    "NEW_CHROMA_CONTOUR": {"severity":"hard_fail","unit":"ratio","description":"New chroma edges unsupported by source detail exceed the limit."},
+    "CROP_ALIGNMENT_FAILED": {"severity":"hard_fail","unit":"pixels","description":"A proposal crop could not be registered to its source region."},
+    "ARTIFACT_NOT_ORIGINAL": {"severity":"hard_fail","unit":"artifacts","description":"The submitted artifact is not a verified original output."},
+    "STALE_RECEIPT": {"severity":"hard_fail","unit":"receipts","description":"A review receipt does not bind to the current artifact revision and digests."},
+    "REGION_UNRESOLVED": {"severity":"hard_fail","unit":"regions","description":"A required region still lacks an accepted correction or decision."}
+  }
+}

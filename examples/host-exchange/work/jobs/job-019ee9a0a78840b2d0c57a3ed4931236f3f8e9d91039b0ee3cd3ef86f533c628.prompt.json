@@ -1,0 +1,17 @@
+{
+  "route": "source_conditioned_local_mask",
+  "prompt": "Use the verified source crop. Return an original color proposal at the declared geometry. The local compositor applies the mask. Use the supplied reference bindings and color data: {\"mode\":\"smooth_field\",\"references\":[],\"colors\":[]}. Preserve source geometry and ink where a source crop is used. Forbidden changes: Speech and thought bubbles, Tails, Outlines, Text, Captions, SFX, Numbers, Signatures, Watermarks, Panel borders, Redrawing or moving the composition.",
+  "forbidden_changes": [
+    "Speech and thought bubbles",
+    "Tails",
+    "Outlines",
+    "Text",
+    "Captions",
+    "SFX",
+    "Numbers",
+    "Signatures",
+    "Watermarks",
+    "Panel borders",
+    "Redrawing or moving the composition"
+  ]
+}

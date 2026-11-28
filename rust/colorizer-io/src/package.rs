@@ -1,0 +1,272 @@
+use crate::{
+    archive::ZipPages,
+    export::{ExportFormat, PREVIEW, entry_name, page_buffer, pdf_channels, pdf_content},
+    images::{self, MAX_INPUT, MAX_PAGE_BYTES, MAX_PIXELS, read_file, read_limited},
+    invalid, pdf,
+};
+use colorizer_ir::{ColorizerError, ColorizerResult, Project, WorkRoot};
+use flate2::bufread::ZlibDecoder;
+use lopdf::{Dictionary, Document, Object, Stream};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct PackageReport {
+    pub path: PathBuf,
+    pub format: ExportFormat,
+    pub page_count: usize,
+    pub preview: bool,
+}
+
+pub fn verify_package(
+    project: &Project,
+    root: &WorkRoot,
+    path: &Path,
+) -> ColorizerResult<PackageReport> {
+    project.validate()?;
+    colorizer_ir::verify_originals_immutable(root, project)?;
+    let format = if path.is_dir() {
+        ExportFormat::PngDir
+    } else {
+        match path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("cbz") => ExportFormat::Cbz,
+            Some("pdf") => ExportFormat::Pdf,
+            _ => {
+                return Err(ColorizerError::UnsupportedInput(
+                    "unknown package type".into(),
+                ));
+            }
+        }
+    };
+    verify_at(project, root, path, format, false)
+}
+
+fn same_count(actual: usize, expected: usize) -> ColorizerResult<()> {
+    if actual != expected {
+        return Err(invalid(format!(
+            "package count mismatch: expected {expected}, got {actual}"
+        )));
+    }
+    Ok(())
+}
+
+fn verify_raster(
+    project: &Project,
+    root: &WorkRoot,
+    format: ExportFormat,
+    preview: bool,
+    i: usize,
+    named: &str,
+    bytes: &[u8],
+) -> ColorizerResult<()> {
+    let page = &project.pages[i];
+    let (expected, original, ext) = page_buffer(page, root, format, preview)?;
+    if named != entry_name(i, ext) {
+        return Err(invalid(format!(
+            "package page order or name mismatch: {named}"
+        )));
+    }
+    let actual = images::decode(bytes, MAX_PIXELS)?.image;
+    if actual.color() != expected.color()
+        || (actual.width(), actual.height()) != (expected.width(), expected.height())
+        || actual.as_bytes() != expected.as_bytes()
+    {
+        return Err(invalid(format!("package pixel mismatch on page {}", i + 1)));
+    }
+    if bytes != original {
+        return Err(invalid(format!(
+            "package bytes differ from the approved file on page {}",
+            i + 1
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_at(
+    project: &Project,
+    root: &WorkRoot,
+    path: &Path,
+    format: ExportFormat,
+    preview: bool,
+) -> ColorizerResult<PackageReport> {
+    crate::archive::check_count(project.pages.len())?;
+    match format {
+        ExportFormat::PngDir => {
+            if path.join(PREVIEW).is_file() != preview {
+                return Err(invalid(
+                    "package preview marker does not match expected status",
+                ));
+            }
+            let mut entries = Vec::new();
+            for item in fs::read_dir(path)? {
+                let item = item?;
+                let name = item
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| invalid("package file name is not UTF-8"))?;
+                if preview && name == PREVIEW {
+                    continue;
+                }
+                if !item.file_type()?.is_file() {
+                    return Err(invalid("unexpected package entry type"));
+                }
+                entries.push((name, item.path()));
+                if entries.len() > project.pages.len() {
+                    return Err(invalid("extra package entries"));
+                }
+            }
+            same_count(entries.len(), project.pages.len())?;
+            entries.sort_by(|a, b| crate::natural_cmp(&a.0, &b.0));
+            for (i, (name, path)) in entries.into_iter().enumerate() {
+                verify_raster(
+                    project,
+                    root,
+                    format,
+                    preview,
+                    i,
+                    &name,
+                    &read_file(&path, MAX_PAGE_BYTES)?,
+                )?;
+            }
+        }
+        ExportFormat::Cbz => {
+            let mut zip = ZipPages::open(path)?;
+            same_count(zip.member_count, project.pages.len())?;
+            same_count(zip.entries.len(), project.pages.len())?;
+            for (i, (name, index)) in std::mem::take(&mut zip.entries).into_iter().enumerate() {
+                if index != i {
+                    return Err(invalid("CBZ entries are not in page order"));
+                }
+                verify_raster(project, root, format, false, i, &name, &zip.read(index)?)?;
+            }
+        }
+        ExportFormat::Pdf => verify_pdf(project, root, path)?,
+    }
+    Ok(PackageReport {
+        path: path.to_path_buf(),
+        format,
+        page_count: project.pages.len(),
+        preview,
+    })
+}
+
+fn pdf_get<T>(r: lopdf::Result<T>) -> ColorizerResult<T> {
+    r.map_err(|e| invalid(format!("PDF package: {e}")))
+}
+
+fn exact_keys(d: &Dictionary, keys: &[&[u8]]) -> ColorizerResult<()> {
+    if d.iter().any(|(k, _)| !keys.contains(&k.as_slice())) {
+        return Err(invalid("unexpected PDF package dictionary entry"));
+    }
+    Ok(())
+}
+
+fn dictionary_stream<'a>(
+    pdf: &'a Document,
+    d: &Dictionary,
+    k: &[u8],
+) -> ColorizerResult<&'a Stream> {
+    let id = pdf_get(d.get(k).and_then(Object::as_reference))?;
+    pdf_get(pdf.get_object(id).and_then(Object::as_stream))
+}
+
+fn check_stream(
+    s: &Stream,
+    w: u32,
+    h: u32,
+    depth: u8,
+    color: &[u8],
+    expected: &[u8],
+) -> ColorizerResult<()> {
+    exact_keys(
+        &s.dict,
+        &[
+            b"Type",
+            b"Subtype",
+            b"Width",
+            b"Height",
+            b"BitsPerComponent",
+            b"ColorSpace",
+            b"SMask",
+            b"Length",
+            b"Filter",
+        ],
+    )?;
+    if pdf_get(s.dict.get(b"Type").and_then(Object::as_name))? != b"XObject"
+        || pdf_get(s.dict.get(b"Subtype").and_then(Object::as_name))? != b"Image"
+        || pdf_get(s.dict.get(b"Filter").and_then(Object::as_name))? != b"FlateDecode"
+        || pdf_get(s.dict.get(b"ColorSpace").and_then(Object::as_name))? != color
+    {
+        return Err(invalid("PDF image is not the expected Flate image"));
+    }
+    let number = |key: &[u8]| pdf_get(s.dict.get(key).and_then(Object::as_i64));
+    if number(b"Width")? != i64::from(w)
+        || number(b"Height")? != i64::from(h)
+        || number(b"BitsPerComponent")? != i64::from(depth)
+    {
+        return Err(invalid("PDF image sample layout mismatch"));
+    }
+    let mut decoder = ZlibDecoder::new(s.content.as_slice());
+    let actual = read_limited(&mut decoder, expected.len() as u64)?;
+    if actual != expected || decoder.total_in() != s.content.len() as u64 {
+        return Err(invalid("PDF decompressed pixels or stream length differ"));
+    }
+    Ok(())
+}
+
+fn verify_pdf(project: &Project, root: &WorkRoot, path: &Path) -> ColorizerResult<()> {
+    let bytes = read_file(path, MAX_INPUT)?;
+    let doc = pdf::inspect(&bytes)?;
+    let ids = doc
+        .page_iter()
+        .take(crate::archive::MAX_PAGES + 1)
+        .collect::<Vec<_>>();
+    same_count(ids.len(), project.pages.len())?;
+    for (i, id) in ids.into_iter().enumerate() {
+        let page = &project.pages[i];
+        let (expected, _, _) = page_buffer(page, root, ExportFormat::Pdf, false)?;
+        let d = pdf_get(doc.get_dictionary(id))?;
+        exact_keys(
+            d,
+            &[b"Type", b"Parent", b"MediaBox", b"Contents", b"Resources"],
+        )?;
+        let mb = pdf_get(d.get(b"MediaBox").and_then(Object::as_array))?;
+        let bounds = mb
+            .iter()
+            .map(|n| pdf_get(n.as_float()))
+            .collect::<ColorizerResult<Vec<_>>>()?;
+        let (w, h) = (page.width, page.height);
+        if bounds != [0.0, 0.0, w as f32, h as f32] {
+            return Err(invalid("PDF page box does not match approved dimensions"));
+        }
+        let content = dictionary_stream(&doc, d, b"Contents")?;
+        exact_keys(&content.dict, &[b"Length"])?;
+        if content.content != pdf_content(w, h).as_bytes() {
+            return Err(invalid("PDF placement/content differs from approved page"));
+        }
+        let resources = pdf_get(d.get(b"Resources").and_then(Object::as_dict))?;
+        exact_keys(resources, &[b"XObject"])?;
+        let objects = pdf_get(resources.get(b"XObject").and_then(Object::as_dict))?;
+        exact_keys(objects, &[b"Scan"])?;
+        let scan = dictionary_stream(&doc, objects, b"Scan")?;
+        let (rgb, alpha) = pdf_channels(&expected);
+        check_stream(scan, w, h, page.bit_depth, b"DeviceRGB", &rgb)?;
+        if page.has_alpha {
+            let mask = dictionary_stream(&doc, &scan.dict, b"SMask")?;
+            if mask.dict.has(b"SMask") {
+                return Err(invalid("unexpected nested PDF alpha mask"));
+            }
+            check_stream(mask, w, h, page.bit_depth, b"DeviceGray", &alpha)?;
+        } else if scan.dict.has(b"SMask") {
+            return Err(invalid("unexpected PDF alpha mask"));
+        }
+    }
+    Ok(())
+}

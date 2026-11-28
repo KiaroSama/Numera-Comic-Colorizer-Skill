@@ -1,0 +1,339 @@
+use clap::{Parser, Subcommand, ValueEnum};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(
+    name = "numera-comic-colorizer",
+    version,
+    about = "Colorize comics while preserving source artwork."
+)]
+pub struct Cli {
+    #[arg(long, global = true)]
+    pub json: bool,
+    #[command(subcommand)]
+    pub command: Command,
+}
+#[derive(Subcommand)]
+pub enum Command {
+    Doctor,
+    Import {
+        input: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        pdf_dpi: Option<f32>,
+        #[arg(long)]
+        max_pixels: Option<u64>,
+    },
+    References {
+        #[command(subcommand)]
+        action: References,
+    },
+    Palette {
+        #[command(subcommand)]
+        action: Palette,
+    },
+    Masks {
+        #[command(subcommand)]
+        action: Masks,
+    },
+    Plan {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        capabilities: PathBuf,
+        #[arg(long, value_enum, default_value = "region-flat")]
+        mode: Mode,
+    },
+    Jobs {
+        #[command(subcommand)]
+        action: Jobs,
+    },
+    Compose {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long, value_enum, default_value = "auto")]
+        device: Device,
+        #[arg(long, default_value_t = 512)]
+        budget_mib: u64,
+        #[arg(long, value_enum, default_value = "region-flat")]
+        mode: Mode,
+    },
+    Qa {
+        #[command(subcommand)]
+        action: Qa,
+    },
+    Repair {
+        #[command(subcommand)]
+        action: Repair,
+    },
+    Recolor {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        character: String,
+        #[arg(long)]
+        state: String,
+        #[arg(long)]
+        palette: u64,
+    },
+    Preview {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, value_enum)]
+        format: Option<Format>,
+    },
+    Export {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, value_enum)]
+        format: Option<Format>,
+    },
+    Batch {
+        #[command(subcommand)]
+        action: Batch,
+    },
+    Resume {
+        #[arg(long)]
+        project: PathBuf,
+    },
+    Status {
+        #[arg(long)]
+        project: PathBuf,
+    },
+    Install {
+        #[arg(long)]
+        source: PathBuf,
+        #[arg(long)]
+        target: PathBuf,
+        #[arg(long, value_enum)]
+        format: InstallFormat,
+        #[arg(long)]
+        overwrite_modified: bool,
+    },
+    Update {
+        #[arg(long)]
+        source: PathBuf,
+        #[arg(long)]
+        target: PathBuf,
+        #[arg(long, value_enum)]
+        format: InstallFormat,
+        #[arg(long)]
+        overwrite_modified: bool,
+    },
+    Uninstall {
+        #[arg(long)]
+        target: PathBuf,
+    },
+}
+#[derive(Subcommand)]
+pub enum References {
+    Discover {
+        #[arg(long)]
+        project: PathBuf,
+    },
+    Ingest {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        manifest: PathBuf,
+    },
+}
+#[derive(Subcommand)]
+pub enum Palette {
+    Propose {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    Lock {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    Revise {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        character: String,
+        #[arg(long)]
+        state: String,
+        #[arg(long)]
+        swatch: Option<String>,
+    },
+}
+#[derive(Subcommand)]
+pub enum Masks {
+    Build {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        page: Option<String>,
+    },
+    Inspect {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        page: Option<String>,
+    },
+    Revise {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        page: String,
+        #[arg(long)]
+        r#override: PathBuf,
+    },
+}
+#[derive(Subcommand)]
+pub enum Jobs {
+    Prepare {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        capabilities: PathBuf,
+        #[arg(long, value_enum, default_value = "region-flat")]
+        mode: Mode,
+    },
+    BeginAttempt {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        job: String,
+        #[arg(long)]
+        capabilities: PathBuf,
+    },
+    Ingest {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        result: PathBuf,
+    },
+}
+#[derive(Subcommand)]
+pub enum Qa {
+    Check {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        page: Option<String>,
+        #[arg(long)]
+        policy: Option<PathBuf>,
+    },
+    ReviewPack {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        page: Option<String>,
+    },
+    VerifyReview {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        ledger: Option<PathBuf>,
+    },
+    Package {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        package: PathBuf,
+    },
+}
+#[derive(Subcommand)]
+pub enum Repair {
+    Plan {
+        #[arg(long)]
+        project: PathBuf,
+    },
+}
+#[derive(Subcommand)]
+pub enum Batch {
+    Plan {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        shards: Option<usize>,
+    },
+    Merge {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        shards: Option<usize>,
+    },
+    Status {
+        #[arg(long)]
+        project: PathBuf,
+    },
+}
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Mode {
+    RegionFlat,
+    SmoothField,
+}
+impl From<Mode> for colorizer_ir::ColorMode {
+    fn from(v: Mode) -> Self {
+        match v {
+            Mode::RegionFlat => Self::RegionFlat,
+            Mode::SmoothField => Self::SmoothField,
+        }
+    }
+}
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Device {
+    Auto,
+    Gpu,
+    Cpu,
+}
+impl From<Device> for colorizer_gpu::DevicePreference {
+    fn from(v: Device) -> Self {
+        match v {
+            Device::Auto => Self::Auto,
+            Device::Gpu => Self::Gpu,
+            Device::Cpu => Self::Cpu,
+        }
+    }
+}
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Format {
+    PngDir,
+    Cbz,
+    Pdf,
+}
+impl From<Format> for colorizer_io::ExportFormat {
+    fn from(v: Format) -> Self {
+        match v {
+            Format::PngDir => Self::PngDir,
+            Format::Cbz => Self::Cbz,
+            Format::Pdf => Self::Pdf,
+        }
+    }
+}
+#[derive(Clone, Copy, ValueEnum)]
+pub enum InstallFormat {
+    AgentPlugins,
+    ClaudeCode,
+    Codex,
+    Cursor,
+    Antigravity,
+    PortableBinary,
+}
+impl From<InstallFormat> for colorizer_install::PluginFormat {
+    fn from(v: InstallFormat) -> Self {
+        match v {
+            InstallFormat::AgentPlugins => Self::AgentPlugins,
+            InstallFormat::ClaudeCode => Self::ClaudeCode,
+            InstallFormat::Codex => Self::Codex,
+            InstallFormat::Cursor => Self::Cursor,
+            InstallFormat::Antigravity => Self::Antigravity,
+            InstallFormat::PortableBinary => Self::PortableBinary,
+        }
+    }
+}

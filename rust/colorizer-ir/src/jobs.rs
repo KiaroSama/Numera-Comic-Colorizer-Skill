@@ -1,0 +1,393 @@
+use crate::{ColorizerError, ColorizerResult, PageId, RegionId, RelativeWorkPath, Sha256Digest};
+use serde::{Deserialize, Serialize};
+
+pub const DEFAULT_MAX_IMAGE_ATTEMPTS: u32 = 3;
+pub const DEFAULT_MAX_REPAIR_ROUNDS: u32 = 3;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapabilitySupport {
+    Supported,
+    Unsupported,
+    Unknown,
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HostCapabilities {
+    #[serde(default = "crate::document::default_schema_version")]
+    pub schema_version: u32,
+    pub tool_identity: String,
+    #[serde(default)]
+    pub model_identity: Option<String>,
+    pub observed_utc: String,
+    pub schema_evidence: String,
+    pub source_edit: CapabilitySupport,
+    #[serde(default)]
+    pub max_references: Option<u32>,
+    pub native_mask: CapabilitySupport,
+    pub output_size_control: CapabilitySupport,
+    pub original_retrieval: CapabilitySupport,
+    pub seed_control: CapabilitySupport,
+    pub async_jobs: CapabilitySupport,
+}
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorMode {
+    #[default]
+    RegionFlat,
+    SmoothField,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactRole {
+    ColorProposal,
+    PaletteSheet,
+    ColorLayer,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransformKind {
+    Identity,
+    UniformScalePad,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CoordinateTransform {
+    pub kind: TransformKind,
+    pub src_width: u32,
+    pub src_height: u32,
+    pub dst_width: u32,
+    pub dst_height: u32,
+    pub pad_left: u32,
+    pub pad_top: u32,
+    pub scale_x: f32,
+    pub scale_y: f32,
+}
+impl CoordinateTransform {
+    pub fn validate(&self) -> ColorizerResult<()> {
+        if self.src_width == 0
+            || self.src_height == 0
+            || self.dst_width == 0
+            || self.dst_height == 0
+            || !self.scale_x.is_finite()
+            || self.scale_x <= 0.
+            || self.scale_x != self.scale_y
+            || f64::from(self.src_width) * f64::from(self.scale_x) + f64::from(self.pad_left)
+                > f64::from(self.dst_width) + 0.001
+            || f64::from(self.src_height) * f64::from(self.scale_y) + f64::from(self.pad_top)
+                > f64::from(self.dst_height) + 0.001
+            || self.kind == TransformKind::Identity
+                && (self.src_width != self.dst_width
+                    || self.src_height != self.dst_height
+                    || self.pad_left != 0
+                    || self.pad_top != 0
+                    || self.scale_x != 1.)
+        {
+            return Err(ColorizerError::Validation(
+                "invalid coordinate transform".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct JobReferenceInput {
+    pub ref_id: String,
+    pub relpath: RelativeWorkPath,
+    pub sha256: Sha256Digest,
+    pub role: String,
+    pub priority: u8,
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RegionColorMapping {
+    pub region_id: RegionId,
+    pub character_id: Option<String>,
+    pub state_id: Option<String>,
+    pub swatch_key: String,
+    pub srgb: [u8; 3],
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobState {
+    Prepared,
+    AwaitingHostRender,
+    Submitted,
+    Pending,
+    ArtifactReceived,
+    Validated,
+    Composed,
+    ReviewRequired,
+    Accepted,
+    Failed,
+    Cancelled,
+    OutcomeUnknown,
+}
+impl JobState {
+    pub fn validate_transition(self, next: Self) -> ColorizerResult<()> {
+        use JobState::*;
+        let allowed = match self {
+            Prepared => matches!(next, AwaitingHostRender | Cancelled),
+            AwaitingHostRender | Submitted | Pending => {
+                matches!(
+                    next,
+                    Submitted | Pending | ArtifactReceived | Failed | Cancelled | OutcomeUnknown
+                ) && !(self == Pending && next == Submitted)
+            }
+            OutcomeUnknown => matches!(
+                next,
+                Submitted | Pending | ArtifactReceived | Failed | Cancelled
+            ),
+            ArtifactReceived => matches!(next, Validated | Failed | Cancelled),
+            Validated => matches!(next, Composed | Failed | Cancelled),
+            Composed => matches!(next, ReviewRequired | Failed | Cancelled),
+            ReviewRequired => matches!(next, Accepted | Failed | Cancelled),
+            Accepted | Failed | Cancelled => false,
+        };
+        if !allowed {
+            return Err(ColorizerError::InvalidTransition(format!(
+                "{self:?} to {next:?}"
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultOutcome {
+    Submitted,
+    Pending,
+    Succeeded,
+    Partial,
+    Failed,
+    Cancelled,
+    OutcomeUnknown,
+}
+
+fn default_attempt_budget() -> u32 {
+    DEFAULT_MAX_IMAGE_ATTEMPTS
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RenderJobRequest {
+    pub schema_version: u32,
+    pub render_job_id: String,
+    pub page_id: PageId,
+    pub crop_rect: [u32; 4],
+    pub source_sha256: Sha256Digest,
+    pub source_dims: [u32; 2],
+    pub transform: CoordinateTransform,
+    pub mode: ColorMode,
+    #[serde(default)]
+    pub references: Vec<JobReferenceInput>,
+    pub mask_rev: u64,
+    #[serde(default)]
+    pub region_mappings: Vec<RegionColorMapping>,
+    pub palette_rev: u64,
+    pub style_rev: u64,
+    pub scene_rev: u64,
+    pub expected_role: ArtifactRole,
+    pub prompt_text: String,
+    #[serde(default)]
+    pub forbidden_changes: Vec<String>,
+    #[serde(default = "default_attempt_budget")]
+    pub attempt_budget: u32,
+}
+impl RenderJobRequest {
+    pub fn validate(&self) -> ColorizerResult<()> {
+        crate::document::check_schema(self.schema_version)?;
+        crate::digest::validate_id(&self.render_job_id)?;
+        self.transform.validate()?;
+        let [x, y, w, h] = self.crop_rect;
+        if w != self.transform.src_width
+            || h != self.transform.src_height
+            || x.checked_add(w).is_none_or(|e| e > self.source_dims[0])
+            || y.checked_add(h).is_none_or(|e| e > self.source_dims[1])
+            || !(1..=DEFAULT_MAX_IMAGE_ATTEMPTS).contains(&self.attempt_budget)
+            || self.prompt_text.trim().is_empty()
+        {
+            return Err(ColorizerError::Validation(
+                "invalid job crop, prompt, or attempt budget".into(),
+            ));
+        }
+        let mut refs = std::collections::BTreeSet::new();
+        let mut regions = std::collections::BTreeSet::new();
+        if self
+            .references
+            .iter()
+            .any(|r| r.priority > 5 || !refs.insert(&r.ref_id))
+            || self
+                .region_mappings
+                .iter()
+                .any(|r| !regions.insert(&r.region_id))
+        {
+            return Err(ColorizerError::Validation(
+                "duplicate job binding or invalid reference priority".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttemptEventKind {
+    SubmissionIntent,
+    Transition,
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AttemptEvent {
+    pub kind: AttemptEventKind,
+    pub recorded_utc: String,
+    pub state: JobState,
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RenderAttempt {
+    pub attempt_id: String,
+    pub render_job_id: String,
+    pub job_revision: u64,
+    pub capabilities: HostCapabilities,
+    pub state: JobState,
+    pub created_utc: String,
+    #[serde(default)]
+    pub external_handle: Option<String>,
+    #[serde(default)]
+    pub events: Vec<AttemptEvent>,
+}
+impl RenderAttempt {
+    pub fn begin(
+        request: &RenderJobRequest,
+        attempt_id: String,
+        job_revision: u64,
+        capabilities: HostCapabilities,
+        prior: &[Self],
+    ) -> ColorizerResult<Self> {
+        request.validate()?;
+        crate::document::check_schema(capabilities.schema_version)?;
+        crate::digest::validate_id(&attempt_id)?;
+        if prior
+            .iter()
+            .any(|p| p.attempt_id == attempt_id || p.render_job_id != request.render_job_id)
+        {
+            return Err(ColorizerError::Conflict(
+                "attempt history belongs to another job or contains this ID".into(),
+            ));
+        }
+        let used = u32::try_from(prior.len())
+            .map_err(|_| ColorizerError::BudgetExhausted("image attempts".into()))?;
+        reserve_attempt(used, request.attempt_budget, prior.last().map(|a| a.state))?;
+        let created_utc = crate::document::now()?;
+        let state = JobState::AwaitingHostRender;
+        Ok(Self {
+            attempt_id,
+            render_job_id: request.render_job_id.clone(),
+            job_revision,
+            capabilities,
+            state,
+            created_utc: created_utc.clone(),
+            external_handle: None,
+            events: vec![AttemptEvent {
+                kind: AttemptEventKind::SubmissionIntent,
+                recorded_utc: created_utc,
+                state,
+            }],
+        })
+    }
+    pub fn transition(&mut self, next: JobState) -> ColorizerResult<()> {
+        self.state.validate_transition(next)?;
+        let event = AttemptEvent {
+            kind: AttemptEventKind::Transition,
+            recorded_utc: crate::document::now()?,
+            state: next,
+        };
+        self.state = next;
+        self.events.push(event);
+        Ok(())
+    }
+}
+pub fn reserve_attempt(used: u32, budget: u32, previous: Option<JobState>) -> ColorizerResult<u32> {
+    if budget == 0 || budget > DEFAULT_MAX_IMAGE_ATTEMPTS || used >= budget {
+        return Err(ColorizerError::BudgetExhausted("image attempts".into()));
+    }
+    if used == 0 && previous.is_some()
+        || used > 0 && !matches!(previous, Some(JobState::Failed | JobState::Cancelled))
+    {
+        return Err(ColorizerError::Conflict(
+            "reconcile the existing attempt before reserving another".into(),
+        ));
+    }
+    Ok(used + 1)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ResultArtifact {
+    pub relpath: RelativeWorkPath,
+    pub role: ArtifactRole,
+    pub sha256: Option<Sha256Digest>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub format: Option<String>,
+    pub is_original: bool,
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RenderJobResult {
+    pub schema_version: u32,
+    pub render_job_id: String,
+    pub attempt_id: String,
+    pub outcome: ResultOutcome,
+    #[serde(default)]
+    pub artifacts: Vec<ResultArtifact>,
+    #[serde(default)]
+    pub reported_tool: Option<String>,
+    #[serde(default)]
+    pub reported_model: Option<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+impl RenderJobResult {
+    pub fn validate_binding(
+        &self,
+        request: &RenderJobRequest,
+        attempt: &RenderAttempt,
+    ) -> ColorizerResult<JobState> {
+        crate::document::check_schema(self.schema_version)?;
+        if self.render_job_id != request.render_job_id
+            || self.render_job_id != attempt.render_job_id
+            || self.attempt_id != attempt.attempt_id
+        {
+            return Err(ColorizerError::Conflict(
+                "result does not bind to the current job and attempt".into(),
+            ));
+        }
+        let next = match self.outcome {
+            ResultOutcome::Submitted => JobState::Submitted,
+            ResultOutcome::Pending => JobState::Pending,
+            ResultOutcome::Failed => JobState::Failed,
+            ResultOutcome::Cancelled => JobState::Cancelled,
+            ResultOutcome::OutcomeUnknown => JobState::OutcomeUnknown,
+            ResultOutcome::Succeeded | ResultOutcome::Partial => JobState::ArtifactReceived,
+        };
+        let usable = self
+            .artifacts
+            .iter()
+            .any(|a| a.role == request.expected_role && a.is_original);
+        if next == JobState::ArtifactReceived && !usable {
+            return Err(ColorizerError::MissingArtifact(
+                "original of expected role".into(),
+            ));
+        }
+        attempt.state.validate_transition(next)?;
+        Ok(next)
+    }
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ValidatedCandidate {
+    pub render_job_id: String,
+    pub attempt_id: String,
+    pub artifact: ResultArtifact,
+    pub sha256: Sha256Digest,
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
+pub enum IngestOutcome {
+    StateUpdated,
+    CandidateReady(ValidatedCandidate),
+    Quarantined { reasons: Vec<String> },
+}

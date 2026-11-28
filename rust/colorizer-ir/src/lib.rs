@@ -1,0 +1,38 @@
+//! Shared contracts and durable project state.
+#![forbid(unsafe_code)]
+
+pub mod assignments;
+pub mod batch;
+pub mod context;
+pub mod digest;
+pub mod document;
+pub mod error;
+pub mod jobs;
+pub mod journal;
+pub mod masks;
+pub mod palette;
+pub mod recovery;
+pub mod references;
+pub mod review;
+pub mod runlog;
+pub mod stages;
+pub mod style;
+pub mod workspace;
+
+pub use assignments::*;
+pub use batch::*;
+pub use context::*;
+pub use digest::*;
+pub use document::*;
+pub use error::*;
+pub use jobs::*;
+pub use journal::{commit_project, load_project};
+pub use masks::*;
+pub use palette::*;
+pub use recovery::*;
+pub use references::*;
+pub use review::*;
+pub use runlog::*;
+pub use stages::*;
+pub use style::*;
+pub use workspace::*;

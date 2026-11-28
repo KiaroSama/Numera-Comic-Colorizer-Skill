@@ -1,0 +1,28 @@
+# Build, caches, binary outputs, and temp files
+target/
+bin/
+dist/
+work/
+logs/
+tmp/
+temp/
+.cargo/
+
+# Graph & memory indices
+graphify-out/
+.codebase-memory/
+
+# Agent local configs & private/secret material
+.claude/
+.codex/
+.agents/
+.kiro/
+.cursor/
+.cline/
+.signing-private/
+secrets.md
+.env
+.env.*
+.ignoreme
+**/.ignoreme
+explain-AI.md

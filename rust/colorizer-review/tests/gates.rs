@@ -1,0 +1,493 @@
+use std::{fs, path::PathBuf};
+
+use colorcore_rs::{MaskBuffers, relative_luminance, srgb_u8_to_linear};
+use colorizer_ir::{
+    CharacterState, ColorBible, ColorLayer, ColorMode, ColorSwatch, DefectCode, MaskCoverageStats,
+    MaskSet, Page, PageClassification, PageId, Project, RelativeWorkPath, ReviewLedger, ReviewMode,
+    ReviewStatus, SceneContext, Sha256Digest, SourceKind, SourceSpec, StageRole, StyleLock,
+    StyleMode, WorkRoot,
+};
+use colorizer_review::{
+    QaPolicy, RegionEvidence, RequiredRegion, ReviewPass, build_render_evidence, build_review_pack,
+    check_page, layer_digest, mask_digest, publication_gate, record_review, review_entry,
+    review_receipt, verify_review, write_region_evidence, write_render_evidence,
+};
+use image::{GrayImage, ImageBuffer, Luma, Rgba, RgbaImage};
+
+struct Fixture {
+    base: PathBuf,
+    root: WorkRoot,
+    project: Project,
+    id: PageId,
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.base);
+    }
+}
+
+impl Fixture {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let base = loop {
+            let base = std::env::temp_dir().join(format!(
+                "review test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::create_dir(&base) {
+                Ok(()) => break base,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+                Err(e) => panic!("fixture directory: {e}"),
+            }
+        };
+        let root = WorkRoot::create(&base).unwrap();
+        let id = PageId::new("p1").unwrap();
+        let mut project = Project::new(
+            "test-project",
+            SourceSpec {
+                kind: SourceKind::SingleImage,
+                original_name: "one.png".into(),
+                page_count: 1,
+            },
+            "1.0.0",
+        )
+        .unwrap();
+        let mut img = RgbaImage::from_pixel(12, 8, Rgba([255, 255, 255, 255]));
+        for y in 0..8 {
+            img.put_pixel(0, y, Rgba([0, 0, 0, 255]));
+        }
+        img.save(root.path().join("originals/one.png")).unwrap();
+        img.save(root.path().join("source/p1.png")).unwrap();
+        img.save(root.path().join("rendered/p1.png")).unwrap();
+        let digest = Sha256Digest::from_file(root.path().join("source/p1.png")).unwrap();
+        project.pages.push(Page {
+            page_id: id.clone(),
+            source_order: 0,
+            display_name: "one".into(),
+            original_relpath: rel("originals/one.png"),
+            original_sha256: digest.clone(),
+            canonical_relpath: rel("source/p1.png"),
+            canonical_sha256: digest,
+            width: 12,
+            height: 8,
+            bit_depth: 8,
+            has_alpha: true,
+            exif_orientation: None,
+            icc_policy: "srgb".into(),
+            pdf_transform: None,
+            is_spread: false,
+            classification: PageClassification::Monochrome,
+            color_pixel_ratio: 0.0,
+            mask_rev: Some(1),
+            layer_rev: Some(1),
+            rendered_rev: Some(1),
+            review_rev: None,
+        });
+        project.color_bible_rev = Some(1);
+        project.style_lock_rev = Some(1);
+        project.scene_context_rev = Some(0);
+        let fixture = Self {
+            base,
+            root,
+            project,
+            id,
+        };
+        fixture.write_inputs(false);
+        fixture.refresh_author();
+        fixture
+    }
+
+    fn write_inputs(&self, all_protected: bool) {
+        let page = &self.project.pages[0];
+        let mut masks = MaskBuffers {
+            width: 12,
+            height: 8,
+            p: vec![0; 96],
+            e: vec![255; 96],
+            u: vec![0; 96],
+            a: vec![255; 96],
+            r: vec![1; 96],
+        };
+        for i in 0..96 {
+            if i % 12 == 0 || all_protected {
+                masks.p[i] = 255;
+                masks.e[i] = 0;
+                masks.a[i] = 0;
+                masks.r[i] = 0;
+            }
+        }
+        let protected = if all_protected { 96 } else { 8 };
+        let coverage = MaskCoverageStats {
+            total_pixels: 96,
+            protected_pixels: protected,
+            editable_pixels: 96 - protected,
+            uncertain_pixels: 0,
+            protected_ratio: protected as f32 / 96.0,
+            editable_ratio: (96 - protected) as f32 / 96.0,
+            uncertain_ratio: 0.0,
+        };
+        for (name, pixels) in [
+            ("p", &masks.p),
+            ("e", &masks.e),
+            ("u", &masks.u),
+            ("a", &masks.a),
+        ] {
+            GrayImage::from_raw(12, 8, pixels.clone())
+                .unwrap()
+                .save(self.root.path().join(format!("masks/{name}.png")))
+                .unwrap();
+        }
+        ImageBuffer::<Luma<u16>, _>::from_raw(12, 8, masks.r.clone())
+            .unwrap()
+            .save(self.root.path().join("masks/r.png"))
+            .unwrap();
+        let ms = MaskSet {
+            schema_version: 1,
+            page_id: self.id.clone(),
+            revision: 1,
+            source_sha256: page.canonical_sha256.clone(),
+            width: 12,
+            height: 8,
+            p_relpath: rel("masks/p.png"),
+            e_relpath: rel("masks/e.png"),
+            u_relpath: rel("masks/u.png"),
+            a_relpath: rel("masks/a.png"),
+            r_relpath: rel("masks/r.png"),
+            coverage,
+            mask_sha256: mask_digest(page, 1, &masks).unwrap(),
+        };
+        self.write("masks/p1.json", &ms);
+        let regions = RegionEvidence {
+            schema_version: 1,
+            page_id: self.id.clone(),
+            mask_rev: 1,
+            regions: vec![RequiredRegion {
+                label: 1,
+                bounds: [1, 0, 11, 8],
+                required: true,
+                resolved: true,
+                character_id: Some("c1".into()),
+                state_id: Some("s1".into()),
+                swatch_key: Some("hair.base".into()),
+                srgb: Some([255; 3]),
+            }],
+            findings: vec![],
+            bubble_bounds: vec![],
+            text_bounds: vec![],
+        };
+        write_region_evidence(&self.root, &regions).unwrap();
+        let chars = vec![CharacterState {
+            character_id: "c1".into(),
+            state_id: "s1".into(),
+            aliases: vec![],
+            distinguishing_features: vec![],
+            anchors: vec![],
+            swatches: [(
+                "hair.base".into(),
+                ColorSwatch {
+                    key: "hair.base".into(),
+                    srgb: [255; 3],
+                    linear_rgb: [1.0; 3],
+                    oklab: [1.0, 0.0, 0.0],
+                    evidence_ids: vec![],
+                    version: 1,
+                    status: ReviewStatus::Approved,
+                },
+            )]
+            .into_iter()
+            .collect(),
+        }];
+        let palette = ColorBible {
+            schema_version: 1,
+            revision: 1,
+            locked: true,
+            content_sha256: Sha256Digest::from_bytes(&serde_json::to_vec(&(1u64, &chars)).unwrap()),
+            characters: chars,
+        };
+        self.write("color-bible.json", &palette);
+        let mut style = StyleLock {
+            schema_version: 1,
+            revision: 1,
+            mode: StyleMode::SourceTonePreserving,
+            line_preservation: true,
+            saturation_range: [0.0, 1.0],
+            temperature_bias: 0.0,
+            shading_policy: "source".into(),
+            texture_policy: "source".into(),
+            highlight_policy: "source".into(),
+            background_policy: "source".into(),
+            calibration_pages: vec![self.id.clone()],
+            content_sha256: Sha256Digest::from_bytes(b"placeholder"),
+        };
+        style.content_sha256 = style.calculate_digest().unwrap();
+        self.write("style-lock.json", &style);
+        self.write(
+            "scene-context.json",
+            &SceneContext {
+                revision: 0,
+                overrides: vec![],
+            },
+        );
+        fs::write(self.root.path().join("layers/p1.field"), b"field bytes").unwrap();
+        let mut layer = ColorLayer {
+            page_id: self.id.clone(),
+            revision: page.layer_rev.unwrap(),
+            mode: ColorMode::RegionFlat,
+            algorithm_version: "1".into(),
+            source_sha256: page.canonical_sha256.clone(),
+            mask_rev: 1,
+            palette_rev: 1,
+            style_rev: 1,
+            scene_rev: 0,
+            field_relpath: rel("layers/p1.field"),
+            alpha_relpath: rel("masks/a.png"),
+            layer_sha256: Sha256Digest::from_bytes(b"placeholder"),
+        };
+        layer.layer_sha256 = layer_digest(&self.root, &layer).unwrap();
+        self.write("layers/p1.json", &layer);
+    }
+
+    fn write(&self, path: &str, value: &impl serde::Serialize) {
+        fs::write(
+            self.root.path().join(path),
+            serde_json::to_vec_pretty(value).unwrap(),
+        )
+        .unwrap();
+    }
+    fn rendered(&self) -> PathBuf {
+        self.root.path().join("rendered/p1.png")
+    }
+    fn refresh_author(&self) {
+        let mut record = build_render_evidence(
+            &self.project,
+            &self.root,
+            &self.id,
+            "repairer",
+            vec!["author".into()],
+            None,
+        )
+        .unwrap();
+        record.authored_utc = "2020-01-01T00:00:00Z".into();
+        write_render_evidence(&self.root, &record).unwrap();
+    }
+    fn qa(&self) -> colorizer_ir::QaReport {
+        check_page(
+            &self.project,
+            &self.root,
+            &self.id,
+            &QaPolicy::builtin().unwrap(),
+        )
+        .unwrap()
+    }
+    fn pack(&self) -> colorizer_review::ReviewPack {
+        build_review_pack(&self.project, &self.root, &self.id, &self.qa()).unwrap()
+    }
+    fn entry(
+        &self,
+        mode: ReviewMode,
+        worker_id: Option<&str>,
+    ) -> colorizer_ir::ColorizerResult<colorizer_ir::ReviewEntry> {
+        review_entry(
+            &self.project,
+            &self.root,
+            &self.id,
+            &ReviewPass {
+                run_id: "test-run",
+                item_id: "full_page",
+                mode,
+                worker_id,
+            },
+        )
+    }
+}
+fn rel(path: &str) -> RelativeWorkPath {
+    RelativeWorkPath::new(path).unwrap()
+}
+fn codes(report: &colorizer_ir::QaReport) -> Vec<DefectCode> {
+    report.hard_gate_failures.iter().map(|e| e.code).collect()
+}
+fn ledger(entries: Vec<colorizer_ir::ReviewEntry>) -> ReviewLedger {
+    ReviewLedger {
+        schema_version: 1,
+        run_id: "test-run".into(),
+        entries,
+    }
+}
+
+#[test]
+fn checked_in_policy_is_exactly_the_builtin_policy() {
+    let text = include_str!("../../../config/qa-policy.json");
+    let policy = QaPolicy::from_json(text.as_bytes()).unwrap();
+    assert_eq!(policy, QaPolicy::builtin().unwrap());
+    assert_eq!(policy.defects.len(), 15);
+    let changed = text.replace("\"value\": 0,", "\"value\": 1,");
+    assert!(QaPolicy::from_json(changed.as_bytes()).is_err());
+}
+
+#[test]
+fn source_mutation_and_protected_pixel_changes_are_hard_failures() {
+    let f = Fixture::new();
+    let mut output = image::open(f.rendered()).unwrap().into_rgba8();
+    output.put_pixel(0, 0, Rgba([1, 0, 0, 255]));
+    output.save(f.rendered()).unwrap();
+    let report = f.qa();
+    assert_eq!(report.protected_changed_pixels, 1);
+    assert!(codes(&report).contains(&DefectCode::ProtectedPixelChanged));
+    assert!(!report.passed);
+    fs::write(f.root.path().join("originals/one.png"), b"altered").unwrap();
+    assert_eq!(codes(&f.qa()), [DefectCode::SourceMutated]);
+}
+
+#[test]
+fn detects_a_same_luminance_chromatic_edge() {
+    let f = Fixture::new();
+    let (red, green) = ([255, 0, 0], [0, 148, 0]);
+    let luma = |p: [u8; 3]| relative_luminance(p.map(srgb_u8_to_linear));
+    assert!((luma(red) - luma(green)).abs() < 0.004);
+    let mut output = image::open(f.rendered()).unwrap().into_rgba8();
+    for y in 0..8 {
+        for x in 1..12 {
+            let [r, g, b] = if x < 6 { red } else { green };
+            output.put_pixel(x, y, Rgba([r, g, b, 255]));
+        }
+    }
+    output.save(f.rendered()).unwrap();
+    f.refresh_author();
+    assert!(codes(&f.qa()).contains(&DefectCode::NewChromaContour));
+}
+
+#[test]
+fn mandatory_artwork_cannot_be_painted_out_of_the_editable_mask() {
+    let f = Fixture::new();
+    f.write_inputs(true);
+    f.refresh_author();
+    let report = f.qa();
+    assert_eq!(report.protected_changed_pixels, 0);
+    assert!(codes(&report).contains(&DefectCode::RegionUnresolved));
+    assert!(!publication_gate(&f.project, &f.root).unwrap().allowed);
+}
+
+#[test]
+fn comparison_pack_requires_full_page_even_without_flags() {
+    let f = Fixture::new();
+    assert!(f.qa().passed);
+    let pack = f.pack();
+    assert_eq!(pack.items.len(), 1);
+    assert_eq!(pack.items[0].item_id, "full_page");
+    assert_eq!(pack.review_pack_sha256, f.pack().review_pack_sha256);
+    for (file, size) in [
+        ("comparison.png", (24, 8)),
+        ("mask-overlay.png", (12, 8)),
+        ("difference.png", (12, 8)),
+        ("swatches.png", (24, 24)),
+        ("protected-boundary.png", (24, 8)),
+        ("protected-boundary-2x.png", (48, 16)),
+    ] {
+        let path = f.root.path().join("review/p1").join(file);
+        let img = image::open(&path).unwrap();
+        assert_eq!((img.width(), img.height()), size);
+        assert_eq!(pack.files[file], Sha256Digest::from_file(path).unwrap());
+    }
+    record_review(&f.root, &ledger(vec![])).unwrap();
+    assert!(!publication_gate(&f.project, &f.root).unwrap().allowed);
+    let pass = f
+        .entry(ReviewMode::SequentialRolePass, Some("repairer"))
+        .unwrap();
+    record_review(&f.root, &ledger(vec![pass])).unwrap();
+    let receipt = review_receipt(&f.project, &f.root).unwrap();
+    verify_review(&f.project, &f.root, &receipt).unwrap();
+    assert!(publication_gate(&f.project, &f.root).unwrap().allowed);
+}
+
+#[test]
+fn rejects_duplicate_unknown_and_repair_role_review_entries() {
+    let f = Fixture::new();
+    f.pack();
+    let pass = f.entry(ReviewMode::SequentialRolePass, None).unwrap();
+    assert!(record_review(&f.root, &ledger(vec![pass.clone(), pass.clone()])).is_err());
+    let mut wrong = pass.clone();
+    wrong.reviewer_role = StageRole::Stage5bDefectRepair;
+    assert!(record_review(&f.root, &ledger(vec![wrong])).is_err());
+    let mut wrong = pass.clone();
+    wrong.item_id = "other-crop".into();
+    record_review(&f.root, &ledger(vec![wrong])).unwrap();
+    assert!(review_receipt(&f.project, &f.root).is_err());
+    let mut wrong = pass;
+    wrong.page_id = PageId::new("wrong-page").unwrap();
+    record_review(&f.root, &ledger(vec![wrong])).unwrap();
+    assert!(review_receipt(&f.project, &f.root).is_err());
+}
+
+#[test]
+fn independent_review_requires_a_different_worker_and_rejects_artifact_edits() {
+    let f = Fixture::new();
+    f.pack();
+    for worker in [None, Some("repairer"), Some("author")] {
+        assert!(f.entry(ReviewMode::IndependentAgent, worker).is_err());
+    }
+    let approved = f
+        .entry(ReviewMode::IndependentAgent, Some("reviewer"))
+        .unwrap();
+    record_review(&f.root, &ledger(vec![approved])).unwrap();
+    let receipt = review_receipt(&f.project, &f.root).unwrap();
+    let mut output = image::open(f.rendered()).unwrap().into_rgba8();
+    output.put_pixel(5, 4, Rgba([250, 255, 255, 255]));
+    output.save(f.rendered()).unwrap();
+    assert!(verify_review(&f.project, &f.root, &receipt).is_err());
+    assert!(!publication_gate(&f.project, &f.root).unwrap().allowed);
+}
+
+#[test]
+fn a_repair_requires_a_fresh_stage_five_a_pass_even_when_pixels_match() {
+    let mut f = Fixture::new();
+    f.pack();
+    let old = f.entry(ReviewMode::SequentialRolePass, None).unwrap();
+    record_review(&f.root, &ledger(vec![old])).unwrap();
+    let receipt = review_receipt(&f.project, &f.root).unwrap();
+    f.project.pages[0].rendered_rev = Some(2);
+    f.refresh_author();
+    f.pack();
+    assert!(verify_review(&f.project, &f.root, &receipt).is_err());
+    let fresh = f
+        .entry(ReviewMode::SequentialRolePass, Some("repairer"))
+        .unwrap();
+    record_review(&f.root, &ledger(vec![fresh])).unwrap();
+    assert!(publication_gate(&f.project, &f.root).unwrap().allowed);
+}
+
+#[test]
+fn only_referenced_palette_changes_invalidate_an_accepted_page() {
+    let mut f = Fixture::new();
+    f.pack();
+    record_review(
+        &f.root,
+        &ledger(vec![f.entry(ReviewMode::SequentialRolePass, None).unwrap()]),
+    )
+    .unwrap();
+    assert!(publication_gate(&f.project, &f.root).unwrap().allowed);
+
+    let bytes = fs::read(f.root.path().join("color-bible.json")).unwrap();
+    let mut palette: ColorBible = serde_json::from_slice(&bytes).unwrap();
+    let mut unrelated = palette.characters[0].clone();
+    unrelated.character_id = "c2".into();
+    palette.characters.push(unrelated);
+    for index in [1, 0] {
+        palette.revision += 1;
+        palette.characters[index]
+            .swatches
+            .get_mut("hair.base")
+            .unwrap()
+            .version += 1;
+        palette.content_sha256 = Sha256Digest::from_bytes(
+            &serde_json::to_vec(&(palette.revision, &palette.characters)).unwrap(),
+        );
+        f.write("color-bible.json", &palette);
+        f.project.color_bible_rev = Some(palette.revision);
+        let qa = check_page(&f.project, &f.root, &f.id, &QaPolicy::builtin().unwrap()).unwrap();
+        let gate = publication_gate(&f.project, &f.root).unwrap();
+        assert_eq!(qa.clears_hard_gates(), index == 1, "{qa:?}");
+        assert_eq!(gate.allowed, index == 1, "{gate:?}");
+    }
+}

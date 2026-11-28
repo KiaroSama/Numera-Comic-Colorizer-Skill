@@ -1,0 +1,287 @@
+use crate::{Result, emit, local, read_json};
+use colorizer_ir::{RenderAttempt, RenderJobRequest, RenderJobResult, ResultOutcome, Sha256Digest};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+};
+
+pub(crate) const MANIFESTS: [&str; 5] = [
+    "plugin.json",
+    ".claude-plugin/plugin.json",
+    ".codex-plugin/plugin.json",
+    ".cursor-plugin/plugin.json",
+    ".antigravity-plugin/plugin.json",
+];
+pub(crate) const MARKET: &str = ".agents/plugins/marketplace.json";
+pub(crate) const INVENTORY: &str = "install/skill-files.txt";
+pub(crate) const LICENSE: &str = "GPL-3.0-or-later";
+const SCHEMAS: [&str; 9] = [
+    "project",
+    "references",
+    "color-bible",
+    "style-lock",
+    "masks",
+    "host-capabilities",
+    "render-job",
+    "render-result",
+    "review",
+];
+
+pub(crate) fn files(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        if ty.is_symlink() {
+            return Err(format!("unexpected symlink: {}", entry.path().display()).into());
+        }
+        if ty.is_dir() {
+            out.extend(files(&entry.path())?);
+        } else if ty.is_file() {
+            out.push(entry.path());
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+pub(crate) fn inventory(root: &Path) -> Result<Vec<String>> {
+    let text = fs::read_to_string(root.join(INVENTORY))?;
+    let entries: Vec<_> = text.lines().map(str::to_owned).collect();
+    if entries.is_empty() || entries.windows(2).any(|w| w[0] >= w[1]) {
+        return Err("skill inventory is empty, unsorted, or contains duplicate paths".into());
+    }
+    let mut expected: BTreeSet<String> = MANIFESTS
+        .into_iter()
+        .chain([MARKET])
+        .map(str::to_owned)
+        .collect();
+    for base in ["commands", "skills/numera-comic-colorizer"] {
+        for file in files(&root.join(base))? {
+            expected.insert(
+                file.strip_prefix(root)?
+                    .to_str()
+                    .ok_or("non-UTF-8 asset path")?
+                    .replace('\\', "/"),
+            );
+        }
+    }
+    if entries.iter().cloned().collect::<BTreeSet<_>>() != expected {
+        return Err(
+            "inventory does not match manifests, commands, and the canonical skill tree".into(),
+        );
+    }
+    for entry in &entries {
+        if !local(root, entry)?.is_file() {
+            return Err(format!("inventory entry is not a file: {entry}").into());
+        }
+    }
+    Ok(entries)
+}
+
+pub(crate) fn schemas(root: &Path) -> Result<Vec<String>> {
+    let mut ids = BTreeSet::new();
+    let mut paths = Vec::new();
+    let count = files(&root.join("schemas"))?
+        .iter()
+        .filter(|p| p.to_string_lossy().ends_with(".schema.json"))
+        .count();
+    if count != SCHEMAS.len() {
+        return Err("unexpected schema census".into());
+    }
+    for stem in SCHEMAS {
+        let name = format!("schemas/{stem}.schema.json");
+        let doc: Value = read_json(&local(root, &name)?)?;
+        if doc["$schema"].as_str() != Some("https://json-schema.org/draft/2020-12/schema")
+            || !ids.insert(
+                doc["$id"]
+                    .as_str()
+                    .filter(|s| *s == format!("{stem}.schema.json") || s.starts_with("https://"))
+                    .ok_or("schema $id does not identify its document")?
+                    .to_owned(),
+            )
+        {
+            return Err(format!("invalid schema draft or duplicate $id: {name}").into());
+        }
+        paths.push(name);
+    }
+    Ok(paths)
+}
+
+pub(crate) fn plugins(root: &Path) -> Result<()> {
+    let workspace: toml::Value = toml::from_str(&fs::read_to_string(root.join("Cargo.toml"))?)?;
+    let version = workspace["workspace"]["package"]["version"]
+        .as_str()
+        .ok_or("missing workspace version")?;
+    for file in MANIFESTS {
+        let doc: Value = read_json(&root.join(file))?;
+        if doc["name"] != "numera-comic-colorizer"
+            || doc["version"] != version
+            || doc["license"] != LICENSE
+        {
+            return Err(format!("plugin identity, version, or license mismatch: {file}").into());
+        }
+        for key in ["skills", "commands"] {
+            if let Some(paths) = doc.get(key) {
+                let paths = paths
+                    .as_array()
+                    .map_or_else(|| vec![paths], |entries| entries.iter().collect());
+                for p in paths {
+                    let p = p.as_str().ok_or("manifest path is not a string")?;
+                    let allowed = if key == "skills" {
+                        ["./skills/", "./skills/numera-comic-colorizer/"]
+                    } else {
+                        ["./commands/", "commands/"]
+                    };
+                    if !allowed.contains(&p) || !local(root, p)?.is_dir() {
+                        return Err(format!("unexpected plugin {key} path in {file}: {p}").into());
+                    }
+                }
+            }
+        }
+    }
+    let market: Value = read_json(&root.join(MARKET))?;
+    let items = market["plugins"]
+        .as_array()
+        .ok_or("invalid marketplace entries")?;
+    if items.len() != 1
+        || items[0]["name"] != "numera-comic-colorizer"
+        || items[0]["source"]["source"] != "url"
+        || items[0]["source"]["url"]
+            != "https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill.git"
+    {
+        return Err("marketplace does not point at the canonical colorizer plugin".into());
+    }
+    for name in inventory(root)? {
+        if name.ends_with("references/host-image-tools.md") {
+            continue;
+        }
+        let text = fs::read_to_string(root.join(&name))?.to_ascii_lowercase();
+        if [
+            "revayat",
+            "numera gen",
+            "numera-gen",
+            "generate_image",
+            "edit_image",
+            "localhost:",
+            "127.0.0.1:",
+            "gemini-",
+            "gpt-image-",
+            "imagen-",
+        ]
+        .iter()
+        .any(|s| text.contains(s))
+        {
+            return Err(format!("unexpected upstream or provider identifier: {name}").into());
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct Inputs {
+    files: Vec<Artifact>,
+}
+#[derive(Deserialize)]
+struct Artifact {
+    relpath: String,
+    sha256: Sha256Digest,
+}
+
+pub(crate) fn exchange(root: &Path) -> Result<()> {
+    let root = local(root, "examples/host-exchange")?;
+    let req: RenderJobRequest = read_json(&root.join("request.json"))?;
+    let attempt: RenderAttempt = read_json(&root.join("attempt.json"))?;
+    let result: RenderJobResult = read_json(&root.join("result.json"))?;
+    let unknown: RenderJobResult = read_json(&root.join("outcome_unknown.json"))?;
+    let inputs: Inputs = read_json(&root.join("inputs.json"))?;
+    req.validate()?;
+    result.validate_binding(&req, &attempt)?;
+    unknown.validate_binding(&req, &attempt)?;
+    if unknown.outcome != ResultOutcome::OutcomeUnknown
+        || !unknown.artifacts.is_empty()
+        || result.outcome != ResultOutcome::Succeeded
+        || result.artifacts.is_empty()
+    {
+        return Err("exchange result does not match its fixture role".into());
+    }
+    let mut has_source = false;
+    for item in inputs.files {
+        let actual = Sha256Digest::from_file(local(&root, &item.relpath)?)?;
+        if actual != item.sha256 {
+            return Err(format!("exchange input digest differs: {}", item.relpath).into());
+        }
+        if item.relpath.starts_with("work/source/") && actual == req.source_sha256 {
+            has_source = true;
+        }
+    }
+    if !has_source {
+        return Err("request source digest does not bind a declared source asset".into());
+    }
+    let work = local(&root, "work")?;
+    for artifact in result.artifacts {
+        let path = local(&work, artifact.relpath.as_str())?;
+        if artifact.sha256 != Some(Sha256Digest::from_file(&path)?) {
+            return Err("exchange result artifact digest differs".into());
+        }
+        if let (Some(w), Some(h)) = (artifact.width, artifact.height)
+            && image::image_dimensions(path)? != (w, h)
+        {
+            return Err("exchange result artifact dimensions differ".into());
+        }
+    }
+    for reference in req.references {
+        if Sha256Digest::from_file(local(&work, reference.relpath.as_str())?)? != reference.sha256 {
+            return Err("exchange reference digest differs".into());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn signing(root: &Path) -> Result<()> {
+    let publisher: Value = read_json(&root.join("docs/signing/publisher.json"))?;
+    if publisher["schema_version"] != 1
+        || publisher["signature_algorithm"] != "rsa-pkcs1-v1_5-sha256"
+        || !publisher["public_key_pem"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("-----BEGIN PUBLIC KEY-----"))
+    {
+        return Err("invalid publisher metadata".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn run(root: &Path, json_output: bool) -> Result<()> {
+    plugins(root)?;
+    let schema_count = schemas(root)?.len();
+    colorizer_review::QaPolicy::from_json(&fs::read(root.join("config/qa-policy.json"))?)?;
+    exchange(root)?;
+    signing(root)?;
+    crate::licenses::lock(root)?;
+    crate::licenses::ensure_allowed(root)?;
+    let mut source_files = 0;
+    for folder in ["rust", "xtask/src"] {
+        for path in files(&root.join(folder))? {
+            if path.extension().is_some_and(|ext| ext == "rs") {
+                source_files += 1;
+                if fs::read_to_string(&path)?.lines().take(801).count() > 800 {
+                    return Err(format!("Rust source exceeds 800 lines: {}", path.display()).into());
+                }
+            }
+        }
+    }
+    if json_output {
+        emit(
+            &json!({"verified":true,"plugin_manifests":5,"schemas":schema_count,"rust_files":source_files}),
+            None,
+        )?;
+    } else {
+        println!(
+            "Verified five plugin manifests, {schema_count} schemas, exchange files, policy, signing metadata, dependencies, and {source_files} Rust files."
+        );
+    }
+    Ok(())
+}

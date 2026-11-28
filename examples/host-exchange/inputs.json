@@ -1,0 +1,24 @@
+{
+  "files": [
+    {
+      "relpath": "work/source/page.png",
+      "sha256": "73c6d8f184090fe7f44ca3734b08815689b124e4e84c754744a66bf635bfb228"
+    },
+    {
+      "relpath": "work/originals/page.png",
+      "sha256": "73c6d8f184090fe7f44ca3734b08815689b124e4e84c754744a66bf635bfb228"
+    },
+    {
+      "relpath": "work/masks/editable.png",
+      "sha256": "0fca28030ec398f3b64eb141e1bf8b77c024703bf1f4696ad68d8279628bc691"
+    },
+    {
+      "relpath": "work/candidates/host-original.png",
+      "sha256": "81d24afeb84521c36f248b8d279fc25dec8c0c65c32cc28bcbf07d3c74c62a3b"
+    },
+    {
+      "relpath": "palette.json",
+      "sha256": "a8ebcb25bfe3b1d86ac5b7a8ddbdea4a80c59b849790b885b2ce107c26a2de39"
+    }
+  ]
+}

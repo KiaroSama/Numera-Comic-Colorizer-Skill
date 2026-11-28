@@ -1,0 +1,372 @@
+use crate::{
+    cli::{Device, Mode},
+    cmd_masks, cmd_workflow,
+    files::*,
+};
+use colorcore_rs::{
+    BitDepth, CanonicalImage, ComposeOptions, DeclaredTransform, RegionColor, RegionColorPlan,
+    SmoothFieldConfig, build_region_flat_field, compose_page, extract_smooth_field,
+    validate_and_register_candidate,
+};
+use colorizer_ir::*;
+use colorizer_review::{
+    RegionEvidence, build_render_evidence, layer_digest, write_render_evidence,
+};
+use image::{DynamicImage, ImageBuffer, ImageFormat};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, io::Cursor, path::Path};
+
+fn core<T>(v: colorcore_rs::CoreResult<T>) -> ColorizerResult<T> {
+    v.map_err(|e| invalid(e.to_string()))
+}
+fn canonical(img: DynamicImage, depth: u8) -> ColorizerResult<CanonicalImage> {
+    let (w, h) = (img.width(), img.height());
+    if depth > 8 {
+        core(CanonicalImage::new(
+            w,
+            h,
+            BitDepth::Rgba16,
+            img.into_rgba16()
+                .into_raw()
+                .into_iter()
+                .flat_map(u16::to_le_bytes)
+                .collect(),
+        ))
+    } else {
+        core(CanonicalImage::new(
+            w,
+            h,
+            BitDepth::Rgba8,
+            img.into_rgba8().into_raw(),
+        ))
+    }
+}
+fn png(img: DynamicImage) -> ColorizerResult<Vec<u8>> {
+    let mut writer = Cursor::new(Vec::new());
+    img.write_to(&mut writer, ImageFormat::Png)
+        .map_err(|e| invalid(e.to_string()))?;
+    Ok(writer.into_inner())
+}
+fn rendered(img: &CanonicalImage, has_alpha: bool) -> ColorizerResult<Vec<u8>> {
+    let (w, h) = img.dimensions();
+    if !has_alpha {
+        return match img.bit_depth() {
+            BitDepth::Rgba8 => png(DynamicImage::ImageRgb8(
+                ImageBuffer::from_raw(
+                    w,
+                    h,
+                    img.bytes()
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .flat_map(|p| [p[0], p[1], p[2]])
+                        .collect(),
+                )
+                .ok_or_else(|| invalid("RGB8 dimensions"))?,
+            )),
+            BitDepth::Rgba16 => png(DynamicImage::ImageRgb16(
+                ImageBuffer::from_raw(
+                    w,
+                    h,
+                    img.bytes()
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .flat_map(|p| {
+                            [
+                                u16::from_le_bytes([p[0], p[1]]),
+                                u16::from_le_bytes([p[2], p[3]]),
+                                u16::from_le_bytes([p[4], p[5]]),
+                            ]
+                        })
+                        .collect(),
+                )
+                .ok_or_else(|| invalid("RGB16 dimensions"))?,
+            )),
+        };
+    }
+    match img.bit_depth() {
+        BitDepth::Rgba8 => png(DynamicImage::ImageRgba8(
+            ImageBuffer::from_raw(w, h, img.bytes().to_vec())
+                .ok_or_else(|| invalid("RGBA8 dimensions"))?,
+        )),
+        BitDepth::Rgba16 => png(DynamicImage::ImageRgba16(
+            ImageBuffer::from_raw(
+                w,
+                h,
+                img.bytes()
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                    .collect(),
+            )
+            .ok_or_else(|| invalid("RGBA16 dimensions"))?,
+        )),
+    }
+}
+fn colors(
+    p: &Page,
+    regions: &RegionEvidence,
+    bible: &ColorBible,
+    deps: &mut Vec<PaletteDependency>,
+) -> ColorizerResult<RegionColorPlan> {
+    let mut plan = RegionColorPlan::default();
+    for r in &regions.regions {
+        if !r.resolved {
+            if r.required {
+                return Err(invalid(format!(
+                    "required region {} has no approved swatch",
+                    r.label
+                )));
+            }
+            continue;
+        }
+        let srgb = r
+            .srgb
+            .ok_or_else(|| invalid("resolved region has no RGB swatch"))?;
+        if let (Some(c), Some(s), Some(k)) = (&r.character_id, &r.state_id, &r.swatch_key) {
+            let swatch = bible
+                .characters
+                .iter()
+                .find(|x| &x.character_id == c && &x.state_id == s)
+                .and_then(|x| x.swatches.get(k))
+                .filter(|x| x.status == ReviewStatus::Approved)
+                .ok_or_else(|| invalid("region references an unapproved swatch"))?;
+            if srgb != swatch.srgb {
+                return Err(invalid("region swatch is stale"));
+            }
+            deps.push(PaletteDependency {
+                page_id: p.page_id.clone(),
+                region_id: RegionId::new(r.label.to_string())?,
+                character_id: c.clone(),
+                state_id: s.clone(),
+            });
+        } else if r.character_id.is_some() || r.state_id.is_some() || r.swatch_key.is_some() {
+            return Err(invalid("incomplete region swatch binding"));
+        }
+        if plan
+            .regions
+            .insert(r.label, RegionColor::from_srgb(srgb))
+            .is_some()
+        {
+            return Err(invalid("duplicate region color"));
+        }
+    }
+    Ok(plan)
+}
+fn host_input(
+    root: &WorkRoot,
+    page: &Page,
+    masks: &MaskSet,
+    requests: &[RenderJobRequest],
+    revisions: [u64; 3],
+) -> ColorizerResult<(CanonicalImage, ValidatedCandidate)> {
+    let selected: Vec<_> = requests
+        .iter()
+        .filter(|job| {
+            job.page_id == page.page_id
+                && job.source_sha256 == page.canonical_sha256
+                && job.mask_rev == masks.revision
+                && [job.palette_rev, job.style_rev, job.scene_rev] == revisions
+                && job.mode == ColorMode::SmoothField
+                && job.crop_rect == [0, 0, page.width, page.height]
+        })
+        .collect();
+    let mut matched = None;
+    for request in selected {
+        if let Some(candidate) = optional::<ValidatedCandidate>(&path(
+            root,
+            format!("jobs/{}.candidate.json", request.render_job_id),
+        )?)? && matched.replace((request, candidate)).is_some()
+        {
+            return Err(invalid(
+                "multiple current verified candidates for this page",
+            ));
+        }
+    }
+    let (request, candidate) = matched.ok_or_else(|| {
+        ColorizerError::MissingArtifact("verified full-page smooth-field candidate".into())
+    })?;
+    let path = root.resolve(&candidate.artifact.relpath)?;
+    if candidate.render_job_id != request.render_job_id
+        || !candidate.artifact.is_original
+        || Sha256Digest::from_file(&path)? != candidate.sha256
+    {
+        return Err(ColorizerError::DigestMismatch("host candidate".into()));
+    }
+    let t = &request.transform;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(t.dst_width);
+    limits.max_image_height = Some(t.dst_height);
+    let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
+    reader.limits(limits);
+    let img = reader.decode().map_err(|e| invalid(e.to_string()))?;
+    let img = canonical(img, page.bit_depth)?;
+    let transform = match t.kind {
+        TransformKind::Identity => DeclaredTransform::Identity,
+        TransformKind::UniformScalePad => DeclaredTransform::UniformScalePad {
+            src_w: t.src_width,
+            src_h: t.src_height,
+            dst_w: t.dst_width,
+            dst_h: t.dst_height,
+            pad_left: t.pad_left,
+            pad_top: t.pad_top,
+            scale_x: f64::from(t.scale_x),
+            scale_y: f64::from(t.scale_y),
+        },
+    };
+    Ok((
+        core(validate_and_register_candidate(
+            (page.width, page.height),
+            &img,
+            transform,
+        ))?,
+        candidate,
+    ))
+}
+
+pub(crate) fn run(
+    project_path: &Path,
+    device: Device,
+    budget_mib: u64,
+    mode: Mode,
+) -> ColorizerResult<Value> {
+    let (root, mut p) = project(project_path)?;
+    let revision = |n: Option<u64>| {
+        n.ok_or_else(|| {
+            ColorizerError::MissingArtifact("locked palette, style and scene revisions".into())
+        })
+    };
+    let revisions = [
+        revision(p.color_bible_rev)?,
+        revision(p.style_lock_rev)?,
+        revision(p.scene_context_rev)?,
+    ];
+    let bible: ColorBible = read(&path(&root, "color-bible.json")?)?;
+    if !bible.locked || bible.revision != revisions[0] {
+        return Err(invalid("locked palette is stale"));
+    }
+    let budget = budget_mib
+        .checked_mul(1024 * 1024)
+        .filter(|&n| n > 0)
+        .ok_or_else(|| invalid("invalid compute memory budget"))?;
+    let preference = device.into();
+    let (backend, info) = core(colorizer_gpu::select_backend(
+        preference,
+        colorizer_gpu::MemoryBudget { bytes: budget },
+    ))?;
+    let requests = if matches!(mode, Mode::SmoothField) {
+        cmd_workflow::history(&root)?.0
+    } else {
+        Vec::new()
+    };
+    let mut deps: Vec<PaletteDependency> =
+        optional(&path(&root, crate::cmd_palette::DEPENDENCIES)?)?.unwrap_or_default();
+    let mut proofs = BTreeMap::new();
+    let mut rows = Vec::new();
+    for page in &mut p.pages {
+        if page.classification == PageClassification::Colored
+            || (page.rendered_rev.is_some() && page.rendered_rev == page.review_rev)
+        {
+            continue;
+        }
+        let (masks, buffers, regions) = cmd_masks::load(&root, page)?;
+        let src = canonical(source(&root, page)?, page.bit_depth)?;
+        deps.retain(|d| d.page_id != page.page_id);
+        let plan = colors(page, &regions, &bible, &mut deps)?;
+        let (field, candidate) = match mode {
+            Mode::RegionFlat => (core(build_region_flat_field(&buffers, &plan))?, None),
+            Mode::SmoothField => {
+                let (aligned, candidate) = host_input(&root, page, &masks, &requests, revisions)?;
+                (
+                    core(extract_smooth_field(
+                        &src,
+                        &aligned,
+                        &buffers,
+                        &plan,
+                        &SmoothFieldConfig::default(),
+                    ))?,
+                    Some(candidate),
+                )
+            }
+        };
+        let compute = compose_page(&src, &buffers, &field, &ComposeOptions::default(), &backend);
+        let (output, fallback) = match compute {
+            Ok(output) => (output, info.fallback_reason.clone()),
+            Err(e)
+                if preference == colorizer_gpu::DevicePreference::Auto
+                    && matches!(backend, colorizer_gpu::ComputeBackend::Gpu(_)) =>
+            {
+                (
+                    core(compose_page(
+                        &src,
+                        &buffers,
+                        &field,
+                        &ComposeOptions::default(),
+                        &colorcore_rs::CpuComputeKernel,
+                    ))?,
+                    Some(e.to_string()),
+                )
+            }
+            Err(e) => return Err(invalid(e.to_string())),
+        };
+        let next = p
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| ColorizerError::BudgetExhausted("render revisions".into()))?;
+        let id = &page.page_id;
+        let field_relpath = RelativeWorkPath::new(format!("layers/{id}-{next}.rgb-f32le"))?;
+        let alpha_relpath = RelativeWorkPath::new(format!("layers/{id}-{next}.alpha"))?;
+        let field_bytes: Vec<_> = field
+            .field_linear_rgb
+            .iter()
+            .flatten()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        bytes(&root.resolve(&field_relpath)?, &field_bytes)?;
+        bytes(&root.resolve(&alpha_relpath)?, &field.alpha)?;
+        let mut layer = ColorLayer {
+            page_id: id.clone(),
+            revision: next,
+            mode: mode.into(),
+            algorithm_version: field.algorithm_version,
+            source_sha256: page.canonical_sha256.clone(),
+            mask_rev: masks.revision,
+            palette_rev: revisions[0],
+            style_rev: revisions[1],
+            scene_rev: revisions[2],
+            field_relpath,
+            alpha_relpath,
+            layer_sha256: Sha256Digest::from_bytes(&field_bytes),
+        };
+        layer.layer_sha256 = layer_digest(&root, &layer)?;
+        crate::files::json(&root, format!("layers/{id}.json"), &layer)?;
+        bytes(
+            &path(&root, format!("rendered/{id}.png"))?,
+            &rendered(&output.image, page.has_alpha)?,
+        )?;
+        page.layer_rev = Some(next);
+        page.rendered_rev = Some(next);
+        page.review_rev = None;
+        proofs.insert(id.clone(), candidate);
+        rows.push(json!({"page_id":id,"revision":next,"backend":output.backend_used,"fallback_reason":fallback,"protected_changed_pixels":output.protected_changed_pixels}));
+    }
+    if !rows.is_empty() {
+        for (page_id, candidate) in &proofs {
+            let evidence = build_render_evidence(
+                &p,
+                &root,
+                page_id,
+                "coordinator",
+                vec![],
+                candidate.as_ref(),
+            )?;
+            write_render_evidence(&root, &evidence)?;
+        }
+        crate::files::json(&root, crate::cmd_palette::DEPENDENCIES, &deps)?;
+        p.status = ProjectStatus::ReviewRequired;
+        commit_project(&root, &p)?;
+    }
+    Ok(Value::Array(rows))
+}

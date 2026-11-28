@@ -1,0 +1,369 @@
+use colorizer_host::*;
+use colorizer_ir::*;
+
+#[test]
+fn offline_fixture_ingests_original_and_quarantines_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    generate_exchange_examples(temp.path()).unwrap();
+    let root = WorkRoot::open(temp.path()).unwrap();
+    let read = |name| std::fs::read(temp.path().join(name)).unwrap();
+    let request: RenderJobRequest = serde_json::from_slice(&read("request.json")).unwrap();
+    let attempt: RenderAttempt = serde_json::from_slice(&read("attempt.json")).unwrap();
+    let mut result: RenderJobResult = serde_json::from_slice(&read("result.json")).unwrap();
+    let unknown: RenderJobResult = serde_json::from_slice(&read("outcome_unknown.json")).unwrap();
+    assert_eq!(attempt.events[0].kind, AttemptEventKind::SubmissionIntent);
+    assert!(begin_attempt(&root, &request.render_job_id, &attempt.capabilities).is_err());
+    assert!(matches!(
+        ingest_result(&root, &unknown).unwrap(),
+        IngestOutcome::StateUpdated
+    ));
+    result.artifacts[0].is_original = false;
+    assert!(matches!(
+        ingest_result(&root, &result).unwrap(),
+        IngestOutcome::Quarantined { .. }
+    ));
+    result.artifacts[0].is_original = true;
+    result.artifacts[0].sha256 = None;
+    for _ in 0..2 {
+        let IngestOutcome::CandidateReady(candidate) = ingest_result(&root, &result).unwrap()
+        else {
+            panic!("candidate expected")
+        };
+        assert_eq!(candidate.artifact.width, Some(4));
+        assert_eq!(
+            candidate.sha256,
+            Sha256Digest::from_file(root.resolve(&candidate.artifact.relpath).unwrap()).unwrap()
+        );
+    }
+    let path = root.resolve(&result.artifacts[0].relpath).unwrap();
+    image::RgbImage::from_pixel(4, 4, image::Rgb([1, 2, 3]))
+        .save(path)
+        .unwrap();
+    assert!(matches!(
+        ingest_result(&root, &result).unwrap(),
+        IngestOutcome::Quarantined { .. }
+    ));
+}
+
+struct Exchange {
+    temp: tempfile::TempDir,
+    root: WorkRoot,
+    job: RenderJobRequest,
+    result: RenderJobResult,
+    caps: HostCapabilities,
+}
+impl Exchange {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        generate_exchange_examples(temp.path()).unwrap();
+        let root = WorkRoot::open(temp.path()).unwrap();
+        let attempt: RenderAttempt = load(temp.path(), "attempt.json");
+        let job = load(temp.path(), "request.json");
+        let result = load(temp.path(), "result.json");
+        Self {
+            temp,
+            root,
+            job,
+            result,
+            caps: attempt.capabilities,
+        }
+    }
+    fn ingest(&self) -> IngestOutcome {
+        ingest_result(&self.root, &self.result).unwrap()
+    }
+    fn state(&self) -> JobState {
+        let history: Vec<RenderAttempt> = load(
+            self.root.path(),
+            &format!("jobs/{}.attempts.json", self.job.render_job_id),
+        );
+        history.last().unwrap().state
+    }
+    fn replace_request(&self) {
+        let file = self
+            .root
+            .path()
+            .join(format!("jobs/{}.json", self.job.render_job_id));
+        std::fs::write(file, serde_json::to_vec(&self.job).unwrap()).unwrap();
+    }
+    fn status(&self, outcome: ResultOutcome) {
+        let mut result = self.result.clone();
+        result.outcome = outcome;
+        result.artifacts.clear();
+        assert!(matches!(
+            ingest_result(&self.root, &result).unwrap(),
+            IngestOutcome::StateUpdated
+        ));
+    }
+}
+fn load<T: serde::de::DeserializeOwned>(dir: &std::path::Path, name: &str) -> T {
+    serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap()).unwrap()
+}
+#[test]
+fn routes_do_not_assume_support_or_drop_references() {
+    let mut ex = Exchange::new();
+    let route = |caps: &HostCapabilities, count| {
+        select_capability_route(caps, ColorMode::SmoothField, count).unwrap()
+    };
+    ex.caps.max_references = Some(1);
+    assert_eq!(
+        route(&ex.caps, 1),
+        RouteSelection::SourceConditionedLocalMask
+    );
+    assert_eq!(route(&ex.caps, 2), RouteSelection::AwaitingHostRender);
+    ex.caps.max_references = Some(2);
+    ex.caps.native_mask = CapabilitySupport::Unsupported;
+    assert_eq!(
+        route(&ex.caps, 2),
+        RouteSelection::SourceConditionedLocalMask
+    );
+    ex.caps.native_mask = CapabilitySupport::Supported;
+    assert_eq!(route(&ex.caps, 2), RouteSelection::SourceEditNativeMask);
+    ex.caps.source_edit = CapabilitySupport::Unsupported;
+    let selected = route(&ex.caps, 2);
+    assert_eq!(selected, RouteSelection::PaletteOnlyFallback);
+    assert!(
+        build_prompt_pack(&ex.job, selected)
+            .unwrap()
+            .prompt
+            .contains("No source image is supplied.")
+    );
+    ex.caps.source_edit = CapabilitySupport::Unknown;
+    assert_eq!(route(&ex.caps, 0), RouteSelection::AwaitingHostRender);
+}
+#[test]
+fn attempts_stay_closed_and_budget_counts_deliberate_retries() {
+    let mut ex = Exchange::new();
+    ex.status(ResultOutcome::Submitted);
+    ex.status(ResultOutcome::Pending);
+    ex.status(ResultOutcome::Cancelled);
+    assert!(matches!(ex.ingest(), IngestOutcome::Quarantined { .. }));
+    for i in 2..=3 {
+        let attempt = begin_attempt(&ex.root, &ex.job.render_job_id, &ex.caps).unwrap();
+        assert_eq!(attempt.attempt_id, format!("attempt-{i:04}"));
+        ex.result.attempt_id = attempt.attempt_id;
+        ex.status(ResultOutcome::Failed);
+    }
+    assert!(matches!(
+        begin_attempt(&ex.root, &ex.job.render_job_id, &ex.caps),
+        Err(ColorizerError::BudgetExhausted(_))
+    ));
+}
+#[test]
+fn validates_attempt_geometry_format_and_partial_state() {
+    let mut ex = Exchange::new();
+    ex.result.attempt_id = "attempt-9999".into();
+    assert!(matches!(ex.ingest(), IngestOutcome::Quarantined { .. }));
+    ex.result.attempt_id = "attempt-0001".into();
+    let name = RelativeWorkPath::new("candidates/opaque.jpg").unwrap();
+    let disk = ex.root.resolve(&name).unwrap();
+    let artifact = &mut ex.result.artifacts[0];
+    artifact.relpath = name;
+    artifact.sha256 = None;
+    artifact.width = Some(5);
+    image::RgbImage::from_pixel(5, 4, image::Rgb([20, 30, 40]))
+        .save(&disk)
+        .unwrap();
+    assert!(matches!(ex.ingest(), IngestOutcome::Quarantined { .. }));
+    ex.job.transform.kind = TransformKind::UniformScalePad;
+    ex.job.transform.dst_width = 5;
+    ex.replace_request();
+    ex.result.outcome = ResultOutcome::Partial;
+    assert!(matches!(ex.ingest(), IngestOutcome::CandidateReady(_)));
+    assert_eq!(ex.state(), JobState::ArtifactReceived);
+    ex.result.outcome = ResultOutcome::Succeeded;
+    assert!(matches!(ex.ingest(), IngestOutcome::CandidateReady(_)));
+    assert_eq!(ex.state(), JobState::Validated);
+}
+#[test]
+fn rejects_mismatched_claims_and_fills_omitted_image_metadata() {
+    let mut ex = Exchange::new();
+    let artifact = &ex.result.artifacts[0];
+    let file = ex.root.resolve(&artifact.relpath).unwrap();
+    let digest = Sha256Digest::from_file(file).unwrap();
+    let original = artifact.clone();
+
+    for (field, artifact) in [
+        (
+            "sha256",
+            ResultArtifact {
+                sha256: Some(Sha256Digest::from_bytes(b"different image")),
+                ..original.clone()
+            },
+        ),
+        (
+            "width",
+            ResultArtifact {
+                width: Some(5),
+                ..original.clone()
+            },
+        ),
+        (
+            "height",
+            ResultArtifact {
+                height: Some(5),
+                ..original.clone()
+            },
+        ),
+    ] {
+        ex.result.artifacts[0] = artifact;
+        assert!(
+            matches!(ex.ingest(), IngestOutcome::Quarantined { .. }),
+            "mismatched {field} must quarantine the result"
+        );
+        assert_eq!(ex.state(), JobState::AwaitingHostRender);
+    }
+
+    ex.result.artifacts[0] = ResultArtifact {
+        sha256: None,
+        width: None,
+        height: None,
+        ..original
+    };
+    let IngestOutcome::CandidateReady(candidate) = ex.ingest() else {
+        panic!("candidate expected when metadata is omitted");
+    };
+    assert_eq!(candidate.artifact.sha256, Some(digest));
+    assert_eq!(
+        (candidate.artifact.width, candidate.artifact.height),
+        (Some(4), Some(4))
+    );
+}
+
+#[test]
+fn rejects_remote_paths_corrupt_images_and_opaque_layers() {
+    let mut ex = Exchange::new();
+    for name in [
+        "https://example.com/original.png",
+        "/tmp/file.png",
+        "../file.png",
+        "C:/file.png",
+        r"\\host\file.png",
+    ] {
+        let mut value = serde_json::to_value(&ex.result).unwrap();
+        value["artifacts"][0]["relpath"] = name.into();
+        assert!(
+            serde_json::from_value::<RenderJobResult>(value).is_err(),
+            "{name}"
+        );
+    }
+    ex.job.expected_role = ArtifactRole::ColorLayer;
+    ex.result.artifacts[0].role = ArtifactRole::ColorLayer;
+    ex.replace_request();
+    assert!(matches!(ex.ingest(), IngestOutcome::Quarantined { .. }));
+    let disk = ex.root.resolve(&ex.result.artifacts[0].relpath).unwrap();
+    let bytes = std::fs::read(&disk).unwrap();
+    std::fs::write(disk, &bytes[..bytes.len() / 2]).unwrap();
+    assert!(matches!(ex.ingest(), IngestOutcome::Quarantined { .. }));
+}
+#[test]
+fn fixture_hashes_match_real_bytes() {
+    if let Some(dir) = std::env::var_os("COLORIZER_GENERATE_EXCHANGE_EXAMPLES") {
+        generate_exchange_examples(std::path::Path::new(&dir)).unwrap();
+    }
+    let ex = Exchange::new();
+    let inputs: serde_json::Value = load(ex.temp.path(), "inputs.json");
+    for input in inputs["files"].as_array().unwrap() {
+        let file = ex.temp.path().join(input["relpath"].as_str().unwrap());
+        assert_eq!(
+            input["sha256"].as_str().unwrap(),
+            Sha256Digest::from_file(file).unwrap().as_str()
+        );
+    }
+    assert_eq!(
+        ex.result.artifacts[0].sha256.as_ref().unwrap(),
+        &Sha256Digest::from_file(ex.root.resolve(&ex.result.artifacts[0].relpath).unwrap())
+            .unwrap()
+    );
+    assert!(
+        load::<RenderJobResult>(ex.temp.path(), "outcome_unknown.json")
+            .artifacts
+            .is_empty()
+    );
+}
+
+#[test]
+fn checked_in_example_is_a_complete_exchange() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/host-exchange");
+    let inputs: serde_json::Value = load(&dir, "inputs.json");
+    for input in inputs["files"].as_array().unwrap() {
+        let file = dir.join(input["relpath"].as_str().unwrap());
+        assert_eq!(
+            input["sha256"].as_str().unwrap(),
+            Sha256Digest::from_file(file).unwrap().as_str(),
+        );
+    }
+    let root = WorkRoot::open(&dir).unwrap();
+    let job: RenderJobRequest = load(&dir, "request.json");
+    let attempt: RenderAttempt = load(&dir, "attempt.json");
+    let result: RenderJobResult = load(&dir, "result.json");
+    let unknown: RenderJobResult = load(&dir, "outcome_unknown.json");
+    job.validate().unwrap();
+    let saved_job: RenderJobRequest =
+        load(root.path(), &format!("jobs/{}.json", job.render_job_id));
+    assert_eq!(job, saved_job);
+    assert_eq!(
+        result.validate_binding(&job, &attempt).unwrap(),
+        JobState::ArtifactReceived
+    );
+    assert_eq!(
+        unknown.validate_binding(&job, &attempt).unwrap(),
+        JobState::OutcomeUnknown
+    );
+    assert_eq!(
+        job.source_sha256,
+        Sha256Digest::from_file(root.path().join("source/page.png")).unwrap()
+    );
+    for a in &result.artifacts {
+        assert_eq!(
+            a.sha256.as_ref().unwrap(),
+            &Sha256Digest::from_file(root.resolve(&a.relpath).unwrap()).unwrap()
+        );
+    }
+}
+#[test]
+fn rejects_unknown_job_and_out_of_bounds_crop() {
+    let mut ex = Exchange::new();
+    let id = ex.result.render_job_id.clone();
+    ex.result.render_job_id = "another-page-job".into();
+    assert!(ingest_result(&ex.root, &ex.result).is_err());
+    ex.result.render_job_id = id;
+    ex.job.crop_rect[0] = 1;
+    ex.replace_request();
+    assert!(ingest_result(&ex.root, &ex.result).is_err());
+    assert_eq!(ex.state(), JobState::AwaitingHostRender);
+}
+#[test]
+fn repair_prompt_only_names_the_failed_region_and_evidence() {
+    let mut ex = Exchange::new();
+    let region = RegionId::new("face-1").unwrap();
+    ex.job.region_mappings = ["face-1", "shirt-2"]
+        .into_iter()
+        .map(|id| RegionColorMapping {
+            region_id: RegionId::new(id).unwrap(),
+            character_id: None,
+            state_id: None,
+            swatch_key: "base".into(),
+            srgb: [200, 160, 140],
+        })
+        .collect();
+    let evidence = Sha256Digest::from_bytes(b"review evidence");
+    let prompt = build_repair_prompt(
+        &ex.job,
+        RouteSelection::SourceConditionedLocalMask,
+        &region,
+        &evidence,
+    )
+    .unwrap();
+    assert!(prompt.prompt.contains(region.as_str()));
+    assert!(prompt.prompt.contains(evidence.as_str()));
+    assert!(!prompt.prompt.contains("shirt-2"));
+    assert!(
+        build_repair_prompt(
+            &ex.job,
+            RouteSelection::PaletteOnlyFallback,
+            &region,
+            &evidence
+        )
+        .is_err()
+    );
+}

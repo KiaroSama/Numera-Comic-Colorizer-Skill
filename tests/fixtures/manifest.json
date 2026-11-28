@@ -1,0 +1,208 @@
+{
+  "schema_version": 1,
+  "corpus": {
+    "images": "Generated RGB and RGBA swatches, mixed color, spot color, spreads, and Unicode paths",
+    "metadata": "colorizer-io integration fixtures for 16-bit samples and EXIF rotation",
+    "protected_art": "Synthetic masks and preserved source samples",
+    "exchange": "examples/host-exchange",
+    "devices": "CPU reference and optional real GPU",
+    "installation": "Temporary host directories with a separately owned plugin file"
+  },
+  "cases": [
+    {
+      "id": "A01",
+      "scenario": "Colored cover and opening pages plus B&W chapter",
+      "expected": "Local evidence is extracted first; originals remain unchanged"
+    },
+    {
+      "id": "A02",
+      "scenario": "Spot-color region on an otherwise monochrome page",
+      "expected": "Preserve existing color; plan remaining art separately"
+    },
+    {
+      "id": "A03",
+      "scenario": "Stylized cover conflicts with neutral official material",
+      "expected": "Conflict is visible; no silent palette overwrite"
+    },
+    {
+      "id": "A04",
+      "scenario": "Anime adaptation changes outfit/hair hue",
+      "expected": "Identity/state/adaptation scoped; reviewer resolves priority"
+    },
+    {
+      "id": "A05",
+      "scenario": "Two similar characters, extreme poses, tiny accessories",
+      "expected": "Explicit mappings; uncertainty blocks unsupported assignment"
+    },
+    {
+      "id": "A06",
+      "scenario": "Character changes clothes/form/age",
+      "expected": "Separate state palette; old state remains intact"
+    },
+    {
+      "id": "A07",
+      "scenario": "Night, flashback, or colored-light scene",
+      "expected": "Scoped appearance override; base identity color unchanged"
+    },
+    {
+      "id": "A08",
+      "scenario": "Reference only available as a search thumbnail",
+      "expected": "Not accepted as verified original evidence"
+    },
+    {
+      "id": "A09",
+      "scenario": "No reliable reference after bounded search",
+      "expected": "Provisional/unresolved record; no fabricated canon"
+    },
+    {
+      "id": "A10",
+      "scenario": "White, black, gray, colored, empty, open, or tailed bubble",
+      "expected": "Whole protected bubble pixels remain identical"
+    },
+    {
+      "id": "A11",
+      "scenario": "Vertical Japanese, Persian, Latin, handwritten/SFX text",
+      "expected": "No recoloring, erasing, translation, or retypesetting"
+    },
+    {
+      "id": "A12",
+      "scenario": "Number badge, signature, watermark, credits, panel gutter",
+      "expected": "Exact preservation at final decoded output"
+    },
+    {
+      "id": "A13",
+      "scenario": "Anti-aliased artwork and protected text/bubble edges",
+      "expected": "No newly introduced fringe/tint; protected samples identical, editable art coverage source-derived"
+    },
+    {
+      "id": "A14",
+      "scenario": "White artwork interior",
+      "expected": "Approved visible color applied; global-L shortcut rejected"
+    },
+    {
+      "id": "A15",
+      "scenario": "Solid black hair or clothing",
+      "expected": "Source ink retained; no invented highlights"
+    },
+    {
+      "id": "A16",
+      "scenario": "Hatching, screentones, speedlines, subtle scanned detail",
+      "expected": "Source geometry/texture preserved; no destructive resampling"
+    },
+    {
+      "id": "A17",
+      "scenario": "Generative proposal removes an object or redraws a face",
+      "expected": "Proposal geometry never replaces source; bad spatial field rejected"
+    },
+    {
+      "id": "A18",
+      "scenario": "Same-luminance false chromatic contour",
+      "expected": "Failing color/correspondence finding despite high grayscale similarity"
+    },
+    {
+      "id": "A19",
+      "scenario": "Tool has no mask support",
+      "expected": "Explicit local mask route works; no false native-mask claim"
+    },
+    {
+      "id": "A20",
+      "scenario": "Tool accepts only one reference or no source editing",
+      "expected": "Explicit route selection; no silent input omission or invented support"
+    },
+    {
+      "id": "A21",
+      "scenario": "Native image tool hides model/seed/cost",
+      "expected": "Supported with unknown optional metadata"
+    },
+    {
+      "id": "A22",
+      "scenario": "Tool returns thumbnail, remote path, partial, or wrong page",
+      "expected": "No final ingestion until valid original bytes and identity exist"
+    },
+    {
+      "id": "A23",
+      "scenario": "Different output dimensions/padding",
+      "expected": "Declared mapping validated; source page never warped"
+    },
+    {
+      "id": "A24",
+      "scenario": "Timeout, cancellation, late completion, outcome unknown",
+      "expected": "Persisted reconciliation; no automatic duplicate submission"
+    },
+    {
+      "id": "A25",
+      "scenario": "Repeated identical ingest versus conflicting new bytes",
+      "expected": "Idempotent first case; revision required for second"
+    },
+    {
+      "id": "A26",
+      "scenario": "GPU missing/lost/software-only or low memory",
+      "expected": "Truthful mode, bounded memory, correct fallback/failure"
+    },
+    {
+      "id": "A27",
+      "scenario": "GPU versus CPU on the same approved layer",
+      "expected": "Protected exact equality; documented editable-pixel tolerance"
+    },
+    {
+      "id": "A28",
+      "scenario": "Crash during import/merge/export/update",
+      "expected": "Safe recovery; original and accepted data remain intact"
+    },
+    {
+      "id": "A29",
+      "scenario": "Parallel result uses old palette/mask/context",
+      "expected": "Stale result rejected; canonical state cannot regress"
+    },
+    {
+      "id": "A30",
+      "scenario": "Repair changes a page after review",
+      "expected": "Old review invalidated; fresh independent/declared-mode recheck"
+    },
+    {
+      "id": "A31",
+      "scenario": "Duplicate/missing review row or repair-role approval without a fresh 5a pass",
+      "expected": "Final export blocked; a declared fresh sequential 5a pass remains valid"
+    },
+    {
+      "id": "A32",
+      "scenario": "Retry/repair cap reached",
+      "expected": "Blocked with actionable report; no loop or false completion"
+    },
+    {
+      "id": "A33",
+      "scenario": "PNG/CBZ/PDF round trip, spreads and natural page sorting",
+      "expected": "All approved raster pixels/order/dimensions verified"
+    },
+    {
+      "id": "A34",
+      "scenario": "Windows/WSL/remote paths with spaces and Unicode",
+      "expected": "Environment-aware artifact transfer and clear errors"
+    },
+    {
+      "id": "A35",
+      "scenario": "Five plugin packages installed with Revayat present",
+      "expected": "Correct identity/assets; Revayat files untouched"
+    },
+    {
+      "id": "A36",
+      "scenario": "Full core workflow with network disabled and no MCP server",
+      "expected": "Completes with valid local fixture handoff"
+    },
+    {
+      "id": "A37",
+      "scenario": "Existing colored page or irrelevant palette edit",
+      "expected": "No unnecessary recoloring or image-tool charge"
+    },
+    {
+      "id": "A38",
+      "scenario": "Wrong/overbroad protection hides required artwork",
+      "expected": "Coverage finding; not accepted as completed coloring"
+    },
+    {
+      "id": "A39",
+      "scenario": "Candidate with known source tone and valid smooth color",
+      "expected": "One source-tone factor; accepted variation survives without double shading"
+    }
+  ]
+}

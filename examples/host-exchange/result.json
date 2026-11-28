@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "render_job_id": "job-019ee9a0a78840b2d0c57a3ed4931236f3f8e9d91039b0ee3cd3ef86f533c628",
+  "attempt_id": "attempt-0001",
+  "outcome": "succeeded",
+  "artifacts": [
+    {
+      "relpath": "candidates/host-original.png",
+      "role": "color_proposal",
+      "sha256": "81d24afeb84521c36f248b8d279fc25dec8c0c65c32cc28bcbf07d3c74c62a3b",
+      "width": 4,
+      "height": 4,
+      "format": "png",
+      "is_original": true
+    }
+  ],
+  "reported_tool": null,
+  "reported_model": null,
+  "warnings": []
+}

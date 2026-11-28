@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "masks.schema.json",
+  "title": "Page masks",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "page_id",
+    "revision",
+    "source_sha256",
+    "width",
+    "height",
+    "p_relpath",
+    "e_relpath",
+    "u_relpath",
+    "a_relpath",
+    "r_relpath",
+    "coverage",
+    "mask_sha256"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "page_id": {
+      "$ref": "#/$defs/id"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709551615
+    },
+    "source_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "width": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295
+    },
+    "height": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295
+    },
+    "p_relpath": {
+      "$ref": "#/$defs/relative_path"
+    },
+    "e_relpath": {
+      "$ref": "#/$defs/relative_path"
+    },
+    "u_relpath": {
+      "$ref": "#/$defs/relative_path"
+    },
+    "a_relpath": {
+      "$ref": "#/$defs/relative_path"
+    },
+    "r_relpath": {
+      "$ref": "#/$defs/relative_path"
+    },
+    "coverage": {
+      "$ref": "#/$defs/coverage"
+    },
+    "mask_sha256": {
+      "$ref": "#/$defs/sha256"
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,128}(?![\\s\\S])",
+      "not": {
+        "enum": [
+          ".",
+          ".."
+        ]
+      }
+    },
+    "sha256": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "relative_path": {
+      "type": "string",
+      "pattern": "^(?!.*?/(?![\\s\\S]))(?:(?!(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Nn][Ii][Nn]\\$|[Cc][Oo][Nn][Oo][Uu][Tt]\\$|[Cc][Oo][Mm][0-9¹²³]|[Ll][Pp][Tt][0-9¹²³]) *(?:[./]|$))[^/\\\\:<>\"|?*\\u0000-\\u001f\\u007f-\\u009f]*[^/\\\\:<>\"|?*\\u0000-\\u001f\\u007f-\\u009f .](?:/|$))+(?![\\s\\S])",
+      "description": "A portable UTF-8 path relative to the work root, with forward slashes and no parent segments."
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "total_pixels",
+        "protected_pixels",
+        "editable_pixels",
+        "uncertain_pixels",
+        "protected_ratio",
+        "editable_ratio",
+        "uncertain_ratio"
+      ],
+      "properties": {
+        "total_pixels": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709551615
+        },
+        "protected_pixels": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "editable_pixels": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "uncertain_pixels": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "protected_ratio": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "editable_ratio": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "uncertain_ratio": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    }
+  }
+}

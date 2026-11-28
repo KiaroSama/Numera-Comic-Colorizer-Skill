@@ -1,0 +1,143 @@
+use crate::{ColorizerError, ColorizerResult, Project, RelativeWorkPath, Sha256Digest};
+use std::{
+    fs::{self, File, OpenOptions, TryLockError},
+    io::{self, Seek, Write},
+    path::{Path, PathBuf},
+};
+
+const DIRS: &[&str] = &[
+    "originals",
+    "source",
+    "references",
+    "masks",
+    "jobs",
+    "candidates",
+    "layers",
+    "rendered",
+    "review",
+    "logs",
+    "parallel",
+];
+
+#[derive(Clone, Debug)]
+pub struct WorkRoot(PathBuf);
+
+impl WorkRoot {
+    pub fn create(base: impl AsRef<Path>) -> ColorizerResult<Self> {
+        fs::create_dir_all(base.as_ref())?;
+        let base = base.as_ref().canonicalize()?;
+        match fs::create_dir(base.join("work")) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e.into()),
+        }
+        let root = Self::open(base)?;
+        for dir in DIRS {
+            fs::create_dir_all(root.named(dir)?)?;
+        }
+        Ok(root)
+    }
+
+    pub fn open(base: impl AsRef<Path>) -> ColorizerResult<Self> {
+        let expected = base.as_ref().canonicalize()?.join("work");
+        let actual = expected.canonicalize()?;
+        if actual != expected || !actual.is_dir() {
+            return Err(ColorizerError::InvalidPath(
+                "work must be a real directory inside the selected base".into(),
+            ));
+        }
+        Ok(Self(actual))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    pub fn resolve(&self, relative: &RelativeWorkPath) -> ColorizerResult<PathBuf> {
+        if self.0.canonicalize()? != self.0 {
+            return Err(ColorizerError::InvalidPath("work root changed".into()));
+        }
+        let mut resolved = self.0.clone();
+        for segment in relative.as_str().split('/') {
+            resolved.push(segment);
+            match resolved.symlink_metadata() {
+                Ok(meta) => {
+                    let canonical = resolved.canonicalize()?;
+                    if meta.file_type().is_symlink()
+                        || canonical != resolved
+                        || !canonical.starts_with(&self.0)
+                    {
+                        return Err(ColorizerError::InvalidPath(relative.to_string()));
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(resolved)
+    }
+
+    pub(crate) fn named(&self, name: &str) -> ColorizerResult<PathBuf> {
+        self.resolve(&RelativeWorkPath::new(name)?)
+    }
+
+    pub fn lock(&self) -> ColorizerResult<WorkspaceLock> {
+        self.lock_named("project.lock")
+    }
+
+    pub(crate) fn lock_named(&self, name: &str) -> ColorizerResult<WorkspaceLock> {
+        let path = self.named(name)?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)?;
+        // Keep the inode after release. The OS drops the lock when the holder exits.
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Err(ColorizerError::LockHeld(name.into())),
+            Err(TryLockError::Error(e)) => return Err(e.into()),
+        }
+        let utc = crate::document::now()?;
+        let note = serde_json::to_vec(
+            &serde_json::json!({"pid": std::process::id(), "acquired_utc": utc}),
+        )?;
+        file.set_len(0)?;
+        file.rewind()?;
+        file.write_all(&note)?;
+        file.sync_data()?;
+        Ok(WorkspaceLock { _file: file })
+    }
+}
+
+pub struct WorkspaceLock {
+    _file: File,
+}
+
+pub fn verify_originals_immutable(root: &WorkRoot, project: &Project) -> ColorizerResult<()> {
+    let mut checked = std::collections::BTreeMap::new();
+    for page in &project.pages {
+        let path = root.resolve(&page.original_relpath)?;
+        let digest = match checked.entry(path) {
+            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::btree_map::Entry::Vacant(e) => {
+                let hash = match Sha256Digest::from_file(e.key()) {
+                    Err(ColorizerError::Io(err)) if err.kind() == io::ErrorKind::NotFound => {
+                        return Err(ColorizerError::MissingArtifact(
+                            page.original_relpath.to_string(),
+                        ));
+                    }
+                    result => result?,
+                };
+                e.insert(hash)
+            }
+        };
+        if *digest != page.original_sha256 {
+            return Err(ColorizerError::DigestMismatch(
+                page.original_relpath.to_string(),
+            ));
+        }
+    }
+    Ok(())
+}

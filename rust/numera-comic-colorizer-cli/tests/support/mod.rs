@@ -1,0 +1,70 @@
+use std::{
+    ffi::OsStr,
+    fs::{self, File},
+    io,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde_json::Value;
+use tempfile::TempDir;
+
+pub fn run<const N: usize>(cwd: &Path, args: [&str; N]) -> Output {
+    let stdout = tempfile::NamedTempFile::new_in(cwd).unwrap();
+    let stderr = tempfile::NamedTempFile::new_in(cwd).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_numera-comic-colorizer"));
+    command
+        .current_dir(cwd)
+        .arg("--json")
+        .args(args.map(OsStr::new))
+        .stdin(Stdio::null())
+        .stdout(File::options().write(true).open(stdout.path()).unwrap())
+        .stderr(File::options().write(true).open(stderr.path()).unwrap());
+    let mut child = command.spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            result => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("CLI did not finish for {args:?}: {result:?}");
+            }
+        }
+    };
+    Output {
+        status,
+        stdout: fs::read(stdout.path()).unwrap(),
+        stderr: fs::read(stderr.path()).unwrap(),
+    }
+}
+
+pub fn ok<const N: usize>(cwd: &Path, args: [&str; N]) -> Value {
+    let output = run(cwd, args);
+    assert!(
+        output.status.success(),
+        "{args:?}: {}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "{args:?}: {error}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        )
+    })
+}
+
+pub fn read<T: serde::de::DeserializeOwned>(path: impl AsRef<Path>) -> T {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+pub fn chapter() -> io::Result<(TempDir, PathBuf)> {
+    let temp = tempfile::tempdir()?;
+    let input = temp.path().join("Chapter 01 日本語 فارسی");
+    fs::create_dir(&input)?;
+    Ok((temp, input))
+}

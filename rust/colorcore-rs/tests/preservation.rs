@@ -1,0 +1,219 @@
+use colorcore_rs::*;
+use proptest::prelude::*;
+
+proptest! {
+    #[test]
+    fn protected_bytes_survive(bits in any::<bool>(), pixels in prop::collection::vec((any::<[u8; 8]>(), 0u8..4, any::<u8>(), any::<u16>()), 1..64), color in any::<[u8; 3]>()) {
+        let depth = if bits { BitDepth::Rgba16 } else { BitDepth::Rgba8 };
+        let stride = depth.bytes_per_pixel();
+        let mut masks = MaskBuffers { width: pixels.len() as u32, height: 1, p: vec![], e: vec![], u: vec![], a: vec![], r: vec![] };
+        let mut plan = RegionColorPlan::default();
+        let mut bytes = Vec::new();
+        for &(pixel, state, alpha, region) in &pixels {
+            bytes.extend_from_slice(&pixel[..stride]);
+            masks.p.push(u8::from(state == 0));
+            masks.e.push(u8::from(state == 1));
+            masks.u.push(u8::from(state == 2));
+            masks.a.push(if state == 1 { alpha } else { 0 });
+            masks.r.push(region);
+            plan.regions.insert(region, RegionColor::from_srgb(color));
+        }
+        let source = CanonicalImage::new(masks.width, 1, depth, bytes).unwrap();
+        let layer = build_region_flat_field(&masks, &plan).unwrap();
+        let page = compose_page(&source, &masks, &layer, &ComposeOptions::default(), &CpuComputeKernel).unwrap();
+        prop_assert_eq!(page.protected_changed_pixels, 0);
+        for (i, &(_, state, _, _)) in pixels.iter().enumerate() {
+            if state != 1 { prop_assert_eq!(source.pixel_bytes(i), page.image.pixel_bytes(i)); }
+        }
+    }
+}
+
+fn fixture(gray: &[u8]) -> (CanonicalImage, MaskBuffers, RegionColorPlan) {
+    let w = gray.len() as u32;
+    let source = CanonicalImage::new(
+        w,
+        1,
+        BitDepth::Rgba8,
+        gray.iter().flat_map(|&x| [x, x, x, 255]).collect(),
+    )
+    .unwrap();
+    let masks = MaskBuffers {
+        width: w,
+        height: 1,
+        p: vec![0; gray.len()],
+        e: vec![1; gray.len()],
+        u: vec![0; gray.len()],
+        a: vec![255; gray.len()],
+        r: vec![1; gray.len()],
+    };
+    let mut plan = RegionColorPlan::default();
+    plan.regions
+        .insert(1, RegionColor::from_srgb([230, 170, 110]));
+    (source, masks, plan)
+}
+
+#[test]
+fn white_colors_while_ink_and_gray_edges_never_lighten() {
+    let (source, mut masks, plan) = fixture(&[255, 0, 110, 0, 140, 0, 180]);
+    masks.a[2] = 128;
+    let layer = build_region_flat_field(&masks, &plan).unwrap();
+    let output = compose_page(
+        &source,
+        &masks,
+        &layer,
+        &ComposeOptions::default(),
+        &CpuComputeKernel,
+    )
+    .unwrap()
+    .image;
+    assert_eq!(output.pixel_bytes(0), &[230, 170, 110, 255]);
+    for i in [1, 3, 5] {
+        assert_eq!(output.pixel_bytes(i), source.pixel_bytes(i));
+    }
+    assert!(output.pixel_bytes(2)[..3].iter().all(|&v| v <= 110));
+}
+
+#[test]
+fn smooth_proposal_retains_one_copy_of_source_tone() {
+    let (source, masks, plan) = fixture(&[160, 220, 160, 220, 160, 220, 160, 220, 160]);
+    let expected = |i| [0.42 + i as f32 * 0.04, 0.26, 0.16];
+    let candidate = CanonicalImage::new(
+        9,
+        1,
+        BitDepth::Rgba8,
+        (0..9)
+            .flat_map(|i| {
+                let [r, g, b] = expected(i).map(|v| linear_to_srgb_u8(v * source.linear_rgb(i)[0]));
+                [r, g, b, 255]
+            })
+            .collect(),
+    )
+    .unwrap();
+    let layer = extract_smooth_field(
+        &source,
+        &candidate,
+        &masks,
+        &plan,
+        &SmoothFieldConfig::default(),
+    )
+    .unwrap();
+    let output = compose_page(
+        &source,
+        &masks,
+        &layer,
+        &ComposeOptions::default(),
+        &CpuComputeKernel,
+    )
+    .unwrap()
+    .image;
+    for i in 1..8 {
+        let s = source.linear_rgb(i)[0];
+        assert!((output.linear_rgb(i)[0] - s * expected(i)[0]).abs() < 0.012);
+        assert!((output.linear_rgb(i)[0] - s * s * expected(i)[0]).abs() > 0.04);
+    }
+    assert!(layer.field_linear_rgb[7][0] - layer.field_linear_rgb[1][0] > 0.19);
+}
+
+#[test]
+fn transforms_require_declared_uniform_in_bounds_geometry() {
+    let (candidate, _, _) = fixture(&[10; 8]);
+    assert!(
+        validate_and_register_candidate((4, 1), &candidate, DeclaredTransform::Identity).is_err()
+    );
+    let proposal = CanonicalImage::new(10, 6, BitDepth::Rgba8, vec![210; 240]).unwrap();
+    let transform = |pad_left, scale_y| DeclaredTransform::UniformScalePad {
+        src_w: 4,
+        src_h: 2,
+        dst_w: 10,
+        dst_h: 6,
+        pad_left,
+        pad_top: 1,
+        scale_x: 2.0,
+        scale_y,
+    };
+    assert!(validate_and_register_candidate((4, 2), &proposal, transform(1, 2.0)).is_ok());
+    assert!(validate_and_register_candidate((4, 2), &proposal, transform(3, 2.0)).is_err());
+    assert!(validate_and_register_candidate((4, 2), &proposal, transform(1, 1.6)).is_err());
+}
+
+#[test]
+fn same_luminance_contour_is_detected() {
+    let (mut source, mut masks, plan) = fixture(&[180; 8]);
+    source = CanonicalImage::new(4, 2, source.bit_depth(), source.bytes().to_vec()).unwrap();
+    masks.width = 4;
+    masks.height = 2;
+    let y = source.linear_rgb(0)[0];
+    let altered = [y + 0.30, y - 0.30 * 0.2126 / 0.7152, y];
+    let candidate = CanonicalImage::new(
+        4,
+        2,
+        BitDepth::Rgba8,
+        (0..8)
+            .flat_map(|i| {
+                let [r, g, b] = if i % 4 < 2 {
+                    altered.map(linear_to_srgb_u8)
+                } else {
+                    [180; 3]
+                };
+                [r, g, b, 255]
+            })
+            .collect(),
+    )
+    .unwrap();
+    let report = check_spatial_correspondence(
+        &source,
+        &candidate,
+        &masks,
+        &plan,
+        &CorrespondenceThresholds::default(),
+    )
+    .unwrap();
+    assert!(report.novel_chromatic_edges > 0);
+    assert!(!report.passed());
+}
+
+#[test]
+fn shifted_ink_and_wrong_region_colors_fail() {
+    let (source, mut masks, mut plan) = fixture(&[0, 255, 255, 255, 255, 255, 255, 255]);
+    masks.r = vec![1, 1, 1, 1, 2, 2, 2, 2];
+    plan.regions
+        .insert(1, RegionColor::from_srgb([210, 40, 40]));
+    plan.regions
+        .insert(2, RegionColor::from_srgb([40, 40, 210]));
+    let layer = build_region_flat_field(&masks, &plan).unwrap();
+    let good = compose_page(
+        &source,
+        &masks,
+        &layer,
+        &ComposeOptions::default(),
+        &CpuComputeKernel,
+    )
+    .unwrap()
+    .image;
+    let t = CorrespondenceThresholds::default();
+    assert!(
+        check_spatial_correspondence(&source, &good, &masks, &plan, &t)
+            .unwrap()
+            .passed()
+    );
+    for kind in 0..3 {
+        let mut bytes = good.bytes().to_vec();
+        match kind {
+            0 => bytes[..8].rotate_left(4),
+            1 => {
+                for p in bytes.as_chunks_mut::<4>().0 {
+                    p.swap(0, 2);
+                }
+            }
+            _ => bytes[8..12].copy_from_slice(good.pixel_bytes(5)),
+        }
+        let candidate = CanonicalImage::new(8, 1, BitDepth::Rgba8, bytes).unwrap();
+        let report = check_spatial_correspondence(&source, &candidate, &masks, &plan, &t).unwrap();
+        assert!(!report.passed());
+        if kind == 0 {
+            assert!(report.ink_detail_losses > 0);
+        } else {
+            assert!(report.region_color_outliers > 0);
+        }
+    }
+}

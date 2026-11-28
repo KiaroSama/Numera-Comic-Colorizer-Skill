@@ -1,0 +1,180 @@
+use crate::{
+    ColorizerError, ColorizerResult, RelativeWorkPath, SCHEMA_VERSION, Sha256Digest, WorkRoot,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferenceSourceType {
+    UserLocked,
+    LocalColoredPage,
+    OfficialMaterial,
+    AnimeReference,
+    VerifiedWeb,
+    Provisional,
+}
+impl ReferenceSourceType {
+    pub const fn priority(self) -> u8 {
+        match self {
+            Self::UserLocked => 0,
+            Self::LocalColoredPage => 1,
+            Self::OfficialMaterial => 2,
+            Self::AnimeReference => 3,
+            Self::VerifiedWeb => 4,
+            Self::Provisional => 5,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewStatus {
+    Approved,
+    Provisional,
+    Conflicted,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReferenceRecord {
+    pub ref_id: String,
+    pub local_relpath: RelativeWorkPath,
+    pub sha256: Sha256Digest,
+    pub source_type: ReferenceSourceType,
+    pub priority: u8,
+    #[serde(default)]
+    pub source_page_url: Option<String>,
+    #[serde(default)]
+    pub image_url_sanitized: Option<String>,
+    pub retrieved_utc: String,
+    #[serde(default)]
+    pub attribution: Option<String>,
+    #[serde(default)]
+    pub crop_rect: Option<[u32; 4]>,
+    #[serde(default)]
+    pub series_edition: Option<String>,
+    #[serde(default)]
+    pub character_id: Option<String>,
+    #[serde(default)]
+    pub state_id: Option<String>,
+    #[serde(default)]
+    pub lighting_note: Option<String>,
+    pub status: ReviewStatus,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReferenceBankFile {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub records: Vec<ReferenceRecord>,
+}
+impl Default for ReferenceBankFile {
+    fn default() -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            records: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReferenceSubmission {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub records: Vec<ReferenceRecord>,
+}
+
+fn safe_url(value: &str) -> bool {
+    value
+        .strip_prefix("https://")
+        .or_else(|| value.strip_prefix("http://"))
+        .is_some_and(|rest| {
+            let host = rest.split('/').next().unwrap_or_default();
+            !host.is_empty()
+                && !host.contains('@')
+                && !rest.contains(['?', '#', '\\'])
+                && !rest.chars().any(|c| c.is_control() || c.is_whitespace())
+        })
+}
+
+fn is_search_thumbnail_url(url: &str) -> bool {
+    let url = url.to_ascii_lowercase();
+    [
+        "tbn0.gstatic.com",
+        "encrypted-tbn",
+        "bing.net/th",
+        "/thumb/",
+        "thumbnail",
+    ]
+    .iter()
+    .any(|pattern| url.contains(pattern))
+}
+
+pub fn ingest_references(
+    root: &WorkRoot,
+    bank: &mut ReferenceBankFile,
+    submission: &ReferenceSubmission,
+) -> ColorizerResult<Vec<ReferenceRecord>> {
+    crate::document::check_schema(bank.schema_version)?;
+    crate::document::check_schema(submission.schema_version)?;
+    let mut ids = BTreeMap::new();
+    let mut hashes = BTreeSet::new();
+    for record in &bank.records {
+        if ids
+            .insert(record.ref_id.clone(), record.sha256.clone())
+            .is_some()
+            || !hashes.insert(record.sha256.clone())
+        {
+            return Err(ColorizerError::DuplicateKey(
+                "reference bank ID or digest".into(),
+            ));
+        }
+    }
+    let mut added = Vec::new();
+    for record in &submission.records {
+        crate::digest::validate_id(&record.ref_id)?;
+        let verified_web = record.source_type == ReferenceSourceType::VerifiedWeb;
+        let approved = record.status == ReviewStatus::Approved;
+        if (verified_web
+            && (record.source_page_url.is_none() || record.image_url_sanitized.is_none()))
+            || (approved && record.source_type == ReferenceSourceType::Provisional)
+            || !record.local_relpath.as_str().starts_with("references/")
+            || record.priority != record.source_type.priority()
+            || record.state_id.is_some() && record.character_id.is_none()
+            || record.crop_rect.is_some_and(|[x, y, w, h]| {
+                w == 0 || h == 0 || x.checked_add(w).is_none() || y.checked_add(h).is_none()
+            })
+            || record
+                .source_page_url
+                .iter()
+                .chain(&record.image_url_sanitized)
+                .any(|url| {
+                    !safe_url(url) || ((verified_web || approved) && is_search_thumbnail_url(url))
+                })
+        {
+            return Err(ColorizerError::Validation(format!(
+                "invalid reference metadata for {}",
+                record.ref_id
+            )));
+        }
+        if Sha256Digest::from_file(root.resolve(&record.local_relpath)?)? != record.sha256 {
+            return Err(ColorizerError::DigestMismatch(
+                record.local_relpath.to_string(),
+            ));
+        }
+        if let Some(prior) = ids.get(&record.ref_id)
+            && prior != &record.sha256
+        {
+            return Err(ColorizerError::DuplicateKey(record.ref_id.clone()));
+        }
+        ids.insert(record.ref_id.clone(), record.sha256.clone());
+        if hashes.insert(record.sha256.clone()) {
+            added.push(record.clone());
+        }
+    }
+    added.sort_by(|a, b| (a.priority, &a.ref_id).cmp(&(b.priority, &b.ref_id)));
+    bank.records.extend(added.iter().cloned());
+    bank.records
+        .sort_by(|a, b| (a.priority, &a.ref_id).cmp(&(b.priority, &b.ref_id)));
+    Ok(added)
+}

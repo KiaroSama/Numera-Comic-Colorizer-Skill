@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hygiene:
+    name: Repository hygiene (pure Rust)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify zero Python or Node source files and clean .cargo ignore
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "$(git ls-files '*.py' '*.js' '*.ts' '.cargo/**')" ]; then
+            echo "Forbidden tracked non-Rust runtime or .cargo file detected:" >&2
+            git ls-files '*.py' '*.js' '*.ts' '.cargo/**' >&2
+            exit 1
+          fi
+      - name: Install Rust 1.100.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          rustup default 1.100.1
+          rustc --version | grep -E '^rustc 1\.100\.1 '
+      - name: Verify zero banned crates in 4-target compiled dependency graphs
+        shell: bash
+        run: |
+          set -euo pipefail
+          for triple in x86_64-pc-windows-msvc aarch64-pc-windows-msvc x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+            TREE="$(cargo tree --locked --target "$triple" --edges normal --prefix none --format '{p}')"
+            for banned in ureq reqwest rustls ring openssl-sys axum tokio cosmic-text harfrust swash dav1d rav1e avif-native bzip2-sys zstd-sys lzma-sys; do
+              if printf '%s\n' "$TREE" | grep -Eq "^${banned} v"; then
+                echo "Forbidden compiled dependency on ${triple}: ${banned}" >&2
+                exit 1
+              fi
+            done
+          done
+      - name: Run pure Rust xtask verification and dependency report
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo run --locked -p xtask -- verify
+          cargo run --locked -p xtask -- dependency-report
+          cargo run --locked -p xtask -- evaluate --offline
+
+  workspace:
+    name: Rust workspace (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            bin: numera-comic-colorizer
+          - platform: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            bin: numera-comic-colorizer
+          - platform: windows-x64
+            os: windows-2025
+            target: x86_64-pc-windows-msvc
+            bin: numera-comic-colorizer.exe
+          - platform: windows-arm64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            bin: numera-comic-colorizer.exe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust 1.100.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target "${{ matrix.target }}"
+          rustup default 1.100.1
+          rustc --version | grep -E '^rustc 1\.100\.1 '
+      - name: Check formatting
+        shell: bash
+        run: cargo fmt --all --check
+      - name: Lint workspace
+        shell: bash
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test workspace
+        shell: bash
+        run: cargo test --workspace --locked
+      - name: Build and smoke-test release binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p numera-comic-colorizer-cli --target "${{ matrix.target }}"
+          mkdir -p bin
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "bin/${{ matrix.bin }}"
+          "./bin/${{ matrix.bin }}" doctor --json

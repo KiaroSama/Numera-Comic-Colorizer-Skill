@@ -1,0 +1,11 @@
+# Color policy
+
+Use a versioned `ColorBible` to record base swatches by character, state, and material, such as `hair.base`. Keep a new outfit, disguise, or transformation distinct when the source shows a different state. Link swatches to evidence and mark them approved, provisional, or conflicted. Do not silently replace a user-locked color.
+
+Put page or scene lighting in `SceneContext`. A warm lamp or cool night can shift the rendering without changing the underlying identity swatch. Recheck adjacent panels when light, costume, or time changes so neither a real change nor a continuity error is flattened by a global palette.
+
+Calibrate the `StyleLock` against representative pages before processing the book. Keep the source's ink, luminance hierarchy, screentones, shading, texture, and highlight placement. Treat saturation, temperature, and backgrounds as deliberate choices. Do not add contour lines, lighting effects, or detail that was absent in the source.
+
+Use `region_flat` by default. Use `smooth_field` when a registered proposal supports a smooth, single-tone color field without adding contours or swallowing texture. A palette-only result supplies swatches; the local compositor derives the color from those swatches and the source.
+
+Use `palette propose` and `palette lock` before application. Use `palette revise` for a reviewed change or `recolor --project <path> --character <id> --state <id> --palette <rev>` for a targeted change. Inspect what the revision invalidates and regenerate only dependent layers and review items. A new color revision does not authorize unrelated page changes.

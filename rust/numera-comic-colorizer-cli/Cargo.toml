@@ -1,0 +1,33 @@
+[package]
+name = "numera-comic-colorizer-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "numera-comic-colorizer"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+colorizer-ir.workspace = true
+colorizer-io.workspace = true
+colorizer-vision.workspace = true
+colorcore-rs.workspace = true
+colorizer-gpu.workspace = true
+colorizer-host.workspace = true
+colorizer-review.workspace = true
+colorizer-install.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

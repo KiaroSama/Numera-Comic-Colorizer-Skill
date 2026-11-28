@@ -1,0 +1,218 @@
+#[path = "support/flow.rs"]
+mod flow;
+mod support;
+
+use std::fs;
+
+use colorizer_ir::{ColorBible, ReviewEntry, ReviewLedger, ReviewMode, WorkRoot};
+use colorizer_review::{ReviewPack, ReviewPass, review_entry};
+use flow::{Flow, write};
+use serde_json::Value;
+use support::{read, run};
+
+#[test]
+fn preview_is_marked_and_only_reviewed_pages_can_be_exported() {
+    let f = Flow::new(1);
+    let p = f.project_arg();
+    f.ok([
+        "preview",
+        "--project",
+        p,
+        "--out",
+        "Preview output",
+        "--format",
+        "png-dir",
+    ]);
+    let warning =
+        fs::read_to_string(f.temp.path().join("Preview output/PREVIEW-UNFINISHED.txt")).unwrap();
+    assert!(warning.to_ascii_lowercase().contains("unfinished"));
+    for (out, fmt) in [("preview.cbz", "cbz"), ("preview.pdf", "pdf")] {
+        let refused = run(
+            f.temp.path(),
+            ["preview", "--project", p, "--out", out, "--format", fmt],
+        );
+        assert!(!refused.status.success());
+        assert!(!f.temp.path().join(out).exists());
+    }
+    f.lock_palette(1);
+    f.build_masks(1);
+    f.compose();
+    let refused = run(
+        f.temp.path(),
+        [
+            "export",
+            "--project",
+            p,
+            "--out",
+            "blocked.cbz",
+            "--format",
+            "cbz",
+        ],
+    );
+    assert!(!refused.status.success());
+    let diagnostic: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .contains("publication blocked")
+    );
+    let forced = run(
+        f.temp.path(),
+        ["export", "--project", p, "--out", "blocked.cbz", "--force"],
+    );
+    assert!(!forced.status.success());
+    assert!(String::from_utf8_lossy(&forced.stderr).contains("--force"));
+    assert!(!f.temp.path().join("blocked.cbz").exists());
+    f.review();
+    for (out, format) in [
+        ("Final pngs", "png-dir"),
+        ("final.cbz", "cbz"),
+        ("final.pdf", "pdf"),
+    ] {
+        let report = f.ok(["export", "--project", p, "--out", out, "--format", format]);
+        assert_eq!(report["page_count"], 2);
+        assert_eq!(
+            report,
+            f.ok(["qa", "package", "--project", p, "--package", out])
+        );
+    }
+}
+
+#[test]
+fn palette_revisions_preserve_unrelated_acceptance_and_resume_without_rerender() {
+    let f = Flow::new(2);
+    let p = f.project_arg();
+    f.lock_palette(2);
+    f.build_masks(2);
+    f.compose();
+    f.review();
+    let original = f.project();
+    let affected = original.pages[0].page_id.as_str();
+    let unaffected = original.pages[1].page_id.as_str();
+    let unrelated_output = f.work.join(format!("rendered/{unaffected}.png"));
+    let unrelated_bytes = fs::read(&unrelated_output).unwrap();
+    let unrelated_before = original.pages[1].clone();
+    let stored: ReviewLedger = read(f.work.join("review/ledger.json"));
+    let unrelated_entry = stored
+        .entries
+        .iter()
+        .find(|e| e.page_id.as_str() == unaffected)
+        .unwrap()
+        .clone();
+    let revived = f.ok([
+        "palette",
+        "revise",
+        "--project",
+        p,
+        "--character",
+        "character-1",
+        "--state",
+        "default",
+        "--swatch",
+        "cloth.base=FDFFFF",
+    ]);
+    assert!(revived["affected"].get(affected).is_some());
+    assert!(revived["affected"].get(unaffected).is_none());
+    let revised = f.project();
+    assert_eq!(revised.pages[0].rendered_rev, None);
+    assert_eq!(revised.pages[0].review_rev, None);
+    assert_eq!(revised.pages[1], unrelated_before);
+    assert_eq!(
+        f.ok(["qa", "check", "--project", p, "--page", unaffected])[0]["passed"],
+        true
+    );
+    let mut palette: ColorBible = read(f.work.join("color-bible.json"));
+    palette.revision += 1;
+    let swatch = palette.characters[0]
+        .swatches
+        .get_mut("cloth.base")
+        .unwrap();
+    swatch.srgb = [254, 255, 255];
+    swatch.linear_rgb = swatch.srgb.map(colorcore_rs::srgb_u8_to_linear);
+    swatch.oklab = colorcore_rs::linear_srgb_to_oklab(swatch.linear_rgb);
+    swatch.version += 1;
+    palette.content_sha256 = colorizer_ir::Sha256Digest::from_bytes(
+        &serde_json::to_vec(&(palette.revision, &palette.characters)).unwrap(),
+    );
+    let rev = palette.revision.to_string();
+    write(
+        f.work.join(format!("references/palette-{rev}.json")),
+        &palette,
+    );
+    let recolored = f.ok([
+        "recolor",
+        "--project",
+        p,
+        "--character",
+        "character-1",
+        "--state",
+        "default",
+        "--palette",
+        &rev,
+    ]);
+    assert!(recolored["affected"].get(affected).is_some());
+    assert!(recolored["affected"].get(unaffected).is_none());
+    f.resolve_masks(affected, "character-1");
+    let composed = f.compose();
+    assert_eq!(composed.as_array().unwrap().len(), 1);
+    assert_eq!(composed[0]["page_id"], affected);
+    assert_eq!(fs::read(&unrelated_output).unwrap(), unrelated_bytes);
+    let first_pack: Vec<ReviewPack> =
+        serde_json::from_value(f.ok(["qa", "review-pack", "--project", p, "--page", affected]))
+            .unwrap();
+    let root = WorkRoot::open(f.temp.path().join(p)).unwrap();
+    let current = f.project();
+    let mut entries: Vec<ReviewEntry> = stored
+        .entries
+        .into_iter()
+        .filter(|e| e.page_id.as_str() != affected)
+        .collect();
+    assert!(entries.contains(&unrelated_entry));
+    for item in &first_pack[0].items {
+        entries.push(
+            review_entry(
+                &current,
+                &root,
+                &current.pages[0].page_id,
+                &ReviewPass {
+                    run_id: "fixture-review",
+                    item_id: &item.item_id,
+                    mode: ReviewMode::IndependentAgent,
+                    worker_id: Some("fixture-reviewer"),
+                },
+            )
+            .unwrap(),
+        );
+    }
+    write(
+        f.temp.path().join("fresh-ledger.json"),
+        &ReviewLedger {
+            schema_version: 1,
+            run_id: "fixture-review".into(),
+            entries,
+        },
+    );
+    f.ok([
+        "qa",
+        "verify-review",
+        "--project",
+        p,
+        "--ledger",
+        "fresh-ledger.json",
+    ]);
+    assert_eq!(
+        f.ok(["export", "--project", p, "--out", "updated.cbz"])["page_count"],
+        3
+    );
+    let plan = f.ok(["batch", "plan", "--project", p, "--shards", "2"]);
+    assert_eq!(plan["plan"]["shards"].as_array().unwrap().len(), 2);
+    assert_eq!(plan, f.ok(["batch", "status", "--project", p]));
+    let status = f.ok(["status", "--project", p]);
+    assert_eq!(status, f.ok(["resume", "--project", p]));
+    let accepted = status["recovery"]["accepted_pages"].as_array().unwrap();
+    assert!(accepted.contains(&Value::String(unaffected.into())));
+    assert!(accepted.contains(&Value::String(affected.into())));
+    assert!(f.compose().as_array().unwrap().is_empty());
+    assert_eq!(fs::read(&unrelated_output).unwrap(), unrelated_bytes);
+}

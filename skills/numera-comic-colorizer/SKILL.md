@@ -1,0 +1,47 @@
+---
+name: numera-comic-colorizer
+description: Use when colorizing a black-and-white comic, manga, or webtoon; researching character colors; recoloring a costume across pages; or reviewing, repairing, and exporting a colorization while preserving the original ink, text, and screentones.
+license: GPL-3.0-or-later
+compatibility: Requires the portable numera-comic-colorizer binary on Windows or Linux (x64 or arm64). A compatible host image tool is optional; local color proposals work offline.
+---
+
+# Numera Comic Colorizer
+
+Colorize from the imported source. The Rust CLI owns local import, exchange validation, composition, and QA. A host image tool or artist can propose color; a proposal is never the final page. Do not overwrite input art or send it outside the workspace without authorization for the actual destination.
+
+## Start or resume
+
+Get the source, output location and format (PNG folder, CBZ, or PDF), and any user-locked colors or approved references. Keep originals, working files, and exports separate. For an existing project, run `status` and `resume` before starting work. Run sequentially unless parallel mode is authorized for this workflow; [parallel coordination](references/parallel-workflow.md) governs workers and merges.
+
+PowerShell 7 example (replace the input and work paths):
+
+```powershell
+$colorizerRoot = 'G:\Program Files\Numera Comic Colorizer Skill'
+$colorizerExe = Join-Path $colorizerRoot 'bin\numera-comic-colorizer.exe'
+& $colorizerExe doctor
+& $colorizerExe import 'G:\Comics\Chapter 01.cbz' --out 'G:\Comics\Chapter 01 Color\work'
+```
+
+Check each command's exit status before continuing. Use `--json` for machine output and read diagnostics separately. Work from the canonical `work/project.json`. Keep the downloaded executable in `bin/`; no tool credentials are needed by the CLI.
+
+## Six stages, seven roles
+
+| Stage | Role | Required handoff |
+| --- | --- | --- |
+| 1 | Reference & Character Color Planner | Evidence-ranked references, distinct character states, provisional or conflicted colors marked |
+| 2 | Protection & Color Layout Planner | Source-coordinate region mapping and inspected protection, editable, uncertain, alpha, and region-ID masks |
+| 3 | Reference, Palette & Style Review Agent | Review reference identity and lighting; approve and lock the palette, style, and scene decisions before color application |
+| 4 | Color Application Agent | Route requests to verified host capabilities or local input, ingest validated candidates, and locally compose from the source |
+| 5a | Adversarial Color & Preservation Reviewer | Open every full rendered page and required crop; record artifact-bound pass/fail receipts. Read-only on art, masks, and palettes |
+| 5b | Targeted Color Defect Repair Agent | Change only failed regions and affected dependencies within the repair budget. Return changed artifacts to 5a; never approve own repair |
+| 6 | Final Continuity & Delivery Agent | Verify current QA and review receipts, inspect continuity, and reopen the lossless package after export. Never waive failures |
+
+[Workflow and prompts](references/multi-agent-workflow.md) defines the handoffs. When no repair is needed, record that 5b had no input. Do not claim independent review if the same agent performed separate role passes.
+
+## What blocks publication
+
+- A changed protected or uncertain pixel, or any change outside the editable mask. Preserve ink, text, sound effects, gutters, and screentone details as defined by the masks. Read [preservation](references/preservation.md) before editing masks or composing.
+- A missing, stale, failed, or self-approved review receipt. Run `qa check`, `qa verify-review`, `export`, then `qa package`; stop when any step fails. Mark any `preview` as unfinished and never present it as verified delivery.
+- A missing original host artifact, unverified crop placement, or a submission with unknown outcome. Read [host image tools](references/host-image-tools.md) before submitting and [recovery](references/recovery.md) before retrying.
+
+Read [reference research](references/reference-research.md) for source priority and search limits, [color policy](references/color-policy.md) for character states and scene light, [quality review](references/quality-review.md) before Stage 5, and [GPU policy](references/gpu-policy.md) when selecting or diagnosing a compute device.

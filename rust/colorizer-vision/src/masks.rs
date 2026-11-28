@@ -1,0 +1,382 @@
+use crate::{
+    RegionMap, classify_page_image, detect_protection,
+    regions::{assign_regions, census},
+};
+pub use colorcore_rs::MaskBuffers;
+use colorizer_ir::{
+    ColorizerError, ColorizerResult, DefectCode, DefectFinding, FindingSeverity, MaskCoverageStats,
+    MaskSet, Page, RelativeWorkPath, SCHEMA_VERSION, Sha256Digest, WorkRoot,
+};
+use image::{DynamicImage, GenericImageView, ImageFormat, Rgba};
+use std::{
+    fs,
+    io::{Cursor, Write},
+    path::Path,
+};
+
+#[derive(Clone, Copy, Debug)]
+pub struct ProtectionPolicy {
+    pub halo: u32,
+    pub min_editable_ratio: f32,
+}
+impl Default for ProtectionPolicy {
+    fn default() -> Self {
+        Self {
+            halo: 2,
+            min_editable_ratio: 0.20,
+        }
+    }
+}
+
+fn invalid(message: impl Into<String>) -> ColorizerError {
+    ColorizerError::Validation(message.into())
+}
+fn counts(buffers: &MaskBuffers, n: usize) -> MaskCoverageStats {
+    let count = |bytes: &[u8]| bytes.iter().filter(|&&v| v != 0).count() as u64;
+    let p = count(&buffers.p);
+    let e = count(&buffers.e);
+    let u = count(&buffers.u);
+    let ratio = |v| v as f32 / n as f32;
+    MaskCoverageStats {
+        total_pixels: n as u64,
+        protected_pixels: p,
+        editable_pixels: e,
+        uncertain_pixels: u,
+        protected_ratio: ratio(p),
+        editable_ratio: ratio(e),
+        uncertain_ratio: ratio(u),
+    }
+}
+fn digest(page: &Page, revision: u64, buffers: &MaskBuffers) -> ColorizerResult<Sha256Digest> {
+    let pixel_hashes =
+        [&buffers.p, &buffers.e, &buffers.u, &buffers.a].map(|mask| Sha256Digest::from_bytes(mask));
+    let labels: Vec<_> = buffers.r.iter().flat_map(|v| v.to_le_bytes()).collect();
+    Ok(Sha256Digest::from_bytes(&serde_json::to_vec(&(
+        &page.page_id,
+        &page.canonical_sha256,
+        revision,
+        buffers.width,
+        buffers.height,
+        pixel_hashes,
+        Sha256Digest::from_bytes(&labels),
+    ))?))
+}
+fn coverage_finding(page: &Page, actual: f32, floor: f32, regions: &mut RegionMap) {
+    if page.classification != colorizer_ir::PageClassification::Colored && actual < floor {
+        regions.findings.push(DefectFinding {
+            code: DefectCode::RegionUnresolved,
+            severity: FindingSeverity::HardFail,
+            page_id: page.page_id.clone(),
+            region_id: None,
+            message: "Editable coverage is below policy; review protection and required artwork."
+                .into(),
+            measured_value: Some(f64::from(actual)),
+            threshold: Some(f64::from(floor)),
+        });
+    }
+}
+fn png(image: &DynamicImage) -> ColorizerResult<Vec<u8>> {
+    let mut output = Cursor::new(Vec::new());
+    image
+        .write_to(&mut output, ImageFormat::Png)
+        .map_err(|e| invalid(e.to_string()))?;
+    Ok(output.into_inner())
+}
+fn mask_path(
+    page: &Page,
+    revision: u64,
+    hash: &Sha256Digest,
+    name: &str,
+) -> ColorizerResult<RelativeWorkPath> {
+    RelativeWorkPath::new(format!(
+        "masks/{}-{revision}-{hash}-{name}.png",
+        page.page_id
+    ))
+}
+fn persist(
+    root: &WorkRoot,
+    relative: &RelativeWorkPath,
+    image: &DynamicImage,
+) -> ColorizerResult<()> {
+    let path = root.resolve(relative)?;
+    let bytes = png(image)?;
+    match fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&path)
+    {
+        Ok(mut f) => {
+            if let Err(e) = f.write_all(&bytes).and_then(|()| f.sync_all()) {
+                drop(f);
+                let _ = fs::remove_file(path);
+                return Err(e.into());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if Sha256Digest::from_file(&path)? != Sha256Digest::from_bytes(&bytes) {
+                return Err(ColorizerError::DigestMismatch(relative.to_string()));
+            }
+        }
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
+}
+fn save(
+    page: &Page,
+    buffers: &MaskBuffers,
+    revision: u64,
+    regions: &RegionMap,
+    root: &WorkRoot,
+) -> ColorizerResult<MaskSet> {
+    let n = buffers.validate().map_err(|e| invalid(e.to_string()))?;
+    let mask_sha256 = digest(page, revision, buffers)?;
+    let [p, e, u, a, r] =
+        ["p", "e", "u", "a", "r"].map(|name| mask_path(page, revision, &mask_sha256, name));
+    let masks = MaskSet {
+        schema_version: SCHEMA_VERSION,
+        page_id: page.page_id.clone(),
+        revision,
+        source_sha256: page.canonical_sha256.clone(),
+        width: page.width,
+        height: page.height,
+        p_relpath: p?,
+        e_relpath: e?,
+        u_relpath: u?,
+        a_relpath: a?,
+        r_relpath: r?,
+        coverage: counts(buffers, n),
+        mask_sha256,
+    };
+    validate_masks(page, &masks, buffers, regions)?;
+    for (path, bytes) in [
+        (&masks.p_relpath, &buffers.p),
+        (&masks.e_relpath, &buffers.e),
+        (&masks.u_relpath, &buffers.u),
+        (&masks.a_relpath, &buffers.a),
+    ] {
+        let image = crate::classify::mask_image(page.width, page.height, bytes.clone())
+            .ok_or_else(|| invalid("mask raster dimensions"))?;
+        persist(root, path, &DynamicImage::ImageLuma8(image))?;
+    }
+    let labels = image::ImageBuffer::from_raw(page.width, page.height, buffers.r.clone())
+        .ok_or_else(|| invalid("region raster dimensions"))?;
+    persist(root, &masks.r_relpath, &DynamicImage::ImageLuma16(labels))?;
+    Ok(masks)
+}
+
+pub fn build_masks(
+    page: &Page,
+    img: &DynamicImage,
+    policy: &ProtectionPolicy,
+    root: &WorkRoot,
+) -> ColorizerResult<(MaskSet, MaskBuffers, RegionMap)> {
+    if img.dimensions() != (page.width, page.height)
+        || !(0.0..=1.0).contains(&policy.min_editable_ratio)
+    {
+        return Err(invalid("mask source dimensions or coverage policy"));
+    }
+    let detected = detect_protection(img, policy.halo)?;
+    let (_, evidence) = classify_page_image(img);
+    let n = detected.protected.len();
+    let mut buffers = MaskBuffers {
+        width: page.width,
+        height: page.height,
+        p: detected.protected,
+        u: detected.uncertain,
+        e: vec![0; n],
+        a: vec![0; n],
+        r: vec![0; n],
+    };
+    for (i, pixel) in img.to_rgba16().pixels().enumerate() {
+        if evidence.colored_mask.as_raw()[i] != 0 {
+            buffers.p[i] = 255;
+        }
+        if buffers.p[i] != 0 {
+            buffers.u[i] = 0;
+        } else if pixel.0[3] < u16::MAX {
+            buffers.u[i] = 255;
+        } else if buffers.u[i] == 0 {
+            buffers.e[i] = 255;
+            buffers.a[i] = 255;
+        }
+    }
+    let mut regions = assign_regions(page.page_id.clone(), &mut buffers)?;
+    coverage_finding(
+        page,
+        counts(&buffers, n).editable_ratio,
+        policy.min_editable_ratio,
+        &mut regions,
+    );
+    let revision = page
+        .mask_rev
+        .unwrap_or_default()
+        .checked_add(1)
+        .ok_or_else(|| ColorizerError::BudgetExhausted("mask revisions".into()))?;
+    let masks = save(page, &buffers, revision, &regions, root)?;
+    Ok((masks, buffers, regions))
+}
+
+pub fn validate_masks(
+    page: &Page,
+    masks: &MaskSet,
+    buffers: &MaskBuffers,
+    regions: &RegionMap,
+) -> ColorizerResult<()> {
+    if masks.schema_version != SCHEMA_VERSION {
+        return Err(ColorizerError::SchemaVersion(masks.schema_version));
+    }
+    let n = buffers.validate().map_err(|e| invalid(e.to_string()))?;
+    if masks.revision == 0
+        || masks.page_id != page.page_id
+        || regions.page_id != page.page_id
+        || masks.source_sha256 != page.canonical_sha256
+        || (masks.width, masks.height) != (page.width, page.height)
+        || (buffers.width, buffers.height) != (page.width, page.height)
+        || (regions.width, regions.height) != (page.width, page.height)
+    {
+        return Err(invalid("mask identity or dimensions"));
+    }
+    if masks.coverage != counts(buffers, n)
+        || masks.mask_sha256 != digest(page, masks.revision, buffers)?
+    {
+        return Err(ColorizerError::DigestMismatch(
+            "mask coverage or pixels".into(),
+        ));
+    }
+    validate_paths(page, masks)?;
+    if census(buffers)? != regions.regions {
+        return Err(invalid(
+            "region map bounds or census do not match the raster",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_paths(page: &Page, masks: &MaskSet) -> ColorizerResult<()> {
+    for (actual, name) in [
+        (&masks.p_relpath, "p"),
+        (&masks.e_relpath, "e"),
+        (&masks.u_relpath, "u"),
+        (&masks.a_relpath, "a"),
+        (&masks.r_relpath, "r"),
+    ] {
+        if actual != &mask_path(page, masks.revision, &masks.mask_sha256, name)? {
+            return Err(invalid("invalid mask artifact binding"));
+        }
+    }
+    Ok(())
+}
+
+pub fn apply_mask_revision(
+    page: &mut Page,
+    current: &MaskSet,
+    mut override_mask: MaskBuffers,
+    root: &WorkRoot,
+) -> ColorizerResult<(MaskSet, MaskBuffers, RegionMap)> {
+    if page.mask_rev != Some(current.revision) {
+        return Err(ColorizerError::StaleRevision {
+            expected: page.mask_rev.unwrap_or_default(),
+            actual: current.revision,
+        });
+    }
+    override_mask
+        .validate()
+        .map_err(|e| invalid(e.to_string()))?;
+    if current.schema_version != SCHEMA_VERSION {
+        return Err(ColorizerError::SchemaVersion(current.schema_version));
+    }
+    if current.page_id != page.page_id
+        || current.source_sha256 != page.canonical_sha256
+        || (current.width, current.height) != (page.width, page.height)
+        || (override_mask.width, override_mask.height) != (page.width, page.height)
+    {
+        return Err(invalid("mask revision source identity"));
+    }
+    validate_paths(page, current)?;
+    let load = |relative: &RelativeWorkPath| -> ColorizerResult<DynamicImage> {
+        let path = root.resolve(relative)?;
+        let mut decoder = image::ImageReader::with_format(
+            std::io::BufReader::new(fs::File::open(path)?),
+            ImageFormat::Png,
+        );
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(page.width);
+        limits.max_image_height = Some(page.height);
+        decoder.limits(limits);
+        let image = decoder.decode().map_err(|e| invalid(e.to_string()))?;
+        if image.dimensions() != (page.width, page.height) {
+            return Err(invalid("mask artifact dimensions"));
+        }
+        Ok(image)
+    };
+    let prior = MaskBuffers {
+        width: page.width,
+        height: page.height,
+        p: load(&current.p_relpath)?.into_luma8().into_raw(),
+        e: load(&current.e_relpath)?.into_luma8().into_raw(),
+        u: load(&current.u_relpath)?.into_luma8().into_raw(),
+        a: load(&current.a_relpath)?.into_luma8().into_raw(),
+        r: load(&current.r_relpath)?.into_luma16().into_raw(),
+    };
+    let n = prior.validate().map_err(|e| invalid(e.to_string()))?;
+    if digest(page, current.revision, &prior)? != current.mask_sha256
+        || counts(&prior, n) != current.coverage
+    {
+        return Err(ColorizerError::DigestMismatch(
+            "current mask revision".into(),
+        ));
+    }
+    if prior
+        .p
+        .iter()
+        .zip(&override_mask.p)
+        .any(|(&was, &now)| was != 0 && now == 0)
+    {
+        return Err(ColorizerError::Conflict(
+            "manual revision cannot remove hard protection".into(),
+        ));
+    }
+    let revision = current
+        .revision
+        .checked_add(1)
+        .ok_or_else(|| ColorizerError::BudgetExhausted("mask revisions".into()))?;
+    let mut regions = assign_regions(page.page_id.clone(), &mut override_mask)?;
+    coverage_finding(
+        page,
+        counts(&override_mask, n).editable_ratio,
+        ProtectionPolicy::default().min_editable_ratio,
+        &mut regions,
+    );
+    let masks = save(page, &override_mask, revision, &regions, root)?;
+    page.mask_rev = Some(revision);
+    page.invalidate_color();
+    Ok((masks, override_mask, regions))
+}
+
+pub fn render_mask_overlay_png(
+    img: &DynamicImage,
+    buffers: &MaskBuffers,
+    out_path: impl AsRef<Path>,
+) -> ColorizerResult<()> {
+    buffers.validate().map_err(|e| invalid(e.to_string()))?;
+    if img.dimensions() != (buffers.width, buffers.height) {
+        return Err(invalid("overlay geometry does not match source"));
+    }
+    let mut output = img.to_rgba8();
+    for (i, pixel) in output.pixels_mut().enumerate() {
+        let tint = if buffers.p[i] != 0 {
+            [240, 60, 55]
+        } else if buffers.u[i] != 0 {
+            [248, 195, 46]
+        } else if buffers.e[i] != 0 {
+            [42, 185, 96]
+        } else {
+            continue;
+        };
+        let [r, g, b, a] = pixel.0;
+        let blend = |base: u8, mark: u8| ((u16::from(base) * 2 + u16::from(mark)) / 3) as u8;
+        *pixel = Rgba([blend(r, tint[0]), blend(g, tint[1]), blend(b, tint[2]), a]);
+    }
+    fs::write(out_path, png(&DynamicImage::ImageRgba8(output))?)?;
+    Ok(())
+}

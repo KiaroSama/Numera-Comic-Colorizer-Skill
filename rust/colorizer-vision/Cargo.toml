@@ -1,0 +1,19 @@
+[package]
+name = "colorizer-vision"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+colorizer-ir.workspace = true
+colorcore-rs.workspace = true
+image.workspace = true
+imageproc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

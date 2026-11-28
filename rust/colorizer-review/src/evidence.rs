@@ -1,0 +1,509 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use colorcore_rs::{CanonicalImage, MaskBuffers};
+use colorizer_ir::{
+    ColorBible, ColorLayer, ColorizerError, ColorizerResult, DefectFinding, MaskSet, Page,
+    PageClassification, PageId, Project, RelativeWorkPath, SceneContext, Sha256Digest, StyleLock,
+    ValidatedCandidate, WorkRoot,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::files::{self, invalid, json, path, timestamp};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegionEvidence {
+    pub schema_version: u32,
+    pub page_id: PageId,
+    pub mask_rev: u64,
+    pub regions: Vec<RequiredRegion>,
+    #[serde(default)]
+    pub findings: Vec<DefectFinding>,
+    #[serde(default)]
+    pub bubble_bounds: Vec<[u32; 4]>,
+    #[serde(default)]
+    pub text_bounds: Vec<[u32; 4]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequiredRegion {
+    pub label: u16,
+    pub bounds: [u32; 4],
+    pub required: bool,
+    pub resolved: bool,
+    pub character_id: Option<String>,
+    pub state_id: Option<String>,
+    pub swatch_key: Option<String>,
+    pub srgb: Option<[u8; 3]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenderEvidence {
+    pub schema_version: u32,
+    pub page_id: PageId,
+    pub rendered_rev: u64,
+    pub original_sha256: Sha256Digest,
+    pub canonical_sha256: Sha256Digest,
+    pub mask_rev: u64,
+    pub color_bible_rev: u64,
+    pub style_lock_rev: u64,
+    pub scene_context_rev: u64,
+    pub rendered_relpath: RelativeWorkPath,
+    pub rendered_sha256: Sha256Digest,
+    pub source_candidate_relpath: Option<RelativeWorkPath>,
+    pub source_candidate_sha256: Option<Sha256Digest>,
+    pub mask_sha256: Sha256Digest,
+    pub layer_sha256: Sha256Digest,
+    pub palette_sha256: Sha256Digest,
+    pub style_sha256: Sha256Digest,
+    pub scene_sha256: Sha256Digest,
+    pub region_map_sha256: Sha256Digest,
+    pub worker_id: String,
+    pub authored_utc: String,
+    #[serde(default)]
+    pub prior_workers: Vec<String>,
+    pub verified_original: bool,
+}
+
+pub fn write_region_evidence(root: &WorkRoot, evidence: &RegionEvidence) -> ColorizerResult<()> {
+    files::atomic_json(
+        &path(root, format!("masks/{}.regions.json", evidence.page_id))?,
+        evidence,
+    )
+}
+
+pub fn write_render_evidence(root: &WorkRoot, evidence: &RenderEvidence) -> ColorizerResult<()> {
+    files::atomic_json(
+        &path(root, format!("rendered/{}.evidence.json", evidence.page_id))?,
+        evidence,
+    )
+}
+
+pub fn build_render_evidence(
+    project: &Project,
+    root: &WorkRoot,
+    page_id: &PageId,
+    worker_id: &str,
+    prior_workers: Vec<String>,
+    candidate: Option<&ValidatedCandidate>,
+) -> ColorizerResult<RenderEvidence> {
+    let page = files::page(project, page_id)?;
+    source_digests(root, page)?;
+    let inputs = EditInputs::load(project, root, page)?;
+    let (candidate_path, candidate_digest, verified_original) = match candidate {
+        Some(item) => {
+            if item
+                .artifact
+                .sha256
+                .as_ref()
+                .is_some_and(|sha| sha != &item.sha256)
+                || Sha256Digest::from_file(root.resolve(&item.artifact.relpath)?)? != item.sha256
+            {
+                return Err(ColorizerError::DigestMismatch("original candidate".into()));
+            }
+            (
+                Some(item.artifact.relpath.clone()),
+                Some(item.sha256.clone()),
+                item.artifact.is_original,
+            )
+        }
+        None => (None, None, true),
+    };
+    Ok(RenderEvidence {
+        schema_version: 1,
+        page_id: page_id.clone(),
+        rendered_rev: required_rev(page.rendered_rev, "rendered revision")?,
+        original_sha256: page.original_sha256.clone(),
+        canonical_sha256: page.canonical_sha256.clone(),
+        mask_rev: required_rev(page.mask_rev, "mask revision")?,
+        color_bible_rev: inputs.layer_palette_rev,
+        style_lock_rev: required_rev(project.style_lock_rev, "style revision")?,
+        scene_context_rev: project
+            .scene_context_rev
+            .ok_or_else(|| invalid("missing scene revision"))?,
+        rendered_relpath: RelativeWorkPath::new(format!("rendered/{page_id}.png"))?,
+        source_candidate_relpath: candidate_path,
+        source_candidate_sha256: candidate_digest,
+        rendered_sha256: inputs.rendered_sha256,
+        mask_sha256: inputs.mask_sha256,
+        layer_sha256: inputs.layer_sha256,
+        palette_sha256: inputs.palette_sha256,
+        style_sha256: inputs.style_sha256,
+        scene_sha256: inputs.scene_sha256,
+        region_map_sha256: inputs.region_map_sha256,
+        worker_id: worker_id.to_owned(),
+        authored_utc: files::now()?,
+        prior_workers,
+        verified_original,
+    })
+}
+
+pub(crate) struct EditInputs {
+    pub masks: MaskBuffers,
+    pub regions: RegionEvidence,
+    pub palette: ColorBible,
+    pub layer_palette_rev: u64,
+    pub style: StyleLock,
+    pub rendered_sha256: Sha256Digest,
+    pub mask_sha256: Sha256Digest,
+    pub layer_sha256: Sha256Digest,
+    pub palette_sha256: Sha256Digest,
+    pub style_sha256: Sha256Digest,
+    pub scene_sha256: Sha256Digest,
+    pub scene_rev: u64,
+    pub region_map_sha256: Sha256Digest,
+}
+
+pub(crate) struct Current {
+    pub source: CanonicalImage,
+    pub output: CanonicalImage,
+    pub edit: Option<EditInputs>,
+    pub author: Option<RenderEvidence>,
+}
+
+pub(crate) fn passthrough(page: &Page) -> bool {
+    page.classification == PageClassification::Colored
+        && page.layer_rev.is_none()
+        && page.rendered_rev.is_none()
+}
+
+impl Current {
+    pub(crate) fn load(project: &Project, root: &WorkRoot, page: &Page) -> ColorizerResult<Self> {
+        source_digests(root, page)?;
+        let source = files::canonical(&root.resolve(&page.canonical_relpath)?, page)?;
+        if passthrough(page) {
+            return Ok(Self {
+                output: source.clone(),
+                source,
+                edit: None,
+                author: None,
+            });
+        }
+        let edit = EditInputs::load(project, root, page)?;
+        let author = edit.author(root, page)?;
+        let output = files::canonical(&rendered_path(root, &page.page_id)?, page)?;
+        Ok(Self {
+            source,
+            output,
+            edit: Some(edit),
+            author: Some(author),
+        })
+    }
+}
+
+pub(crate) fn source_digests(root: &WorkRoot, page: &Page) -> ColorizerResult<()> {
+    for (relative, expected) in [
+        (&page.original_relpath, &page.original_sha256),
+        (&page.canonical_relpath, &page.canonical_sha256),
+    ] {
+        if Sha256Digest::from_file(root.resolve(relative)?)? != *expected {
+            return Err(ColorizerError::DigestMismatch(relative.to_string()));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn rendered_path(
+    root: &WorkRoot,
+    page_id: &PageId,
+) -> ColorizerResult<std::path::PathBuf> {
+    path(root, format!("rendered/{page_id}.png"))
+}
+
+pub(crate) fn load_masks(root: &WorkRoot, page: &Page) -> ColorizerResult<(MaskSet, MaskBuffers)> {
+    let masks: MaskSet = json(&path(root, format!("masks/{}.json", page.page_id))?)?;
+    if masks.schema_version != 1
+        || masks.page_id != page.page_id
+        || masks.source_sha256 != page.canonical_sha256
+        || (masks.width, masks.height) != (page.width, page.height)
+        || Some(masks.revision) != page.mask_rev
+    {
+        return Err(invalid("mask geometry, source, or revision is stale"));
+    }
+    let rasters = files::mask_buffers(root, &masks)?;
+    if mask_digest(page, masks.revision, &rasters)? != masks.mask_sha256 {
+        return Err(ColorizerError::DigestMismatch("mask rasters".into()));
+    }
+    let counts =
+        [&rasters.p, &rasters.e, &rasters.u].map(|v| v.iter().filter(|&&b| b != 0).count() as u64);
+    if masks.coverage.total_pixels != rasters.p.len() as u64
+        || counts
+            != [
+                masks.coverage.protected_pixels,
+                masks.coverage.editable_pixels,
+                masks.coverage.uncertain_pixels,
+            ]
+    {
+        return Err(invalid("mask coverage metadata is stale"));
+    }
+    Ok((masks, rasters))
+}
+
+/// Matches the mask producer's canonical decoded-raster digest.
+pub fn mask_digest(
+    page: &Page,
+    revision: u64,
+    buffers: &MaskBuffers,
+) -> ColorizerResult<Sha256Digest> {
+    let planes =
+        [&buffers.p, &buffers.e, &buffers.u, &buffers.a].map(|v| Sha256Digest::from_bytes(v));
+    let mut labels = Sha256::new();
+    for chunk in buffers.r.chunks(4096) {
+        let bytes: Vec<_> = chunk.iter().flat_map(|v| v.to_le_bytes()).collect();
+        labels.update(bytes);
+    }
+    let labels = hex_digest(labels.finalize().as_slice())?;
+    Ok(Sha256Digest::from_bytes(&serde_json::to_vec(&(
+        &page.page_id,
+        &page.canonical_sha256,
+        revision,
+        buffers.width,
+        buffers.height,
+        planes,
+        labels,
+    ))?))
+}
+
+fn hex_digest(bytes: &[u8]) -> ColorizerResult<Sha256Digest> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut digest = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        digest.push(char::from(HEX[usize::from(byte >> 4)]));
+        digest.push(char::from(HEX[usize::from(byte & 15)]));
+    }
+    Sha256Digest::new(digest)
+}
+
+pub fn layer_digest(root: &WorkRoot, layer: &ColorLayer) -> ColorizerResult<Sha256Digest> {
+    let field = Sha256Digest::from_file(root.resolve(&layer.field_relpath)?)?;
+    let alpha = Sha256Digest::from_file(root.resolve(&layer.alpha_relpath)?)?;
+    files::ordered_digest(&[field, alpha])
+}
+
+fn scope_palette(
+    mut palette: ColorBible,
+    regions: &RegionEvidence,
+) -> ColorizerResult<(ColorBible, Sha256Digest)> {
+    let keys: std::collections::BTreeSet<_> = regions
+        .regions
+        .iter()
+        .filter_map(|region| {
+            region
+                .character_id
+                .as_deref()
+                .map(|character| (character, region.state_id.as_deref().unwrap_or_default()))
+        })
+        .collect();
+    if !keys.is_empty() {
+        let mut selected = Vec::with_capacity(keys.len());
+        for (character, state) in keys {
+            let mut matches = palette
+                .characters
+                .iter()
+                .filter(|entry| entry.character_id == character && entry.state_id == state);
+            selected.push(
+                matches
+                    .next()
+                    .ok_or_else(|| invalid("referenced palette state is missing"))?
+                    .clone(),
+            );
+            if matches.next().is_some() {
+                return Err(ColorizerError::DuplicateKey(format!(
+                    "palette state {character}/{state}"
+                )));
+            }
+        }
+        palette.characters = selected;
+    }
+    let digest =
+        Sha256Digest::from_bytes(&serde_json::to_vec(&(palette.locked, &palette.characters))?);
+    Ok((palette, digest))
+}
+
+impl EditInputs {
+    pub(crate) fn scoped_character_states(&self) -> &[colorizer_ir::CharacterState] {
+        &self.palette.characters
+    }
+
+    pub(crate) fn load(project: &Project, root: &WorkRoot, page: &Page) -> ColorizerResult<Self> {
+        let (manifest, masks) = load_masks(root, page)?;
+        let region_path = path(root, format!("masks/{}.regions.json", page.page_id))?;
+        let region_bytes = files::read(&region_path, files::METADATA_LIMIT)?;
+        let regions: RegionEvidence = serde_json::from_slice(&region_bytes)?;
+        if regions.schema_version != 1
+            || regions.page_id != page.page_id
+            || regions.mask_rev != manifest.revision
+        {
+            return Err(invalid("region map page or mask revision is stale"));
+        }
+        regions.validate(page)?;
+        let layer: ColorLayer = json(&path(root, format!("layers/{}.json", page.page_id))?)?;
+        if layer.page_id != page.page_id
+            || layer.source_sha256 != page.canonical_sha256
+            || Some(layer.revision) != page.layer_rev
+            || layer.mask_rev != manifest.revision
+            || layer.palette_rev == 0
+            || Some(layer.palette_rev) > project.color_bible_rev
+            || Some(layer.style_rev) != project.style_lock_rev
+            || Some(layer.scene_rev) != project.scene_context_rev
+            || layer.layer_sha256 != layer_digest(root, &layer)?
+        {
+            return Err(invalid(
+                "color layer inputs, revisions, or digest are stale",
+            ));
+        }
+        let palette: ColorBible = json(&path(root, "color-bible.json")?)?;
+        let (style, style_sha256): (StyleLock, _) = context_file(root, "style-lock.json")?;
+        let (scene, scene_sha256): (SceneContext, _) = context_file(root, "scene-context.json")?;
+        style.validate()?;
+        scene.lighting_for(&page.page_id)?;
+        if palette.schema_version != 1
+            || !palette.locked
+            || Some(palette.revision) != project.color_bible_rev
+            || palette.content_sha256
+                != Sha256Digest::from_bytes(&serde_json::to_vec(&(
+                    palette.revision,
+                    &palette.characters,
+                ))?)
+            || style.revision != layer.style_rev
+            || scene.revision != layer.scene_rev
+        {
+            return Err(invalid("palette, style, or scene revision is stale"));
+        }
+        // The review pack must show the same character states that its digest binds.
+        let (palette, palette_sha256) = scope_palette(palette, &regions)?;
+        Ok(Self {
+            masks,
+            regions,
+            palette,
+            layer_palette_rev: layer.palette_rev,
+            style,
+            rendered_sha256: Sha256Digest::from_file(rendered_path(root, &page.page_id)?)?,
+            mask_sha256: manifest.mask_sha256,
+            layer_sha256: layer.layer_sha256,
+            palette_sha256,
+            style_sha256,
+            scene_sha256,
+            scene_rev: scene.revision,
+            region_map_sha256: Sha256Digest::from_bytes(&region_bytes),
+        })
+    }
+
+    pub(crate) fn author(&self, root: &WorkRoot, page: &Page) -> ColorizerResult<RenderEvidence> {
+        let evidence: RenderEvidence = json(&path(
+            root,
+            format!("rendered/{}.evidence.json", page.page_id),
+        )?)?;
+        if evidence.schema_version != 1
+            || evidence.page_id != page.page_id
+            || Some(evidence.rendered_rev) != page.rendered_rev
+            || evidence.original_sha256 != page.original_sha256
+            || evidence.canonical_sha256 != page.canonical_sha256
+            || Some(evidence.mask_rev) != page.mask_rev
+            || evidence.color_bible_rev != self.layer_palette_rev
+            || evidence.style_lock_rev != self.style.revision
+            || evidence.scene_context_rev != self.scene_rev
+            || evidence.rendered_relpath.as_str() != format!("rendered/{}.png", page.page_id)
+            || evidence.rendered_sha256 != self.rendered_sha256
+            || evidence.mask_sha256 != self.mask_sha256
+            || evidence.layer_sha256 != self.layer_sha256
+            || evidence.palette_sha256 != self.palette_sha256
+            || evidence.style_sha256 != self.style_sha256
+            || evidence.scene_sha256 != self.scene_sha256
+            || evidence.region_map_sha256 != self.region_map_sha256
+            || !valid_worker(&evidence.worker_id)
+            || evidence
+                .prior_workers
+                .iter()
+                .any(|worker| !valid_worker(worker))
+        {
+            return Err(ColorizerError::DigestMismatch("render evidence".into()));
+        }
+        match (
+            &evidence.source_candidate_relpath,
+            &evidence.source_candidate_sha256,
+        ) {
+            (Some(rel), Some(digest))
+                if Sha256Digest::from_file(root.resolve(rel)?)? == *digest => {}
+            (None, None) => (),
+            _ => return Err(ColorizerError::DigestMismatch("original candidate".into())),
+        }
+        if timestamp(&evidence.authored_utc)? > time::OffsetDateTime::now_utc() {
+            return Err(invalid("render evidence timestamp is in the future"));
+        }
+        Ok(evidence)
+    }
+}
+
+fn context_file<T: serde::de::DeserializeOwned>(
+    root: &WorkRoot,
+    name: &str,
+) -> ColorizerResult<(T, Sha256Digest)> {
+    let bytes = files::read(&path(root, name)?, files::METADATA_LIMIT)?;
+    Ok((
+        serde_json::from_slice(&bytes)?,
+        Sha256Digest::from_bytes(&bytes),
+    ))
+}
+
+fn required_rev(value: Option<u64>, label: &str) -> ColorizerResult<u64> {
+    value
+        .filter(|&v| v != 0)
+        .ok_or_else(|| ColorizerError::MissingArtifact(label.to_owned()))
+}
+
+pub(crate) fn valid_worker(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+impl RegionEvidence {
+    fn validate(&self, page: &Page) -> ColorizerResult<()> {
+        let mut labels = BTreeSet::new();
+        for region in &self.regions {
+            if region.label == 0
+                || !labels.insert(region.label)
+                || !bounds_valid(region.bounds, page.width, page.height)
+            {
+                return Err(invalid("invalid or duplicate region coordinates"));
+            }
+        }
+        for &bounds in self.bubble_bounds.iter().chain(&self.text_bounds) {
+            if !bounds_valid(bounds, page.width, page.height) {
+                return Err(invalid("invalid detector coordinates"));
+            }
+        }
+        if self
+            .findings
+            .iter()
+            .any(|finding| finding.page_id != page.page_id)
+        {
+            return Err(invalid("detector finding belongs to another page"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn colors(&self) -> BTreeMap<u16, colorcore_rs::RegionColor> {
+        self.regions
+            .iter()
+            .filter_map(|region| {
+                region
+                    .srgb
+                    .map(|srgb| (region.label, colorcore_rs::RegionColor::from_srgb(srgb)))
+            })
+            .collect()
+    }
+}
+
+pub(crate) fn bounds_valid([x, y, w, h]: [u32; 4], width: u32, height: u32) -> bool {
+    w != 0
+        && h != 0
+        && x.checked_add(w).is_some_and(|right| right <= width)
+        && y.checked_add(h).is_some_and(|bottom| bottom <= height)
+}

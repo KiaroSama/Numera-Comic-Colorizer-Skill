@@ -1,0 +1,66 @@
+[workspace]
+resolver = "3"
+members = [
+    "rust/colorizer-ir",
+    "rust/colorizer-io",
+    "rust/colorizer-vision",
+    "rust/colorcore-rs",
+    "rust/colorizer-gpu",
+    "rust/colorizer-host",
+    "rust/colorizer-review",
+    "rust/colorizer-install",
+    "rust/numera-comic-colorizer-cli",
+    "xtask",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.100.1"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill"
+
+[workspace.dependencies]
+bytemuck = { version = "1.24", features = ["derive"] }
+clap = { version = "4.6", features = ["derive"] }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+hayro = "0.9"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "tiff"] }
+imageproc = { version = "0.27", default-features = false }
+lopdf = { version = "0.47", default-features = false }
+pdf-writer = "0.15"
+pollster = "0.4"
+proptest = "1.12"
+rars = { version = "0.13", default-features = false }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["float_roundtrip", "preserve_order"] }
+sha2 = "0.11"
+tempfile = "3.27"
+thiserror = "2.0"
+tiff = "0.11"
+time = { version = "0.3.55", features = ["formatting", "macros", "parsing", "std"] }
+toml = "0.8"
+tracing = "0.1"
+wgpu = { version = "30.0", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "vulkan"] }
+zip = { version = "9.8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+colorizer-ir = { path = "rust/colorizer-ir" }
+colorizer-io = { path = "rust/colorizer-io" }
+colorizer-vision = { path = "rust/colorizer-vision" }
+colorcore-rs = { path = "rust/colorcore-rs" }
+colorizer-gpu = { path = "rust/colorizer-gpu" }
+colorizer-host = { path = "rust/colorizer-host" }
+colorizer-review = { path = "rust/colorizer-review" }
+colorizer-install = { path = "rust/colorizer-install" }
+
+[workspace.lints.rust]
+unused_lifetimes = "warn"
+trivial_numeric_casts = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+codegen-units = 1

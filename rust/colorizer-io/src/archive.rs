@@ -1,0 +1,185 @@
+use crate::{
+    images::{MAX_INPUT, MAX_PAGE_BYTES, read_file, read_limited, supported_name},
+    invalid, natural_cmp,
+};
+use colorizer_ir::{ColorizerError, ColorizerResult};
+use rars::{ArchiveReadOptions, ArchiveReader};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::File,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+use zip::{CompressionMethod, ZipArchive};
+
+pub(crate) const MAX_PAGES: usize = 4096;
+const MAX_MEMBERS: usize = MAX_PAGES * 2;
+const MAX_TOTAL: u64 = 2 << 30;
+
+fn name(raw: &str, directory: bool, seen: &mut HashSet<String>) -> ColorizerResult<String> {
+    let value = raw.replace('\\', "/");
+    let name = if directory {
+        value.strip_suffix('/').unwrap_or(&value)
+    } else {
+        &value
+    };
+    if name.len() > 4096
+        || name.split('/').any(|p| {
+            p.is_empty()
+                || p == "."
+                || p == ".."
+                || p.ends_with(['.', ' '])
+                || p.chars().any(|c| c.is_control() || c == ':')
+        })
+    {
+        return Err(invalid(format!("unsafe archive member path: {name:?}")));
+    }
+    if !seen.insert(name.to_lowercase()) {
+        return Err(invalid(format!("duplicate archive member: {name:?}")));
+    }
+    Ok(name.into())
+}
+
+fn budget(size: u64, packed: u64, total: &mut u64) -> ColorizerResult<()> {
+    *total = total.saturating_add(size);
+    if size > MAX_PAGE_BYTES
+        || *total > MAX_TOTAL
+        || size > packed.saturating_mul(2000).saturating_add(1 << 20)
+    {
+        return Err(ColorizerError::BudgetExhausted(
+            "archive expansion limit".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) struct ZipPages {
+    archive: ZipArchive<File>,
+    pub(crate) entries: Vec<(String, usize)>,
+    pub(crate) member_count: usize,
+}
+
+impl ZipPages {
+    pub(crate) fn open(path: &Path) -> ColorizerResult<Self> {
+        let file = File::open(path)?;
+        if file.metadata()?.len() > MAX_INPUT {
+            return Err(ColorizerError::BudgetExhausted("ZIP input limit".into()));
+        }
+        let bad = |e| invalid(format!("ZIP archive: {e}"));
+        let mut archive = ZipArchive::new(file).map_err(bad)?;
+        if archive.len() > MAX_MEMBERS {
+            return Err(ColorizerError::BudgetExhausted("ZIP member limit".into()));
+        }
+        let mut entries = Vec::new();
+        let (mut seen, mut total) = (HashSet::new(), 0);
+        for i in 0..archive.len() {
+            let entry = archive.by_index(i).map_err(bad)?;
+            if entry.is_symlink()
+                || !matches!(
+                    entry.compression(),
+                    CompressionMethod::Stored | CompressionMethod::Deflated
+                )
+            {
+                return Err(ColorizerError::UnsupportedInput(
+                    "ZIP member type or compression".into(),
+                ));
+            }
+            let raw = std::str::from_utf8(entry.name_raw())
+                .map_err(|_| invalid("ZIP member name is not UTF-8"))?;
+            let n = name(raw, entry.is_dir(), &mut seen)?;
+            budget(entry.size(), entry.compressed_size(), &mut total)?;
+            if !entry.is_dir() && supported_name(&n) {
+                entries.push((n, i));
+            }
+        }
+        check_count(entries.len())?;
+        entries.sort_by(|a, b| natural_cmp(&a.0, &b.0));
+        Ok(Self {
+            member_count: archive.len(),
+            archive,
+            entries,
+        })
+    }
+
+    pub(crate) fn read(&mut self, index: usize) -> ColorizerResult<Vec<u8>> {
+        let entry = self
+            .archive
+            .by_index(index)
+            .map_err(|e| invalid(format!("ZIP member: {e}")))?;
+        let size = entry.size();
+        let data = read_limited(entry, size)?;
+        if data.len() as u64 != size {
+            return Err(invalid("ZIP member has an invalid size"));
+        }
+        Ok(data)
+    }
+}
+
+pub(crate) fn check_count(count: usize) -> ColorizerResult<()> {
+    if count == 0 || count > MAX_PAGES {
+        return Err(invalid(format!(
+            "expected 1 through {MAX_PAGES} pages, found {count}"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn extract_rar(path: &Path, stage: &Path) -> ColorizerResult<Vec<(String, PathBuf)>> {
+    let options = ArchiveReadOptions::new()
+        .with_max_header_count(MAX_MEMBERS as u64)
+        .with_max_header_bytes(16 << 20)
+        .with_max_reader_workspace_bytes(MAX_PAGE_BYTES)
+        .with_max_member_output_bytes(MAX_PAGE_BYTES)
+        .with_max_total_output_bytes(MAX_TOTAL)
+        .with_rar50_dictionary_size_limit(MAX_PAGE_BYTES)
+        .with_threads(1);
+    let bad = |e| {
+        invalid(format!(
+            "RAR archive is malformed, encrypted, or unsupported: {e}"
+        ))
+    };
+    let archive = ArchiveReader::read_owned_with_options(read_file(path, MAX_INPUT)?, options)
+        .map_err(bad)?;
+    if archive.truncation().is_some() || !archive.header_damage().is_empty() {
+        return Err(invalid("RAR archive has incomplete or malformed headers"));
+    }
+    if archive.is_volume() || !archive.skipped_blocks().is_empty() {
+        return Err(ColorizerError::UnsupportedInput(
+            "RAR multi-volume or unsupported blocks".into(),
+        ));
+    }
+    let (mut entries, mut seen, mut total) = (Vec::new(), HashSet::new(), 0);
+    let mut targets = HashMap::new();
+    for member in archive.members() {
+        let m = member.meta;
+        if m.is_encrypted || m.is_split_before || m.is_split_after || m.is_redirection {
+            return Err(ColorizerError::UnsupportedInput(
+                "RAR encrypted, split, or redirected member".into(),
+            ));
+        }
+        let raw =
+            std::str::from_utf8(&m.name).map_err(|_| invalid("RAR member name is not UTF-8"))?;
+        let n = name(raw, m.is_directory, &mut seen)?;
+        budget(m.unpacked_size, m.packed_size, &mut total)?;
+        if !m.is_directory && supported_name(&n) {
+            let dest = stage.join(entries.len().to_string());
+            targets.insert(m.name.to_vec(), dest.clone());
+            entries.push((n, dest));
+        }
+    }
+    check_count(entries.len())?;
+    archive
+        .extract_to_with_options(options, |m| {
+            let output: Box<dyn Write> = match targets.get(m.name.as_slice()) {
+                Some(dest) => Box::new(File::options().write(true).create_new(true).open(dest)?),
+                None => Box::new(io::sink()),
+            };
+            Ok(output)
+        })
+        .map_err(bad)?;
+    if entries.iter().any(|(_, path)| !path.is_file()) {
+        return Err(invalid("RAR extraction omitted a page"));
+    }
+    entries.sort_by(|a, b| natural_cmp(&a.0, &b.0));
+    Ok(entries)
+}
