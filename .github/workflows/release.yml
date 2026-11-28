@@ -50,12 +50,11 @@ jobs:
           fi
           git fetch --no-tags --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
           COMMIT_SHA=$(git rev-parse --verify "refs/tags/${TAG}^{commit}")
-          if [[ "$GITHUB_EVENT_NAME" == push && "$(git rev-parse HEAD)" != "$COMMIT_SHA" ]]; then
-            printf 'Release tag %s no longer points to the pushed commit.\n' "$TAG" >&2
+          HEAD_SHA=$(git rev-parse HEAD)
+          if [[ "$HEAD_SHA" != "$COMMIT_SHA" ]]; then
+            printf 'Checked-out commit %s does not match release tag %s (%s). Dispatch this workflow from the tag ref.\n' "$HEAD_SHA" "$TAG" "$COMMIT_SHA" >&2
             exit 1
           fi
-          git checkout --detach "$COMMIT_SHA"
-          test "$(git rev-parse HEAD)" = "$COMMIT_SHA"
           VERSION="${TAG#v}"
           WORKSPACE_VERSION=$(awk '
             /^[[:space:]]*\[/ { workspace = ($0 ~ /^[[:space:]]*\[workspace\.package\][[:space:]]*$/) }
@@ -104,7 +103,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.resolve.outputs.commit_sha }}
           persist-credentials: false
       - name: Install Rust 1.100.1
         env:
@@ -163,7 +161,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.resolve.outputs.commit_sha }}
           persist-credentials: false
       - name: Download all 4 platform archives
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

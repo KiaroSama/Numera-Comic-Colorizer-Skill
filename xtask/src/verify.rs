@@ -269,27 +269,31 @@ fn release_source(workflow: &str) -> Result<()> {
         .split_once("\n  sign_and_publish:\n")
         .ok_or("missing release signing job")?;
     let has_line = |job: &str, line: &str| job.lines().any(|actual| actual.trim() == line);
-    let checkout = "ref: ${{ needs.resolve.outputs.commit_sha }}";
+    let has_ref_override = |job: &str| job.lines().any(|actual| actual.trim().starts_with("ref:"));
+    let head_check = "if [[ \"$HEAD_SHA\" != \"$COMMIT_SHA\" ]]; then";
     let expected_sha = "EXPECTED_SHA: ${{ needs.resolve.outputs.commit_sha }}";
     let fetch = "git fetch --no-tags --force origin \"refs/tags/${TAG}:refs/tags/${TAG}\"";
     let peel = "git rev-parse --verify \"refs/tags/${TAG}^{commit}\"";
     let check_head = "test \"$(git rev-parse HEAD)\" = \"$EXPECTED_SHA\"";
     if !has_line(resolve, fetch)
         || !has_line(resolve, &format!("COMMIT_SHA=$({peel})"))
+        || !has_line(resolve, "HEAD_SHA=$(git rev-parse HEAD)")
+        || !has_line(resolve, head_check)
         || !has_line(
             resolve,
             "commit_sha: ${{ steps.source.outputs.commit_sha }}",
         )
         || !has_line(build, "needs: resolve")
         || !has_line(sign, "needs: [resolve, build]")
-        || ![build, sign].into_iter().all(|job| {
-            has_line(job, checkout) && has_line(job, expected_sha) && has_line(job, check_head)
-        })
+        || [resolve, build, sign].into_iter().any(has_ref_override)
+        || ![build, sign]
+            .into_iter()
+            .all(|job| has_line(job, expected_sha) && has_line(job, check_head))
         || !has_line(sign, fetch)
         || !has_line(sign, &format!("test \"$({peel})\" = \"$EXPECTED_SHA\""))
     {
         return Err(
-            "release workflow must bind the resolved tag commit to build and signing checkouts"
+            "release workflow must bind HEAD to the resolved tag commit across resolve, build, and signing"
                 .into(),
         );
     }
@@ -301,8 +305,16 @@ fn release_source(workflow: &str) -> Result<()> {
 fn release_verification_rejects_a_branch_checkout_or_missing_tag_recheck() {
     let workflow = include_str!("../../.github/workflows/release.yml");
     release_source(workflow).unwrap();
-    let checkout = "ref: ${{ needs.resolve.outputs.commit_sha }}";
-    assert!(release_source(&workflow.replacen(checkout, "ref: main", 1)).is_err());
+    let head_guard = "if [[ \"$HEAD_SHA\" != \"$COMMIT_SHA\" ]]; then";
+    assert!(release_source(&workflow.replace(head_guard, "if false; then")).is_err());
+    assert!(
+        release_source(&workflow.replacen(
+            "persist-credentials: false",
+            "ref: main\n          persist-credentials: false",
+            2
+        ))
+        .is_err()
+    );
     let signing_recheck =
         "test \"$(git rev-parse --verify \"refs/tags/${TAG}^{commit}\")\" = \"$EXPECTED_SHA\"";
     assert!(release_source(&workflow.replace(signing_recheck, "# tag check removed")).is_err());
