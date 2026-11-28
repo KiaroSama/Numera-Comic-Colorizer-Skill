@@ -43,6 +43,37 @@ fn workspace_lock_contention_and_release() {
 }
 
 #[test]
+fn held_lock_can_commit_without_releasing_exclusive_ownership() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = WorkRoot::create(tmp.path()).unwrap();
+    let lock = root.lock().unwrap();
+    let current = commit_project_with_lock(&root, &project(), &lock).unwrap();
+    assert_eq!(current.revision, 1);
+    assert!(matches!(root.lock(), Err(ColorizerError::LockHeld(_))));
+    let mut next = current.clone();
+    next.status = ProjectStatus::InProgress;
+    let next = commit_project_with_lock(&root, &next, &lock).unwrap();
+    assert_eq!(next.revision, 2);
+    assert_eq!(load_project_unlocked(&root).unwrap(), next);
+    assert!(matches!(
+        commit_project_with_lock(&root, &current, &lock),
+        Err(ColorizerError::StaleRevision { .. })
+    ));
+}
+
+#[test]
+fn a_lock_for_another_workspace_cannot_authorize_a_commit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = WorkRoot::create(tmp.path().join("first")).unwrap();
+    let second = WorkRoot::create(tmp.path().join("second")).unwrap();
+    let lock = first.lock().unwrap();
+    assert!(commit_project_with_lock(&second, &project(), &lock).is_err());
+    assert!(!second.path().join("project.json").exists());
+    assert!(!second.path().join("project.intent.json").exists());
+    assert!(second.lock().is_ok());
+}
+
+#[test]
 fn paths_and_digests_are_validated_on_deserialize() {
     for path in [
         "../bad",

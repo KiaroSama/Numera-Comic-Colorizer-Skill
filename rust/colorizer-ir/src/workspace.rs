@@ -85,6 +85,16 @@ impl WorkRoot {
         self.lock_named("project.lock")
     }
 
+    /// Validate that a held guard owns this workspace's project lock.
+    pub fn validate_lock(&self, lock: &WorkspaceLock) -> ColorizerResult<()> {
+        if lock.path != self.named("project.lock")? {
+            return Err(ColorizerError::Conflict(
+                "workspace lock belongs to another resource".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn lock_named(&self, name: &str) -> ColorizerResult<WorkspaceLock> {
         let path = self.named(name)?;
         let mut file = OpenOptions::new()
@@ -92,7 +102,7 @@ impl WorkRoot {
             .truncate(false)
             .read(true)
             .write(true)
-            .open(path)?;
+            .open(&path)?;
         // Keep the inode after release. The OS drops the lock when the holder exits.
         match file.try_lock() {
             Ok(()) => {}
@@ -107,12 +117,13 @@ impl WorkRoot {
         file.rewind()?;
         file.write_all(&note)?;
         file.sync_data()?;
-        Ok(WorkspaceLock { _file: file })
+        Ok(WorkspaceLock { _file: file, path })
     }
 }
 
 pub struct WorkspaceLock {
     _file: File,
+    path: PathBuf,
 }
 
 pub fn verify_originals_immutable(root: &WorkRoot, project: &Project) -> ColorizerResult<()> {

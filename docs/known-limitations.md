@@ -26,7 +26,9 @@ Tests cover malformed CBR rejection and byte-exact import from real RAR4 store a
 
 CBZ export keeps only the [ten supported `ComicInfo.xml` fields](compatibility.md#supported-formats), then regenerates `PageCount` and `BlackAndWhite=No`. Unsupported fields such as `Publisher` and XML comments do not survive export.
 
-PDF export preserves physical page geometry, including the effective crop. `qa package` checks the geometry and raster placement. Editable PDF vectors and text do not survive rasterization. For saved projects with `geometry_version < 2`, export and package verification compare the media box, rotation, and crop to the retained original. Matching cropped and uncropped pages still work. If the project omitted a direct or inherited `/CropBox`, both operations stop. Reimport the source and redo the masks and review.
+PDF export preserves physical page geometry, including the effective crop and per-page `/UserUnit`. `qa package` checks the normalized geometry and raster placement. Editable PDF vectors and text do not survive rasterization. For saved projects with `geometry_version < 3`, export and package verification compare the media box, rotation, and crop to the retained original. Matching cropped and uncropped pages still work. If a project omitted a crop or failed to apply a nondefault `/UserUnit`, both operations stop. Reimport the source and redo the masks and review.
+
+Artifact transactions recover failed commands and interrupted processes. File contents are flushed before completion; directory synchronization is performed where supported by the platform. This is not a claim of resilience against arbitrary storage-device failure. If recovery reports a missing or corrupt backup, preserve the transaction directory and diagnose that error rather than deleting its only recovery copy.
 
 Unusual legacy RAR compression filters, encrypted headers, and split volumes remain untested.
 

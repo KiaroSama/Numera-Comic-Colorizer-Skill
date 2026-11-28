@@ -1,7 +1,7 @@
 use crate::{
     jobs::{
         history_path, read_history, read_request, stale_job_context, validate_attempt_route,
-        validate_job_source,
+        validate_job_inputs, validate_job_references,
     },
     store::*,
 };
@@ -24,7 +24,7 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
     else {
         return Ok(quarantine("result does not match the active attempt"));
     };
-    if let Err(error) = validate_job_source(root, &project, &job) {
+    if let Err(error) = validate_job_inputs(root, &project, &job) {
         return Ok(quarantine(&error.to_string()));
     }
     let attempt = &history[last];
@@ -231,13 +231,13 @@ pub fn load_eligible_candidate(
     let Some(candidate) = candidate else {
         return Ok(None);
     };
+    validate_job_references(root, &job)?;
     let history = read_history(root, &job)?;
     Ok(Some(candidate).filter(|c| {
         c.render_job_id == render_job_id
-            && history.last().is_some_and(|a| {
-                a.attempt_id == c.attempt_id
-                    && matches!(a.state, JobState::Validated | JobState::ArtifactReceived)
-            })
+            && history
+                .last()
+                .is_some_and(|a| a.attempt_id == c.attempt_id && a.state == JobState::Validated)
     }))
 }
 /// Verify the successful original used by a current render against its attempt's capabilities.
@@ -249,7 +249,7 @@ pub fn verify_render_ingestion(
 ) -> ColorizerResult<ValidatedCandidate> {
     job.validate()?;
     let job_id = &job.render_job_id;
-    validate_job_source(root, project, job)?;
+    validate_job_inputs(root, project, job)?;
     if let Some((_, error)) = stale_job_context(project, job) {
         return Err(error);
     }

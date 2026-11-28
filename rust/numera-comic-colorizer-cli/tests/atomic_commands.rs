@@ -1,0 +1,208 @@
+#[path = "support/flow.rs"]
+mod flow;
+mod support;
+
+use flow::{Flow, write};
+use serde_json::{Value, json};
+use std::{fs, path::PathBuf};
+use support::{read, run};
+
+fn snapshots(paths: &[PathBuf]) -> Vec<Vec<u8>> {
+    paths.iter().map(|p| fs::read(p).unwrap()).collect()
+}
+
+fn assert_unchanged(paths: &[PathBuf], before: &[Vec<u8>]) {
+    for (path, before) in paths.iter().zip(before) {
+        assert_eq!(
+            fs::read(path).unwrap(),
+            *before,
+            "{} changed after a failed command",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn failed_later_page_compose_preserves_earlier_accepted_artifacts() {
+    let f = Flow::new(2);
+    f.lock_palette(2);
+    f.build_masks(2);
+    f.compose();
+    let project = f.project();
+    let first = &project.pages[0].page_id;
+    let second = &project.pages[1].page_id;
+    let bad_regions = f.work.join(format!("masks/{second}.regions.json"));
+    let mut evidence: Value = read(&bad_regions);
+    evidence["regions"][0]["resolved"] = json!(false);
+    write(&bad_regions, &evidence);
+    let paths = [
+        f.work.join("project.json"),
+        f.work.join(format!("layers/{first}.json")),
+        f.work.join(format!("rendered/{first}.png")),
+        f.work.join(format!("rendered/{first}.evidence.json")),
+        f.work.join("palette-dependencies.json"),
+    ];
+    let before = snapshots(&paths);
+    let output = run(
+        f.temp.path(),
+        ["compose", "--project", f.project_arg(), "--device", "cpu"],
+    );
+    assert!(!output.status.success());
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("required region"),
+        "{error}"
+    );
+    assert_unchanged(&paths, &before);
+}
+
+#[test]
+fn failed_later_page_mask_build_preserves_earlier_mask_revision() {
+    let f = Flow::new(2);
+    f.ok(["masks", "build", "--project", f.project_arg()]);
+    let project = f.project();
+    let first = &project.pages[0].page_id;
+    let paths = [
+        f.work.join("project.json"),
+        f.work.join(format!("masks/{first}.json")),
+        f.work.join(format!("masks/{first}.regions.json")),
+        f.work.join(format!("regions/{first}.json")),
+        f.work.join(format!("masks/{first}.overlay.png")),
+    ];
+    let before = snapshots(&paths);
+    fs::write(
+        f.work.join(project.pages[1].canonical_relpath.as_str()),
+        b"invalid source",
+    )
+    .unwrap();
+    let output = run(
+        f.temp.path(),
+        ["masks", "build", "--project", f.project_arg()],
+    );
+    assert!(!output.status.success());
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(error["code"], "DIGEST_MISMATCH", "{error}");
+    assert_unchanged(&paths, &before);
+    f.ok([
+        "masks",
+        "inspect",
+        "--project",
+        f.project_arg(),
+        "--page",
+        first.as_str(),
+    ]);
+}
+
+#[test]
+fn failed_palette_publication_preserves_the_locked_palette() {
+    let f = Flow::new(1);
+    f.lock_palette(1);
+    let paths = [f.work.join("project.json"), f.work.join("color-bible.json")];
+    let before = snapshots(&paths);
+    fs::remove_file(f.work.join("color-memory.md")).unwrap();
+    fs::create_dir(f.work.join("color-memory.md")).unwrap();
+    let output = run(
+        f.temp.path(),
+        [
+            "palette",
+            "revise",
+            "--project",
+            f.project_arg(),
+            "--character",
+            "character-1",
+            "--state",
+            "default",
+            "--swatch",
+            "cloth.base=FF00FF",
+        ],
+    );
+    assert!(!output.status.success());
+    assert_unchanged(&paths, &before);
+    assert!(f.work.join("color-memory.md").is_dir());
+}
+
+#[test]
+fn failed_review_submission_preserves_the_accepted_ledger() {
+    let f = Flow::new(1);
+    f.lock_palette(1);
+    f.build_masks(1);
+    f.compose();
+    f.review();
+    let paths = [
+        f.work.join("project.json"),
+        f.work.join("review/ledger.json"),
+    ];
+    let before = snapshots(&paths);
+    let mut ledger: Value = read(&paths[1]);
+    ledger["entries"][0]["rendered_sha256"] =
+        json!(colorizer_ir::Sha256Digest::from_bytes(b"different render"));
+    write(f.temp.path().join("invalid-ledger.json"), &ledger);
+    let output = run(
+        f.temp.path(),
+        [
+            "qa",
+            "verify-review",
+            "--project",
+            f.project_arg(),
+            "--ledger",
+            "invalid-ledger.json",
+        ],
+    );
+    assert!(!output.status.success());
+    assert_unchanged(&paths, &before);
+    f.ok([
+        "export",
+        "--project",
+        f.project_arg(),
+        "--out",
+        "still-approved.cbz",
+    ]);
+}
+
+#[test]
+fn resume_recovers_interrupted_artifacts_before_reading_the_project_journal() {
+    let f = Flow::new(1);
+    f.lock_palette(1);
+    f.build_masks(1);
+    f.compose();
+    let page = f.project().pages[0].page_id.clone();
+    let root = colorizer_ir::WorkRoot::open(f.temp.path().join(f.project_arg())).unwrap();
+    let rendered = colorizer_ir::RelativeWorkPath::new(format!("rendered/{page}.png")).unwrap();
+    let new = colorizer_ir::RelativeWorkPath::new("layers/interrupted.json").unwrap();
+    let paths = [f.work.join("project.json"), f.work.join(rendered.as_str())];
+    let before = snapshots(&paths);
+    let lock = root.lock().unwrap();
+    let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = colorizer_ir::with_artifact_transaction(
+            &root,
+            &lock,
+            &[rendered.clone(), new.clone()],
+            || -> colorizer_ir::ColorizerResult<()> {
+                fs::write(root.resolve(&rendered)?, b"partial image")?;
+                fs::write(root.resolve(&new)?, b"partial layer")?;
+                fs::write(
+                    f.work.join("project.intent.json"),
+                    b"partial project journal",
+                )?;
+                panic!("simulated process interruption");
+            },
+        );
+    }));
+    assert!(interrupted.is_err());
+    drop(lock);
+    f.ok(["resume", "--project", f.project_arg()]);
+    assert_unchanged(&paths, &before);
+    assert!(!f.work.join(new.as_str()).exists());
+    assert!(!f.work.join("project.intent.json").exists());
+    assert!(!f.work.join("artifacts.intent.json").exists());
+    assert!(!fs::read_dir(&f.work).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("artifact-transaction-")
+    }));
+}

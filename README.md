@@ -59,6 +59,8 @@ numera-comic-colorizer uninstall --target <dir> [--json]
 
 Use `agent-plugins`, `claude-code`, `codex`, `cursor`, `antigravity`, or `portable-binary` for `<format>`. Pass `--overwrite-modified` only if you intend to replace modified owned files. Keep one canonical runtime executable under `bin/`.
 
+Installer operations recover an interrupted transaction before reading installed ownership. Uninstall needs only the installation directory, including after an interrupted update. Lock files use an absolute `LOCALAPPDATA` directory on Windows, or `XDG_STATE_HOME` / `HOME` on Linux. Empty or relative environment values are ignored, and symlinked selected paths are refused. If no valid state directory is available, the installer reports an error without changing an installation parent's permissions.
+
 In PowerShell 7 (`pwsh`), extract the verified ZIP into `$BundleRoot`. Keep `$PluginRoot` outside the bundle. Run the executable directly from the bundle's `bin` directory.
 
 ```powershell
@@ -194,7 +196,9 @@ For releases that include `PROVENANCE.json`, compare its SHA-256 hash with its l
 
 ## Limitations
 
-PDF export preserves the approved page rasters. It does not retain editable PDF vectors or text. For saved projects with `geometry_version < 2`, PDF export and package verification check the saved media box, rotation, and crop against the retained original. Uncropped pages and cropped pages with matching geometry still work. If an older project did not record the source crop, reimport the PDF and redo its masks and review. See [format compatibility](docs/compatibility.md#supported-formats).
+PDF export preserves the approved page rasters and physical page size, including per-page `/UserUnit`. It does not retain editable PDF vectors or text. For saved projects with `geometry_version < 3`, PDF export and package verification compare the saved geometry against the retained original. Matching cropped and uncropped pages still work. If an older project omitted the crop or did not scale a nondefault unit, reimport the PDF and redo its masks and review. See [format compatibility](docs/compatibility.md#supported-formats).
+
+Failed mask, palette, composition, review, and repair commands restore their prior accepted state. If a process is interrupted, `resume` restores the pending artifact transaction before loading the project. A partial host image stays recorded for reconciliation and becomes eligible for composition only after the attempt succeeds. Use `export --format pdf` or `--format cbz` when the destination filename does not identify its format.
 
 There is no GUI, bundled image provider, macOS build, or 32-bit build. Visual review remains required even when machine QA passes.
 

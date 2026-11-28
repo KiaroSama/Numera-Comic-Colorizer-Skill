@@ -68,6 +68,27 @@ pub fn plan_install(
     Ok(plan)
 }
 
+/// Recover pending changes before reading the installed format; no source bundle is needed.
+pub fn plan_uninstall(target_root: &Path) -> InstallResult<InstallPlan> {
+    let target_root = normalize_root(target_root)?;
+    let _lock = lock(&target_root)?;
+    recover(&target_root)?;
+    let (hash, previous) = manifest(&target_root)?.ok_or(InstallError::Invalid(
+        "target has no installation to uninstall",
+    ))?;
+    let plan = InstallPlan {
+        source_root: None,
+        target_root,
+        mode: InstallMode::Uninstall,
+        format: previous.format,
+        assets: Vec::new(),
+        allow_overwrite_modified: false,
+        previous_manifest_sha256: Some(hash),
+    };
+    inspect(&plan, Some(&previous))?;
+    Ok(plan)
+}
+
 pub fn apply_install(plan: &InstallPlan) -> InstallResult<InstallReceipt> {
     apply(plan, InstallMode::Install)
 }

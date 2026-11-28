@@ -97,6 +97,90 @@ impl Exchange {
         self
     }
 
+    fn with_reference(mut self) -> Self {
+        let reference = RelativeWorkPath::new("references/approved.png").unwrap();
+        fs::copy(
+            self.root
+                .resolve(&self.result.artifacts[0].relpath)
+                .unwrap(),
+            self.root.resolve(&reference).unwrap(),
+        )
+        .unwrap();
+        let record = ReferenceRecord {
+            ref_id: "approved-cover".into(),
+            sha256: Sha256Digest::from_file(self.root.resolve(&reference).unwrap()).unwrap(),
+            local_relpath: reference,
+            source_type: ReferenceSourceType::LocalColoredPage,
+            priority: 1,
+            source_page_url: None,
+            image_url_sanitized: None,
+            retrieved_utc: "2026-01-01T00:00:00Z".into(),
+            attribution: None,
+            crop_rect: None,
+            series_edition: None,
+            character_id: Some("hero".into()),
+            state_id: Some("default".into()),
+            lighting_note: None,
+            status: ReviewStatus::Approved,
+        };
+        let bank = ReferenceBankFile {
+            schema_version: SCHEMA_VERSION,
+            records: vec![record],
+        };
+        fs::write(
+            self.root.path().join("references/bank.json"),
+            serde_json::to_vec(&bank).unwrap(),
+        )
+        .unwrap();
+        let mut palette: ColorBible = read(self.temp.path(), "palette.json");
+        palette.characters.push(CharacterState {
+            character_id: "hero".into(),
+            state_id: "default".into(),
+            aliases: vec![],
+            distinguishing_features: vec![],
+            swatches: [(
+                "cloth".into(),
+                ColorSwatch {
+                    key: "cloth".into(),
+                    srgb: [220, 150, 105],
+                    linear_rgb: [0.1; 3],
+                    oklab: [0.1; 3],
+                    evidence_ids: vec!["approved-cover".into()],
+                    version: 1,
+                    status: ReviewStatus::Approved,
+                },
+            )]
+            .into(),
+            anchors: vec![RegionAnchor {
+                target_region_id: RegionId::new("cloth").unwrap(),
+                reference_id: "approved-cover".into(),
+                reference_crop: [0, 0, 4, 4],
+                swatch_key: "cloth".into(),
+                confidence: 1.0,
+                verified: true,
+            }],
+        });
+        palette.content_sha256 = Sha256Digest::from_bytes(
+            &serde_json::to_vec(&(palette.revision, &palette.characters)).unwrap(),
+        );
+        let mut caps = self.first.capabilities.clone();
+        caps.max_references = Some(1);
+        self.job = prepare_jobs(
+            &self.project(),
+            &self.root,
+            &caps,
+            &palette,
+            &read(self.temp.path(), "style.json"),
+            self.job.mode,
+        )
+        .unwrap()
+        .remove(0);
+        self.first = begin_attempt(&self.root, &self.job.render_job_id, &caps).unwrap();
+        self.result.render_job_id = self.job.render_job_id.clone();
+        self.result.attempt_id = self.first.attempt_id.clone();
+        self
+    }
+
     fn second_page(&self, project: &mut Project) -> Page {
         let mut page = project.pages[0].clone();
         page.page_id = PageId::new("page-2").unwrap();
@@ -318,7 +402,7 @@ fn partial_candidate_has_a_persistent_binding() {
     let mut partial = ex.result.clone();
     partial.outcome = ResultOutcome::Partial;
     let receipt = candidate(ex.ingest(&partial));
-    assert_eq!(ex.eligible(), Some(receipt.clone()));
+    assert_eq!(ex.eligible(), None);
     assert_eq!(
         serde_json::from_slice::<ValidatedCandidate>(&fs::read(ex.active_path()).unwrap()).unwrap(),
         receipt
@@ -327,6 +411,67 @@ fn partial_candidate_has_a_persistent_binding() {
     assert_eq!(ex.history()[0].state, JobState::ArtifactReceived);
     assert_eq!(candidate(ex.ingest(&ex.result)), receipt);
     assert_eq!(ex.history()[0].state, JobState::Validated);
+    assert_eq!(ex.eligible(), Some(receipt));
+}
+
+fn with_broken_reference(ex: &Exchange, mut check: impl FnMut()) {
+    let path = ex.root.resolve(&ex.job.references[0].relpath).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    fs::write(&path, b"changed reference").unwrap();
+    check();
+    fs::remove_file(&path).unwrap();
+    check();
+    fs::create_dir(&path).unwrap();
+    check();
+    fs::remove_dir(&path).unwrap();
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn changed_reference_cannot_consume_an_attempt() {
+    let ex = Exchange::new().with_reference();
+    ex.close(ResultOutcome::Failed);
+    let before = ex.history();
+    with_broken_reference(&ex, || {
+        assert!(
+            ex.begin().is_err(),
+            "changed, missing, or unreadable reference was accepted"
+        );
+        assert_eq!(ex.history(), before);
+    });
+    assert_eq!(ex.begin().unwrap().attempt_id, "attempt-0002");
+}
+
+#[test]
+fn changed_reference_cannot_be_ingested_or_verify_a_previous_original() {
+    let ex = Exchange::new().with_reference();
+    let before = ex.history();
+    with_broken_reference(&ex, || {
+        assert!(matches!(
+            ex.ingest(&ex.result),
+            IngestOutcome::Quarantined { .. }
+        ));
+        assert_eq!(ex.history(), before);
+        assert!(!ex.active_path().exists());
+    });
+    let accepted = candidate(ex.ingest(&ex.result));
+    let before = ex.history();
+    let receipt = fs::read(ex.active_path()).unwrap();
+    with_broken_reference(&ex, || {
+        assert!(matches!(
+            ex.ingest(&ex.result),
+            IngestOutcome::Quarantined { .. }
+        ));
+        assert!(load_eligible_candidate(&ex.root, &ex.job.render_job_id).is_err());
+        assert!(verify_render_ingestion(&ex.root, &ex.project(), &ex.job).is_err());
+        assert_eq!(ex.history(), before);
+        assert_eq!(fs::read(ex.active_path()).unwrap(), receipt);
+    });
+    assert_eq!(candidate(ex.ingest(&ex.result)), accepted);
+    assert_eq!(
+        verify_render_ingestion(&ex.root, &ex.project(), &ex.job).unwrap(),
+        accepted
+    );
 }
 
 // A directory at the expected file path is unreadable as a PNG on both platforms.

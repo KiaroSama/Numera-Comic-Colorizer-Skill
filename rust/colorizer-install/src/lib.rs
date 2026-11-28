@@ -7,7 +7,10 @@ mod inventory;
 mod transaction;
 mod types;
 
-pub use apply::{apply_install, apply_uninstall, apply_update, default_install_path, plan_install};
+pub use apply::{
+    apply_install, apply_uninstall, apply_update, default_install_path, plan_install,
+    plan_uninstall,
+};
 pub use error::{InstallError, InstallResult};
 pub use types::{
     InstallConflict, InstallMode, InstallPlan, InstallReceipt, OWNERSHIP_MANIFEST,

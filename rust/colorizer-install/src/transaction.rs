@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use tempfile::TempPath;
 
 use crate::inventory::{
-    checked, current_digest, digest, digest_file, metadata, read_metadata, unique_paths,
-    valid_digest,
+    checked, current_digest, digest, digest_file, metadata, normalize_root, read_metadata,
+    unique_paths, valid_digest,
 };
 use crate::types::TRANSACTION_DIR;
 use crate::{InstallError, InstallResult, OWNERSHIP_MANIFEST, OWNERSHIP_MARKER};
@@ -73,33 +73,32 @@ impl Journal {
     }
 }
 
-fn private_lock_dir(root: &Path) -> InstallResult<PathBuf> {
-    let dir = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA")
-            .filter(|v| !v.is_empty())
+fn private_lock_dir() -> InstallResult<PathBuf> {
+    let absolute_env = |name| {
+        std::env::var_os(name)
+            .filter(|value| !value.is_empty())
             .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let dir = if cfg!(windows) {
+        absolute_env("LOCALAPPDATA")
             .map(|base| base.join("numera-comic-colorizer").join("locks"))
     } else {
-        std::env::var_os("XDG_STATE_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
+        absolute_env("XDG_STATE_HOME")
             .or_else(|| {
-                std::env::var_os("HOME")
-                    .filter(|v| !v.is_empty())
-                    .map(|home| PathBuf::from(home).join(".local").join("state"))
+                absolute_env("HOME").map(|home| home.join(".local").join("state"))
             })
             .map(|base| base.join("numera-comic-colorizer").join("locks"))
-    };
-    let dir = match dir {
-        Some(path) => path,
-        None => root
-            .ancestors()
-            .skip(1)
-            .find(|p| p.is_dir())
-            .map(Path::to_path_buf)
-            .ok_or_else(|| InstallError::UnsafePath(root.to_path_buf()))?,
-    };
+    }
+    .ok_or(InstallError::Invalid(
+        "set an absolute user state directory (LOCALAPPDATA on Windows; XDG_STATE_HOME or HOME on Unix)",
+    ))?;
+    // Refuse redirected state paths before creating files or changing permissions.
+    let dir = normalize_root(&dir)?;
     fs::create_dir_all(&dir)?;
+    if normalize_root(&dir)? != dir {
+        return Err(InstallError::UnsafePath(dir));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -115,7 +114,7 @@ pub(crate) fn lock(root: &Path) -> InstallResult<File> {
         root.to_string_lossy().into_owned()
     };
     // Keep the lockfile in a user-private directory rather than shared temp space.
-    let dir = private_lock_dir(root)?;
+    let dir = private_lock_dir()?;
     let path = dir.join(format!(
         "{OWNERSHIP_MARKER}-{}.lock",
         digest(key.as_bytes())
@@ -387,6 +386,110 @@ pub(crate) fn recover(root: &Path) -> InstallResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_user_state_directory_does_not_change_parent_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD_ROOT: &str = "NUMERA_INSTALL_LOCK_TEST_ROOT";
+        if let Some(root) = std::env::var_os(CHILD_ROOT) {
+            let root = PathBuf::from(root);
+            let parent = root.parent().unwrap();
+            let before = fs::metadata(parent).unwrap().permissions().mode() & 0o777;
+            let result = private_lock_dir();
+            assert_eq!(
+                fs::metadata(parent).unwrap().permissions().mode() & 0o777,
+                before,
+                "selecting a lock directory changed unrelated parent permissions"
+            );
+            assert!(
+                result.is_err(),
+                "missing private state directory must fail safely"
+            );
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("transaction::tests::missing_user_state_directory_does_not_change_parent_permissions")
+            .env_remove("XDG_STATE_HOME")
+            .env_remove("HOME")
+            .env(CHILD_ROOT, temp.path().join("new-install"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "child test failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn empty_and_relative_state_paths_are_not_used() {
+        const CHILD: &str = "NUMERA_INSTALL_INVALID_STATE_TEST";
+        if std::env::var_os(CHILD).is_some() {
+            assert!(private_lock_dir().is_err());
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        for value in ["", "relative-state-directory"] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg("transaction::tests::empty_and_relative_state_paths_are_not_used")
+                .current_dir(temp.path())
+                .env("XDG_STATE_HOME", value)
+                .env("HOME", value)
+                .env("LOCALAPPDATA", value)
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_state_directory_does_not_change_destination_permissions() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        const CHILD_ROOT: &str = "NUMERA_INSTALL_SYMLINK_STATE_TEST_ROOT";
+        if std::env::var_os(CHILD_ROOT).is_some() {
+            assert!(matches!(
+                private_lock_dir(),
+                Err(InstallError::UnsafePath(_))
+            ));
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let unrelated = temp.path().join("unrelated");
+        fs::create_dir(&unrelated).unwrap();
+        fs::set_permissions(&unrelated, fs::Permissions::from_mode(0o755)).unwrap();
+        let state = temp.path().join("state");
+        fs::create_dir_all(state.join("numera-comic-colorizer")).unwrap();
+        symlink(&unrelated, state.join("numera-comic-colorizer/locks")).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("transaction::tests::symlinked_state_directory_does_not_change_destination_permissions")
+            .env("XDG_STATE_HOME", state)
+            .env(CHILD_ROOT, temp.path().join("install-target"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert_eq!(
+            fs::metadata(unrelated).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+    }
 
     fn interrupted_fixture(root: &Path) -> Transaction<'_> {
         fs::write(root.join("a.txt"), b"v1").unwrap();

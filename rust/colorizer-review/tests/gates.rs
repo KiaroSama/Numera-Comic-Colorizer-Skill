@@ -550,6 +550,35 @@ fn ledger(entries: Vec<colorizer_ir::ReviewEntry>) -> ReviewLedger {
 }
 
 #[test]
+fn publication_and_review_retain_the_same_workspace_lock() {
+    let f = Fixture::new();
+    f.pack();
+    let approved = ledger(vec![f.entry(ReviewMode::SequentialRolePass, None).unwrap()]);
+    let lock = f.root.lock().unwrap();
+    colorizer_review::record_review_with_lock(&f.root, &approved, &lock).unwrap();
+    let receipt = colorizer_review::review_receipt_with_lock(&f.project, &f.root, &lock).unwrap();
+    assert_eq!(receipt.entries, approved.entries);
+    assert!(
+        colorizer_review::publication_gate_with_lock(&f.project, &f.root, &lock)
+            .unwrap()
+            .allowed
+    );
+    assert!(matches!(
+        f.root.lock(),
+        Err(colorizer_ir::ColorizerError::LockHeld(_))
+    ));
+    let other = Fixture::new();
+    assert!(colorizer_review::record_review_with_lock(&other.root, &approved, &lock).is_err());
+    assert!(!other.root.path().join("review/ledger.json").exists());
+    assert!(
+        colorizer_review::publication_gate_with_lock(&other.project, &other.root, &lock).is_err()
+    );
+    assert!(
+        colorizer_review::review_receipt_with_lock(&other.project, &other.root, &lock).is_err()
+    );
+}
+
+#[test]
 fn checked_in_policy_is_exactly_the_builtin_policy() {
     let text = include_str!("../../../config/qa-policy.json");
     let policy = QaPolicy::from_json(text.as_bytes()).unwrap();

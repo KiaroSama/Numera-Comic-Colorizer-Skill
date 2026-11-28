@@ -188,17 +188,46 @@ fn rectangle(doc: &Document, value: &Object) -> ColorizerResult<[f32; 4]> {
     Ok([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
 }
 
+fn user_unit(doc: &Document, page: &Dictionary) -> ColorizerResult<f32> {
+    // UserUnit is a page entry, not an inheritable page-tree attribute.
+    let unit = if page.has(b"UserUnit") {
+        match page
+            .get_deref(b"UserUnit", doc)
+            .map_err(|_| invalid("invalid PDF /UserUnit"))?
+        {
+            Object::Null => 1.0,
+            value => value
+                .as_float()
+                .map_err(|_| invalid("invalid PDF /UserUnit"))?,
+        }
+    } else {
+        1.0
+    };
+    if !unit.is_finite() || unit <= 0.0 {
+        return Err(invalid("PDF /UserUnit must be a finite positive number"));
+    }
+    Ok(unit)
+}
+
 pub(crate) fn read_transform(
     doc: &Document,
     page: &Dictionary,
     dpi: f32,
 ) -> ColorizerResult<PdfTransform> {
+    let unit = user_unit(doc, page)?;
     let media_box = inherited(doc, page, b"MediaBox")?
         .ok_or_else(|| invalid("missing PDF media box"))
-        .and_then(|v| rectangle(doc, v))?;
+        .and_then(|v| rectangle(doc, v))?
+        .map(|v| v * unit);
     let crop_box = inherited(doc, page, b"CropBox")?
         .map(|v| rectangle(doc, v))
-        .transpose()?;
+        .transpose()?
+        .map(|rect| rect.map(|v| v * unit));
+    if !media_box.into_iter().all(f32::is_finite)
+        || crop_box.is_some_and(|rect| !rect.into_iter().all(f32::is_finite))
+    {
+        return Err(invalid("PDF /UserUnit produces non-finite page geometry"));
+    }
     let rotation_deg = inherited(doc, page, b"Rotate")?
         .map_or(Ok(0), Object::as_i64)
         .map_err(|_| invalid("invalid PDF page rotation"))?
@@ -243,7 +272,7 @@ pub(crate) fn rasterize(
             let page = doc
                 .get_dictionary(id)
                 .map_err(|e| invalid(format!("PDF page: {e}")))?;
-            read_transform(&doc, page, dpi)
+            Ok((read_transform(&doc, page, dpi)?, user_unit(&doc, page)?))
         })
         .collect::<ColorizerResult<Vec<_>>>()?;
     for object in doc.objects.values() {
@@ -277,7 +306,6 @@ pub(crate) fn rasterize(
     if pdf.pages().len() != pages.len() {
         return Err(invalid("PDF parsers disagree on page count"));
     }
-    let scale = dpi / 72.0;
     let warning = Arc::new(AtomicBool::new(false));
     let signal = Arc::clone(&warning);
     let interpret = InterpreterSettings {
@@ -285,14 +313,17 @@ pub(crate) fn rasterize(
         ..InterpreterSettings::default()
     };
     let settings = RenderSettings::default();
-    let dimensions = PixmapSettings {
-        x_scale: scale,
-        y_scale: scale,
-        ..PixmapSettings::default()
-    };
-    for (i, (page, mut transform)) in pdf.pages().iter().zip(transforms).enumerate() {
+    for (i, (page, (mut transform, unit))) in pdf.pages().iter().zip(transforms).enumerate() {
+        // Hayro reports raw user-space coordinates; normalize its raster scale per page.
+        let scale = dpi / 72.0 * unit;
+        let dimensions = PixmapSettings {
+            x_scale: scale,
+            y_scale: scale,
+            ..PixmapSettings::default()
+        };
         let visible = page.intersected_crop_box();
-        let rendered_box = [visible.x0, visible.y0, visible.x1, visible.y1].map(|n| n as f32);
+        let rendered_box =
+            [visible.x0, visible.y0, visible.x1, visible.y1].map(|n| n as f32 * unit);
         let rotation = match page.rotation() {
             Rotation::None => 0,
             Rotation::Horizontal => 90,

@@ -61,6 +61,20 @@ fn file_name(path: &Path) -> ColorizerResult<&str> {
         .ok_or_else(|| invalid("input name is not UTF-8"))
 }
 
+fn source_name(path: &Path) -> ColorizerResult<String> {
+    if path.file_name().is_some() {
+        return Ok(file_name(path)?.into());
+    }
+    // Directory aliases such as "." and ".." have no lexical file name.
+    let resolved = path.canonicalize()?;
+    resolved
+        .file_name()
+        .unwrap_or(resolved.as_os_str())
+        .to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| invalid("input name is not UTF-8"))
+}
+
 fn immutable(path: &Path, bytes: &[u8]) -> ColorizerResult<()> {
     let mut f = File::options().write(true).create_new(true).open(path)?;
     f.write_all(bytes)?;
@@ -320,7 +334,7 @@ fn stage_and_commit(
         format!("comic-{}", &digest[..16]),
         SourceSpec {
             kind,
-            original_name: file_name(path)?.into(),
+            original_name: source_name(path)?,
             page_count: stage.pages.len(),
             chapter_metadata,
         },

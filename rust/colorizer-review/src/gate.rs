@@ -1,9 +1,19 @@
-use colorizer_ir::{ColorizerResult, Project, PublicationGate, WorkRoot};
+use colorizer_ir::{ColorizerResult, Project, PublicationGate, WorkRoot, WorkspaceLock};
 
 use crate::{QaPolicy, ledger, qa};
 
 pub fn publication_gate(project: &Project, root: &WorkRoot) -> ColorizerResult<PublicationGate> {
-    let _lock = root.lock()?;
+    let lock = root.lock()?;
+    publication_gate_with_lock(project, root, &lock)
+}
+
+/// Verify publication while the caller retains exclusive access through delivery.
+pub fn publication_gate_with_lock(
+    project: &Project,
+    root: &WorkRoot,
+    lock: &WorkspaceLock,
+) -> ColorizerResult<PublicationGate> {
+    root.validate_lock(lock)?;
     project.validate()?;
     let policy = QaPolicy::builtin()?;
     let mut blockers = Vec::new();

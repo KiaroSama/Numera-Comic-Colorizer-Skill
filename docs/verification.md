@@ -1,6 +1,24 @@
 # Verification
 
-## Verified workspace checks
+## Audit round 05: workspace integrity and edge cases
+
+The round-05 audit starts from commit `46159d2429954bc42c0ecbf148a34385f44ae95a`. Its clean Linux baseline passed 150 tests, with zero failures and one opt-in timing benchmark ignored. The changes add 30 regression tests across host admission, installer recovery, PDF geometry, workspace transactions, review locking, and the actual CLI. The current audit uses Rust `1.100.1` and the locked dependency graph, including `zip 9.9.0`.
+
+The integrated Linux audit run passed 180 tests with zero failures and the same one ignored timing benchmark. Formatting, Clippy with warnings denied, Rustdoc with warnings denied, static verification, dependency reporting, and license reporting also passed. Baseline-only copies of the regression fixtures reproduced the rejected-result, reference, PDF, path, explicit-export, partial-write, repair/retry, and installer failures before the fixes were accepted. Those temporary baseline fixtures are not part of the product.
+
+| Area | Reproduction and acceptance coverage |
+| --- | --- |
+| Workspace artifacts | Later-page compose/mask failures, rejected palette/review writes, failed repair rounds, corrected mask retry, process-interruption recovery, and foreign-workspace lock rejection |
+| Host exchange | Partial results remain ineligible; the same attempt can later succeed; changed, missing, or non-file references fail without spending attempts or replacing accepted receipts |
+| PDF | Per-page `/UserUnit`, physical crop/media coordinates, all rotations, negative origins, direct/indirect/null values, malformed and non-finite values, raster budgets, exact round-trip pixels, and version-2 compatibility/reimport guards |
+| IO and CLI | Folder aliases, explicit PDF/CBZ export with unconventional filenames, and format-aware package verification |
+| Installer | Missing/relative/symlinked state directories cannot chmod unrelated paths; uninstall recovers an interrupted update without the original source bundle and preserves user notes |
+
+The existing CI runs the new tests without changed-path filters on Linux x64/arm64 and Windows x64/arm64. Its latest PR-head jobs must also pass formatting, Clippy with warnings denied, Rustdoc with warnings denied, `xtask verify`, dependency/license reports, offline acceptance, release packaging, and the security/dependency workflows. A successful check on an earlier commit is not approval of a later head.
+
+The current Linux `doctor --json` reports CPU fallback because no hardware DX12/Vulkan GPU is available. Offline acceptance has 37 passing cases, one `pending_hardware` case (`A27`), and one `pending_live_host` case (`A22`). CPU fallback tests and synthetic host fixtures do not establish current physical-GPU or live-provider execution. The Windows/GPU/live-host results below are historical evidence from the earlier release work, not reruns performed in this audit.
+
+## Historical Windows workstation checks
 
 The integrated workspace run on Windows 11 x64 with Rust `1.100.1` (`2026-11-28`) passed every local check on the locked dependency graph.
 

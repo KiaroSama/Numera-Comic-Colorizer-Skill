@@ -1,6 +1,7 @@
 //! Shared contracts and durable project state.
 #![forbid(unsafe_code)]
 
+pub mod artifacts;
 pub mod assignments;
 pub mod batch;
 pub mod context;
@@ -19,6 +20,7 @@ pub mod stages;
 pub mod style;
 pub mod workspace;
 
+pub use artifacts::{with_artifact_transaction, with_mask_artifact_transaction};
 pub use assignments::*;
 pub use batch::*;
 pub use context::*;
@@ -26,7 +28,7 @@ pub use digest::*;
 pub use document::*;
 pub use error::*;
 pub use jobs::*;
-pub use journal::{commit_project, load_project, load_project_unlocked};
+pub use journal::{commit_project, commit_project_with_lock, load_project, load_project_unlocked};
 pub use masks::*;
 pub use palette::*;
 pub use recovery::*;

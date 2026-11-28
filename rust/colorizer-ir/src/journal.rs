@@ -1,5 +1,6 @@
 use crate::{
-    ColorizerError, ColorizerResult, Project, Sha256Digest, WorkRoot, verify_originals_immutable,
+    ColorizerError, ColorizerResult, Project, Sha256Digest, WorkRoot, WorkspaceLock,
+    verify_originals_immutable,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -109,6 +110,7 @@ fn recover(root: &WorkRoot) -> ColorizerResult<()> {
 }
 
 pub fn load_project_unlocked(root: &WorkRoot) -> ColorizerResult<Project> {
+    crate::artifacts::recover(root)?;
     recover(root)?;
     let bytes = read(&root.named(PROJECT)?)?
         .ok_or_else(|| ColorizerError::MissingArtifact(PROJECT.into()))?;
@@ -124,7 +126,18 @@ pub fn load_project(root: &WorkRoot) -> ColorizerResult<Project> {
 }
 
 pub fn commit_project(root: &WorkRoot, next: &Project) -> ColorizerResult<Project> {
-    let _lock = root.lock()?;
+    let lock = root.lock()?;
+    crate::artifacts::recover(root)?;
+    commit_project_with_lock(root, next, &lock)
+}
+
+/// Commit while retaining an existing project lock across related artifact changes.
+pub fn commit_project_with_lock(
+    root: &WorkRoot,
+    next: &Project,
+    lock: &WorkspaceLock,
+) -> ColorizerResult<Project> {
+    root.validate_lock(lock)?;
     recover(root)?;
     next.validate()?;
     let current = read(&root.named(PROJECT)?)?;

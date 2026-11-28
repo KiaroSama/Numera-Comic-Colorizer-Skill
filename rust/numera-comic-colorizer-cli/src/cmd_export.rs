@@ -7,7 +7,8 @@ use colorizer_io::{
 };
 use colorizer_ir::*;
 use colorizer_review::{
-    QaPolicy, build_review_pack, check_page, publication_gate, record_review, review_receipt,
+    QaPolicy, build_review_pack, check_page, publication_gate_with_lock, record_review_with_lock,
+    review_receipt_with_lock,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -142,30 +143,37 @@ pub(crate) fn qa(action: Qa) -> ColorizerResult<Value> {
             value(packs)
         }
         Qa::VerifyReview { project: p, ledger } => {
-            let (root, mut p) = project(&p)?;
-            if let Some(ledger) = ledger {
-                record_review(&root, &read(&ledger)?)?;
-            }
-            let receipt = review_receipt(&p, &root)?;
-            for page in &mut p.pages {
-                page.review_rev = receipt
-                    .entries
-                    .iter()
-                    .find(|e| {
-                        e.page_id == page.page_id
-                            && e.item_id == "full_page"
-                            && Some(e.artifact_rev) == page.rendered_rev
-                    })
-                    .map(|e| e.artifact_rev);
-            }
-            commit_project(&root, &p)?;
-            value(receipt)
+            let root = open(&p)?;
+            let lock = root.lock()?;
+            let mut p = load_project_unlocked(&root)?;
+            let paths = [RelativeWorkPath::new("review/ledger.json")?];
+            with_artifact_transaction(&root, &lock, &paths, || {
+                if let Some(ledger) = ledger {
+                    record_review_with_lock(&root, &read(&ledger)?, &lock)?;
+                }
+                let receipt = review_receipt_with_lock(&p, &root, &lock)?;
+                for page in &mut p.pages {
+                    page.review_rev = receipt
+                        .entries
+                        .iter()
+                        .find(|e| {
+                            e.page_id == page.page_id
+                                && e.item_id == "full_page"
+                                && Some(e.artifact_rev) == page.rendered_rev
+                        })
+                        .map(|e| e.artifact_rev);
+                }
+                commit_project_with_lock(&root, &p, &lock)?;
+                value(receipt)
+            })
         }
         Qa::Package {
             project: p,
             package,
         } => {
-            let (root, p) = project(&p)?;
+            let root = open(&p)?;
+            let _lock = root.lock()?;
+            let p = load_project_unlocked(&root)?;
             value(verify_package(&p, &root, &package)?)
         }
     }
@@ -178,7 +186,9 @@ pub(crate) fn export(
     preview: bool,
     quality: ExportQuality,
 ) -> ColorizerResult<Value> {
-    let (root, p) = project(project_path)?;
+    let root = open(project_path)?;
+    let lock = root.lock()?;
+    let p = load_project_unlocked(&root)?;
     let format = format.map(ExportFormat::from).unwrap_or_else(|| {
         match out
             .extension()
@@ -203,62 +213,68 @@ pub(crate) fn export(
     if preview {
         return value(export_preview(&p, &root, &spec)?);
     }
-    let gate = publication_gate(&p, &root)?;
+    let gate = publication_gate_with_lock(&p, &root, &lock)?;
     if !gate.allowed {
         return Err(ColorizerError::Conflict(format!(
             "publication blocked: {}",
             gate.blockers.join("; ")
         )));
     }
-    export_project(&p, &root, &spec)?;
-    value(verify_package(&p, &root, &spec.path)?)
+    value(export_project(&p, &root, &spec)?)
 }
 
 pub(crate) fn repair(project_path: &Path) -> ColorizerResult<Value> {
     let root = open(project_path)?;
     let lock = root.lock()?;
     let mut p = load_project_unlocked(&root)?;
-    let mut plans = Vec::new();
-    for page in &p.pages {
-        let Some(report) =
-            optional::<QaReport>(&path(&root, format!("review/{}.qa.json", page.page_id))?)?
-        else {
-            continue;
-        };
-        if report.page_id != page.page_id {
-            return Err(invalid("QA report does not match its repair page"));
+    let mut paths = p
+        .pages
+        .iter()
+        .map(|page| RelativeWorkPath::new(repair_rounds_file(&page.page_id)))
+        .collect::<ColorizerResult<Vec<_>>>()?;
+    paths.push(RelativeWorkPath::new("review/repair-plan.json")?);
+    with_artifact_transaction(&root, &lock, &paths, || {
+        let mut plans = Vec::new();
+        for page in &p.pages {
+            let Some(report) =
+                optional::<QaReport>(&path(&root, format!("review/{}.qa.json", page.page_id))?)?
+            else {
+                continue;
+            };
+            if report.page_id != page.page_id {
+                return Err(invalid("QA report does not match its repair page"));
+            }
+            let file = repair_rounds_file(&page.page_id);
+            let prior = optional::<RepairRounds>(&path(&root, &file)?)?;
+            let mut rounds = prior.unwrap_or_default();
+            let plan = plan_repairs(&p, &report, &rounds.counts())?;
+            let regions: Vec<_> = plan
+                .items
+                .iter()
+                .filter(|item| item.disposition == RepairDisposition::Ready)
+                .map(|item| item.region_id.clone())
+                .collect();
+            if !regions.is_empty() && rounds.pending.is_none() {
+                rounds.pending = Some(PendingRepair {
+                    source_sha256: report.source_sha256,
+                    rendered_rev: page.rendered_rev,
+                    regions,
+                });
+                crate::files::json(&root, &file, &rounds)?;
+            }
+            plans.push(plan);
         }
-        let file = repair_rounds_file(&page.page_id);
-        let prior = optional::<RepairRounds>(&path(&root, &file)?)?;
-        let mut rounds = prior.unwrap_or_default();
-        let plan = plan_repairs(&p, &report, &rounds.counts())?;
-        let regions: Vec<_> = plan
-            .items
-            .iter()
-            .filter(|item| item.disposition == RepairDisposition::Ready)
-            .map(|item| item.region_id.clone())
-            .collect();
-        if !regions.is_empty() && rounds.pending.is_none() {
-            rounds.pending = Some(PendingRepair {
-                source_sha256: report.source_sha256,
-                rendered_rev: page.rendered_rev,
-                regions,
-            });
-            crate::files::json(&root, &file, &rounds)?;
+        if plans.is_empty() {
+            return Err(ColorizerError::MissingArtifact(
+                "QA reports; run qa check first".into(),
+            ));
         }
-        plans.push(plan);
-    }
-    if plans.is_empty() {
-        return Err(ColorizerError::MissingArtifact(
-            "QA reports; run qa check first".into(),
-        ));
-    }
-    let blocked = plans.iter().any(|p| p.blocked);
-    crate::files::json(&root, "review/repair-plan.json", &plans)?;
-    drop(lock);
-    if blocked && p.status != ProjectStatus::Blocked {
-        p.status = ProjectStatus::Blocked;
-        commit_project(&root, &p)?;
-    }
-    Ok(json!({"blocked":blocked,"plans":plans}))
+        let blocked = plans.iter().any(|p| p.blocked);
+        crate::files::json(&root, "review/repair-plan.json", &plans)?;
+        if blocked && p.status != ProjectStatus::Blocked {
+            p.status = ProjectStatus::Blocked;
+            commit_project_with_lock(&root, &p, &lock)?;
+        }
+        Ok(json!({"blocked":blocked,"plans":plans}))
+    })
 }

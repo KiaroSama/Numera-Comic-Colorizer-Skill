@@ -1,6 +1,6 @@
 use colorizer_ir::{
     ColorizerError, ColorizerResult, Page, PageId, Project, QaReport, ReviewEntry, ReviewLedger,
-    ReviewMode, ReviewReceipt, ReviewVerdict, Sha256Digest, StageRole, WorkRoot,
+    ReviewMode, ReviewReceipt, ReviewVerdict, Sha256Digest, StageRole, WorkRoot, WorkspaceLock,
 };
 
 use crate::{
@@ -16,7 +16,17 @@ pub fn load_ledger(root: &WorkRoot) -> ColorizerResult<ReviewLedger> {
 }
 
 pub fn record_review(root: &WorkRoot, ledger: &ReviewLedger) -> ColorizerResult<()> {
-    let _lock = root.lock()?;
+    let lock = root.lock()?;
+    record_review_with_lock(root, ledger, &lock)
+}
+
+/// Replace the ledger while retaining the caller's workspace transaction lock.
+pub fn record_review_with_lock(
+    root: &WorkRoot,
+    ledger: &ReviewLedger,
+    lock: &WorkspaceLock,
+) -> ColorizerResult<()> {
+    root.validate_lock(lock)?;
     if ledger.schema_version != 1 || !valid_worker(&ledger.run_id) {
         return Err(invalid("invalid review ledger identity"));
     }
@@ -67,7 +77,17 @@ pub fn review_entry(
 }
 
 pub fn review_receipt(project: &Project, root: &WorkRoot) -> ColorizerResult<ReviewReceipt> {
-    let _lock = root.lock()?;
+    let lock = root.lock()?;
+    review_receipt_with_lock(project, root, &lock)
+}
+
+/// Validate the ledger without releasing the surrounding workspace transaction.
+pub fn review_receipt_with_lock(
+    project: &Project,
+    root: &WorkRoot,
+    lock: &WorkspaceLock,
+) -> ColorizerResult<ReviewReceipt> {
+    root.validate_lock(lock)?;
     verify_ledger(project, root)
 }
 

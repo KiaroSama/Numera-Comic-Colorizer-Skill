@@ -153,160 +153,189 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
         .into_iter()
         .map(|p| p.page_id.clone())
         .collect();
-    let mut result = Vec::new();
-    for page in p.pages.iter_mut().filter(|p| ids.contains(&p.page_id)) {
-        if matches!(action, Masks::Inspect { .. }) {
-            let (m, _, r) = load(&root, page)?;
-            result.push(json!({"masks":m,"regions":r}));
-            continue;
+    if matches!(action, Masks::Inspect { .. }) {
+        let mut result = Vec::new();
+        for page in p.pages.iter().filter(|page| ids.contains(&page.page_id)) {
+            let (masks, _, regions) = load(&root, page)?;
+            result.push(json!({"masks": masks, "regions": regions}));
         }
-        let img = source(&root, page)?;
-        let policy = ProtectionPolicy::default();
-        let (m, b, r, old) = if let Masks::Revise {
-            r#override, reason, ..
-        } = &action
-        {
-            let (m, before, r) = load(&root, page)?;
-            let o: Override = read(r#override)?;
-            let n = o.p.len();
-            let removed = before
-                .p
-                .iter()
-                .zip(&o.p)
-                .any(|(&before, &after)| before != 0 && after == 0);
-            let fallback_r = if o.e.len() == before.r.len() {
-                before
-                    .r
+        return Ok(Value::Array(result));
+    }
+    let paths = ids
+        .iter()
+        .flat_map(|id| {
+            [
+                format!("masks/{id}.json"),
+                format!("masks/{id}.regions.json"),
+                format!("masks/{id}.overlay.png"),
+                format!("regions/{id}.json"),
+            ]
+        })
+        .map(RelativeWorkPath::new)
+        .collect::<ColorizerResult<Vec<_>>>()?;
+    let revisions = p
+        .pages
+        .iter()
+        .filter(|page| ids.contains(&page.page_id))
+        .map(|page| {
+            let revision = page
+                .mask_rev
+                .unwrap_or_default()
+                .checked_add(1)
+                .ok_or_else(|| ColorizerError::BudgetExhausted("mask revisions".into()))?;
+            Ok((page.page_id.clone(), revision))
+        })
+        .collect::<ColorizerResult<Vec<_>>>()?;
+    with_mask_artifact_transaction(&root, &lock, &paths, &revisions, || {
+        let mut result = Vec::new();
+        for page in p.pages.iter_mut().filter(|p| ids.contains(&p.page_id)) {
+            let img = source(&root, page)?;
+            let policy = ProtectionPolicy::default();
+            let (m, b, r, old) = if let Masks::Revise {
+                r#override, reason, ..
+            } = &action
+            {
+                let (m, before, r) = load(&root, page)?;
+                let o: Override = read(r#override)?;
+                let n = o.p.len();
+                let removed = before
+                    .p
                     .iter()
-                    .zip(&o.e)
-                    .map(|(&id, &editable)| if editable != 0 { id } else { 0 })
-                    .collect()
-            } else {
-                vec![0; n]
-            };
-            let (m, b, regions) = colorizer_vision::apply_mask_revision_with_options(
-                page,
-                &m,
-                MaskBuffers {
-                    width: o.width,
-                    height: o.height,
-                    p: o.p,
-                    e: o.e,
-                    u: o.u,
-                    a: o.a,
-                    r: o.r.unwrap_or(fallback_r),
-                },
-                &root,
-                MaskRevisionOptions {
-                    allow_false_positive_removal: o.allow_false_positive_removal,
-                    reason: reason.as_deref().or(o.reason.as_deref()),
-                },
-            )?;
-            (m, b, regions, Some((r, o.regions, removed)))
-        } else {
-            let (m, b, r) = colorizer_vision::build_masks(page, &img, &policy, &root)?;
-            page.mask_rev = Some(m.revision);
-            page.invalidate_color();
-            (m, b, r, None)
-        };
-        let (bubble_bounds, text_bounds, bindings) = match old {
-            Some((old, bindings, removed)) => {
-                let retain = |bounds: Vec<[u32; 4]>| -> ColorizerResult<Vec<[u32; 4]>> {
-                    if !removed {
-                        return Ok(bounds);
-                    }
-                    let mut remaining = Vec::new();
-                    for rect in bounds {
-                        let [x, y, w, h] = rect;
-                        if x.checked_add(w).is_none_or(|right| right > page.width)
-                            || y.checked_add(h).is_none_or(|bottom| bottom > page.height)
-                        {
-                            return Err(invalid("detector bounds lie outside the page"));
-                        }
-                        remaining.extend(protected_bounds(&b.p, page.width, rect));
-                    }
-                    Ok(remaining)
+                    .zip(&o.p)
+                    .any(|(&before, &after)| before != 0 && after == 0);
+                let fallback_r = if o.e.len() == before.r.len() {
+                    before
+                        .r
+                        .iter()
+                        .zip(&o.e)
+                        .map(|(&id, &editable)| if editable != 0 { id } else { 0 })
+                        .collect()
+                } else {
+                    vec![0; n]
                 };
-                (
-                    retain(old.bubble_bounds)?,
-                    retain(old.text_bounds)?,
-                    bindings,
-                )
+                let (m, b, regions) = colorizer_vision::apply_mask_revision_with_options(
+                    page,
+                    &m,
+                    MaskBuffers {
+                        width: o.width,
+                        height: o.height,
+                        p: o.p,
+                        e: o.e,
+                        u: o.u,
+                        a: o.a,
+                        r: o.r.unwrap_or(fallback_r),
+                    },
+                    &root,
+                    MaskRevisionOptions {
+                        allow_false_positive_removal: o.allow_false_positive_removal,
+                        reason: reason.as_deref().or(o.reason.as_deref()),
+                    },
+                )?;
+                (m, b, regions, Some((r, o.regions, removed)))
+            } else {
+                let (m, b, r) = colorizer_vision::build_masks(page, &img, &policy, &root)?;
+                page.mask_rev = Some(m.revision);
+                page.invalidate_color();
+                (m, b, r, None)
+            };
+            let (bubble_bounds, text_bounds, bindings) = match old {
+                Some((old, bindings, removed)) => {
+                    let retain = |bounds: Vec<[u32; 4]>| -> ColorizerResult<Vec<[u32; 4]>> {
+                        if !removed {
+                            return Ok(bounds);
+                        }
+                        let mut remaining = Vec::new();
+                        for rect in bounds {
+                            let [x, y, w, h] = rect;
+                            if x.checked_add(w).is_none_or(|right| right > page.width)
+                                || y.checked_add(h).is_none_or(|bottom| bottom > page.height)
+                            {
+                                return Err(invalid("detector bounds lie outside the page"));
+                            }
+                            remaining.extend(protected_bounds(&b.p, page.width, rect));
+                        }
+                        Ok(remaining)
+                    };
+                    (
+                        retain(old.bubble_bounds)?,
+                        retain(old.text_bounds)?,
+                        bindings,
+                    )
+                }
+                None => {
+                    let detection = colorizer_vision::detect_protection(&img, policy.halo)?;
+                    (
+                        detection
+                            .shapes
+                            .iter()
+                            .filter(|s| {
+                                matches!(
+                                    s.kind,
+                                    ProtectionKind::Balloon | ProtectionKind::OpenBalloon
+                                )
+                            })
+                            .flat_map(|s| {
+                                protected_bounds(&detection.protected, page.width, s.bounds)
+                            })
+                            .collect(),
+                        detection
+                            .shapes
+                            .iter()
+                            .filter(|s| s.kind == ProtectionKind::TextOrMark)
+                            .map(|s| s.bounds)
+                            .collect(),
+                        Vec::new(),
+                    )
+                }
+            };
+            let mut bindings = bindings
+                .into_iter()
+                .map(|r| (r.label, r))
+                .collect::<std::collections::BTreeMap<_, _>>();
+            let mut regions = Vec::new();
+            for r in &r.regions {
+                let row = bindings.remove(&r.id).unwrap_or(RequiredRegion {
+                    label: r.id,
+                    bounds: r.bounds,
+                    required: true,
+                    resolved: false,
+                    character_id: None,
+                    state_id: None,
+                    swatch_key: None,
+                    srgb: None,
+                });
+                if row.bounds != r.bounds {
+                    return Err(invalid("region evidence bounds do not match the mask"));
+                }
+                regions.push(row);
             }
-            None => {
-                let detection = colorizer_vision::detect_protection(&img, policy.halo)?;
-                (
-                    detection
-                        .shapes
-                        .iter()
-                        .filter(|s| {
-                            matches!(
-                                s.kind,
-                                ProtectionKind::Balloon | ProtectionKind::OpenBalloon
-                            )
-                        })
-                        .flat_map(|s| protected_bounds(&detection.protected, page.width, s.bounds))
-                        .collect(),
-                    detection
-                        .shapes
-                        .iter()
-                        .filter(|s| s.kind == ProtectionKind::TextOrMark)
-                        .map(|s| s.bounds)
-                        .collect(),
-                    Vec::new(),
-                )
+            if !bindings.is_empty() {
+                return Err(invalid("unknown region evidence label"));
             }
-        };
-        let mut bindings = bindings
-            .into_iter()
-            .map(|r| (r.label, r))
-            .collect::<std::collections::BTreeMap<_, _>>();
-        let mut regions = Vec::new();
-        for r in &r.regions {
-            let row = bindings.remove(&r.id).unwrap_or(RequiredRegion {
-                label: r.id,
-                bounds: r.bounds,
-                required: true,
-                resolved: false,
-                character_id: None,
-                state_id: None,
-                swatch_key: None,
-                srgb: None,
-            });
-            if row.bounds != r.bounds {
-                return Err(invalid("region evidence bounds do not match the mask"));
-            }
-            regions.push(row);
+            let evidence = RegionEvidence {
+                schema_version: SCHEMA_VERSION,
+                page_id: page.page_id.clone(),
+                mask_rev: m.revision,
+                mask_sha256: Some(m.mask_sha256.clone()),
+                regions,
+                findings: r.findings.clone(),
+                bubble_bounds,
+                text_bounds,
+            };
+            crate::files::json(&root, format!("masks/{}.json", page.page_id), &m)?;
+            write_region_evidence(&root, &evidence)?;
+            write_region_map(&root, &m, &r)?;
+            colorizer_vision::render_mask_overlay_png(
+                &img,
+                &b,
+                path(&root, format!("masks/{}.overlay.png", page.page_id))?,
+            )?;
+            result.push(json!({"masks":m,"regions":evidence}));
         }
-        if !bindings.is_empty() {
-            return Err(invalid("unknown region evidence label"));
-        }
-        let evidence = RegionEvidence {
-            schema_version: SCHEMA_VERSION,
-            page_id: page.page_id.clone(),
-            mask_rev: m.revision,
-            mask_sha256: Some(m.mask_sha256.clone()),
-            regions,
-            findings: r.findings.clone(),
-            bubble_bounds,
-            text_bounds,
-        };
-        crate::files::json(&root, format!("masks/{}.json", page.page_id), &m)?;
-        write_region_evidence(&root, &evidence)?;
-        write_region_map(&root, &m, &r)?;
-        colorizer_vision::render_mask_overlay_png(
-            &img,
-            &b,
-            path(&root, format!("masks/{}.overlay.png", page.page_id))?,
-        )?;
-        result.push(json!({"masks":m,"regions":evidence}));
-    }
-    drop(lock);
-    if !matches!(action, Masks::Inspect { .. }) {
         p.status = ProjectStatus::InProgress;
-        commit_project(&root, &p)?;
-    }
-    Ok(Value::Array(result))
+        commit_project_with_lock(&root, &p, &lock)?;
+        Ok(Value::Array(result))
+    })
 }
 
 #[cfg(test)]

@@ -1,0 +1,471 @@
+//! Roll back interrupted multi-file state changes before loading a project.
+
+use crate::{
+    ColorizerError, ColorizerResult, PageId, RelativeWorkPath, Sha256Digest, WorkRoot,
+    WorkspaceLock,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::{Read, Write},
+    path::Path,
+};
+
+const INTENT: &str = "artifacts.intent.json";
+const PREFIX: &str = "artifact-transaction-";
+
+#[derive(Serialize, Deserialize)]
+struct Snapshot {
+    path: RelativeWorkPath,
+    sha256: Option<Sha256Digest>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Intent {
+    schema_version: u32,
+    directory: String,
+    files: Vec<Snapshot>,
+    #[serde(default)]
+    masks: Vec<MaskRevision>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct MaskRevision {
+    page_id: PageId,
+    revision: u64,
+    existing: BTreeSet<String>,
+}
+
+impl MaskRevision {
+    fn owns(&self, name: &str) -> bool {
+        let prefix = format!("{}-{}-", self.page_id, self.revision);
+        let Some(rest) = name.strip_prefix(&prefix) else {
+            return false;
+        };
+        let Some(hash) = rest.get(..64) else {
+            return false;
+        };
+        hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && matches!(
+                rest.get(64..),
+                Some(
+                    "-p.png"
+                        | "-e.png"
+                        | "-u.png"
+                        | "-a.png"
+                        | "-r.png"
+                        | "-auto-p.png"
+                        | ".meta.json"
+                )
+            )
+    }
+
+    fn names(&self, root: &WorkRoot) -> ColorizerResult<BTreeSet<String>> {
+        let mut names = BTreeSet::new();
+        for entry in fs::read_dir(root.named("masks")?)? {
+            let name = entry?.file_name();
+            if let Some(name) = name.to_str().filter(|name| self.owns(name)) {
+                root.resolve(&RelativeWorkPath::new(format!("masks/{name}"))?)?;
+                names.insert(name.to_owned());
+            }
+        }
+        Ok(names)
+    }
+}
+
+fn sync_accepted(root: &WorkRoot, intent: &Intent) -> ColorizerResult<()> {
+    let mut paths: BTreeSet<_> = intent
+        .files
+        .iter()
+        .map(|file| file.path.as_str().to_owned())
+        .collect();
+    for mask in &intent.masks {
+        paths.extend(
+            mask.names(root)?
+                .into_iter()
+                .map(|name| format!("masks/{name}")),
+        );
+    }
+    let mut parents = BTreeSet::new();
+    for path in paths {
+        let path = root.resolve(&RelativeWorkPath::new(path)?)?;
+        match fs::OpenOptions::new().write(true).open(&path) {
+            Ok(file) => file.sync_all()?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+        if let Some(parent) = path.parent() {
+            parents.insert(parent.to_path_buf());
+        }
+    }
+    for parent in parents {
+        sync_directory(&parent)?;
+    }
+    Ok(())
+}
+
+fn mutable_path(path: &RelativeWorkPath) -> bool {
+    matches!(
+        path.as_str(),
+        "project.json"
+            | "project.intent.json"
+            | "color-bible.json"
+            | "color-memory.md"
+            | "style-lock.json"
+            | "scene-context.json"
+            | "palette-dependencies.json"
+    ) || path.as_str().split_once('/').is_some_and(|(top, _)| {
+        matches!(
+            top,
+            "masks" | "regions" | "layers" | "rendered" | "review" | "references"
+        )
+    })
+}
+
+fn sync_directory(path: &Path) -> ColorizerResult<()> {
+    #[cfg(unix)]
+    fs::File::open(path)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+fn backup_path(
+    root: &WorkRoot,
+    intent: &Intent,
+    index: usize,
+) -> ColorizerResult<std::path::PathBuf> {
+    root.resolve(&RelativeWorkPath::new(format!(
+        "{}/{index}.bak",
+        intent.directory
+    ))?)
+}
+
+fn finish(root: &WorkRoot, intent: &Intent) -> ColorizerResult<()> {
+    fs::remove_file(root.named(INTENT)?)?;
+    sync_directory(root.path())?;
+    // Once the intent is removed, only unreachable rollback copies remain.
+    if fs::remove_dir_all(root.resolve(&RelativeWorkPath::new(intent.directory.clone())?)?).is_err()
+    {
+        eprintln!(
+            "[{}] [WARNING] [state] Completed transaction backups could not be removed",
+            crate::document::now()?
+        );
+    }
+    Ok(())
+}
+
+/// Requires the caller to hold the workspace lock, just like project journal recovery.
+pub(crate) fn recover(root: &WorkRoot) -> ColorizerResult<()> {
+    let mut file = match fs::File::open(root.named(INTENT)?) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(16 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > 16 * 1024 * 1024 {
+        return Err(ColorizerError::BudgetExhausted(
+            "artifact transaction manifest".into(),
+        ));
+    }
+    let intent: Intent = serde_json::from_slice(&bytes)?;
+    let mut seen = BTreeSet::new();
+    if intent.schema_version != 1
+        || !intent.directory.starts_with(PREFIX)
+        || intent.directory.contains(['/', '\\'])
+        || intent.files.is_empty()
+    {
+        return Err(ColorizerError::Validation(
+            "invalid artifact transaction".into(),
+        ));
+    }
+    // Validate every backup before restoring any accepted artifact.
+    for (index, snapshot) in intent.files.iter().enumerate() {
+        if !mutable_path(&snapshot.path) || !seen.insert(snapshot.path.as_str()) {
+            return Err(ColorizerError::Validation(
+                "invalid transaction destination".into(),
+            ));
+        }
+        root.resolve(&snapshot.path)?;
+        if let Some(expected) = &snapshot.sha256 {
+            let backup = backup_path(root, &intent, index)?;
+            if Sha256Digest::from_file(backup)? != *expected {
+                return Err(ColorizerError::DigestMismatch(
+                    "artifact transaction backup".into(),
+                ));
+            }
+        }
+    }
+    if !seen.contains("project.json") || !seen.contains("project.intent.json") {
+        return Err(ColorizerError::Validation(
+            "transaction omits project journal".into(),
+        ));
+    }
+    let mut mask_cleanup = Vec::new();
+    for mask in &intent.masks {
+        if mask.revision == 0 || mask.existing.iter().any(|name| !mask.owns(name)) {
+            return Err(ColorizerError::Validation(
+                "invalid transaction mask namespace".into(),
+            ));
+        }
+        mask_cleanup.extend(
+            mask.names(root)?
+                .difference(&mask.existing)
+                .map(|name| RelativeWorkPath::new(format!("masks/{name}")))
+                .collect::<ColorizerResult<Vec<_>>>()?,
+        );
+    }
+    for (index, snapshot) in intent.files.iter().enumerate() {
+        let destination = root.resolve(&snapshot.path)?;
+        match &snapshot.sha256 {
+            Some(_) => {
+                let parent = destination
+                    .parent()
+                    .ok_or_else(|| ColorizerError::InvalidPath("transaction parent".into()))?;
+                let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+                let mut backup = fs::File::open(backup_path(root, &intent, index)?)?;
+                std::io::copy(&mut backup, &mut staged)?;
+                staged.flush()?;
+                staged.as_file().sync_all()?;
+                staged.persist(&destination).map_err(|error| error.error)?;
+                sync_directory(parent)?;
+            }
+            None => match fs::remove_file(&destination) {
+                Ok(()) => sync_directory(destination.parent().unwrap_or(root.path()))?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error.into()),
+            },
+        }
+    }
+    for relative in mask_cleanup {
+        fs::remove_file(root.resolve(&relative)?)?;
+    }
+    if !intent.masks.is_empty() {
+        sync_directory(&root.named("masks")?)?;
+    }
+    finish(root, &intent)
+}
+
+/// Keep mutable pointers and project state together on errors or process interruption.
+/// Call after loading the project and hold `lock` until this function returns.
+/// Revision-addressed immutable artifacts can be written directly; list every mutable
+/// destination in `paths`. A failed transaction preserves the prior accepted state.
+pub fn with_artifact_transaction<T>(
+    root: &WorkRoot,
+    lock: &WorkspaceLock,
+    paths: &[RelativeWorkPath],
+    action: impl FnOnce() -> ColorizerResult<T>,
+) -> ColorizerResult<T> {
+    transaction(root, lock, paths, &[], action)
+}
+
+/// Also remove unpublished generated mask files when an operation is rolled back.
+/// Only the declared page/revision namespaces and known generated suffixes are owned.
+pub fn with_mask_artifact_transaction<T>(
+    root: &WorkRoot,
+    lock: &WorkspaceLock,
+    paths: &[RelativeWorkPath],
+    revisions: &[(PageId, u64)],
+    action: impl FnOnce() -> ColorizerResult<T>,
+) -> ColorizerResult<T> {
+    transaction(root, lock, paths, revisions, action)
+}
+
+fn transaction<T>(
+    root: &WorkRoot,
+    lock: &WorkspaceLock,
+    paths: &[RelativeWorkPath],
+    revisions: &[(PageId, u64)],
+    action: impl FnOnce() -> ColorizerResult<T>,
+) -> ColorizerResult<T> {
+    root.validate_lock(lock)?;
+    if root.named(INTENT)?.exists() {
+        return Err(ColorizerError::Conflict(
+            "unfinished artifact transaction; reload the project".into(),
+        ));
+    }
+    let mut unique = BTreeSet::new();
+    let mut paths = paths.to_vec();
+    paths.extend([
+        RelativeWorkPath::new("project.json")?,
+        RelativeWorkPath::new("project.intent.json")?,
+    ]);
+    paths.retain(|path| unique.insert(path.as_str().to_owned()));
+    let staging = tempfile::Builder::new()
+        .prefix(PREFIX)
+        .tempdir_in(root.path())?;
+    let directory = staging
+        .path()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| ColorizerError::InvalidPath("transaction directory".into()))?
+        .to_owned();
+    let mut intent = Intent {
+        schema_version: 1,
+        directory,
+        files: Vec::new(),
+        masks: Vec::new(),
+    };
+    for (page_id, revision) in revisions {
+        let mut mask = MaskRevision {
+            page_id: page_id.clone(),
+            revision: *revision,
+            existing: BTreeSet::new(),
+        };
+        mask.existing = mask.names(root)?;
+        for name in &mask.existing {
+            let path = format!("masks/{name}");
+            if unique.insert(path.clone()) {
+                paths.push(RelativeWorkPath::new(path)?);
+            }
+        }
+        intent.masks.push(mask);
+    }
+    for (index, relative) in paths.into_iter().enumerate() {
+        if !mutable_path(&relative) {
+            return Err(ColorizerError::InvalidPath(
+                "transaction cannot replace immutable source or control files".into(),
+            ));
+        }
+        let path = root.resolve(&relative)?;
+        let hash = match fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {
+                let backup = staging.path().join(format!("{index}.bak"));
+                let mut source = fs::File::open(&path)?;
+                let mut saved = fs::File::create_new(&backup)?;
+                std::io::copy(&mut source, &mut saved)?;
+                saved.sync_all()?;
+                Some(Sha256Digest::from_file(backup)?)
+            }
+            Ok(_) => {
+                return Err(ColorizerError::InvalidPath(
+                    "transaction destination is not a file".into(),
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        intent.files.push(Snapshot {
+            path: relative,
+            sha256: hash,
+        });
+    }
+    sync_directory(staging.path())?;
+    let intent_bytes = serde_json::to_vec(&intent)?;
+    let intent_path = root.named(INTENT)?;
+    let retained = staging.keep();
+    if let Err(error) = crate::journal::atomic_write(&intent_path, &intent_bytes) {
+        // Directory sync can fail after publication; never discard live recovery data.
+        if matches!(intent_path.try_exists(), Ok(false)) {
+            let _ = fs::remove_dir_all(retained);
+        }
+        return Err(error);
+    }
+    let result = (|| {
+        // Old failed versions may have left uncommitted next-revision metadata.
+        // Preserve it in backups, then regenerate only this owned mask namespace.
+        for mask in &intent.masks {
+            for name in &mask.existing {
+                fs::remove_file(root.resolve(&RelativeWorkPath::new(format!("masks/{name}"))?)?)?;
+            }
+        }
+        let value = action()?;
+        sync_accepted(root, &intent)?;
+        Ok(value)
+    })();
+    match result {
+        Ok(value) => {
+            finish(root, &intent)?;
+            Ok(value)
+        }
+        Err(error) => match recover(root) {
+            Ok(()) => Err(error),
+            Err(recovery) => Err(ColorizerError::Conflict(format!(
+                "command failed ({error}); rollback requires recovery ({recovery})"
+            ))),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_transaction_restores_existing_files_and_removes_new_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = WorkRoot::create(temp.path()).unwrap();
+        let lock = root.lock().unwrap();
+        let current = RelativeWorkPath::new("rendered/page.png").unwrap();
+        let new = RelativeWorkPath::new("layers/page.json").unwrap();
+        fs::write(root.resolve(&current).unwrap(), b"approved").unwrap();
+        fs::write(root.named("project.json").unwrap(), b"prior project").unwrap();
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = with_artifact_transaction(
+                &root,
+                &lock,
+                &[current.clone(), new.clone()],
+                || -> ColorizerResult<()> {
+                    fs::write(root.resolve(&current)?, b"partial")?;
+                    fs::write(root.resolve(&new)?, b"new layer")?;
+                    fs::write(root.named("project.json")?, b"next project")?;
+                    fs::write(
+                        root.named("project.intent.json")?,
+                        b"unfinished project intent",
+                    )?;
+                    panic!("simulated interruption before completion");
+                },
+            );
+        }));
+        assert!(interrupted.is_err());
+        assert!(root.named(INTENT).unwrap().exists());
+        recover(&root).unwrap();
+        assert_eq!(
+            fs::read(root.resolve(&current).unwrap()).unwrap(),
+            b"approved"
+        );
+        assert_eq!(
+            fs::read(root.named("project.json").unwrap()).unwrap(),
+            b"prior project"
+        );
+        assert!(!root.resolve(&new).unwrap().exists());
+        assert!(!root.named("project.intent.json").unwrap().exists());
+        assert!(!root.named(INTENT).unwrap().exists());
+        assert!(
+            !fs::read_dir(root.path()).unwrap().any(|e| e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(PREFIX))
+        );
+    }
+
+    #[test]
+    fn completed_transaction_survives_recovery_and_cannot_touch_originals() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = WorkRoot::create(temp.path()).unwrap();
+        let lock = root.lock().unwrap();
+        let relative = RelativeWorkPath::new("rendered/page.png").unwrap();
+        with_artifact_transaction(&root, &lock, std::slice::from_ref(&relative), || {
+            fs::write(root.resolve(&relative)?, b"completed")?;
+            Ok(())
+        })
+        .unwrap();
+        recover(&root).unwrap();
+        assert_eq!(
+            fs::read(root.resolve(&relative).unwrap()).unwrap(),
+            b"completed"
+        );
+        let result: ColorizerResult<()> = with_artifact_transaction(
+            &root,
+            &lock,
+            &[RelativeWorkPath::new("originals/page.png").unwrap()],
+            || panic!("immutable source must be rejected before the action"),
+        );
+        assert!(matches!(result, Err(ColorizerError::InvalidPath(_))));
+    }
+}

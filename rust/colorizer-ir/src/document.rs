@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub const SCHEMA_VERSION: u32 = 1;
-/// PDF imports at this geometry version record whether the original page has a crop box.
-pub const PDF_GEOMETRY_VERSION: u32 = 2;
+/// PDF geometry records the effective crop and normalizes UserUnit coordinates to PDF points.
+pub const PDF_GEOMETRY_VERSION: u32 = 3;
 
 pub(crate) const fn default_schema_version() -> u32 {
     SCHEMA_VERSION

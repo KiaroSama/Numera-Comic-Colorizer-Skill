@@ -220,7 +220,7 @@ pub(crate) fn read_history(
     }
     Ok(history)
 }
-pub(crate) fn validate_job_source(
+pub(crate) fn validate_job_inputs(
     root: &WorkRoot,
     project: &Project,
     job: &RenderJobRequest,
@@ -247,7 +247,42 @@ pub(crate) fn validate_job_source(
             "{reason}: {}: {error}",
             page.page_id
         ))),
+    }?;
+    validate_job_references(root, job)
+}
+
+pub(crate) fn validate_job_references(
+    root: &WorkRoot,
+    job: &RenderJobRequest,
+) -> ColorizerResult<()> {
+    for reference in &job.references {
+        let reason = "reference integrity check failed";
+        let digest = root
+            .resolve(&reference.relpath)
+            .and_then(Sha256Digest::from_file);
+        match digest {
+            Ok(actual) if actual == reference.sha256 => (),
+            Ok(_) => {
+                return Err(ColorizerError::DigestMismatch(format!(
+                    "{reason}: {}",
+                    reference.ref_id
+                )));
+            }
+            Err(ColorizerError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(ColorizerError::MissingArtifact(format!(
+                    "{reason}: {} is missing",
+                    reference.ref_id
+                )));
+            }
+            Err(error) => {
+                return Err(ColorizerError::Conflict(format!(
+                    "{reason}: {}: {error}",
+                    reference.ref_id
+                )));
+            }
+        }
     }
+    Ok(())
 }
 
 pub(crate) fn stale_job_context(
@@ -319,7 +354,7 @@ pub fn begin_attempt(
     let _lock = root.lock()?;
     let project = load_project_unlocked(root)?;
     let job = read_request(root, job_id)?;
-    validate_job_source(root, &project, &job)?;
+    validate_job_inputs(root, &project, &job)?;
     if let Some((_, error)) = stale_job_context(&project, &job) {
         return Err(error);
     }

@@ -100,7 +100,9 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
         | Palette::Lock { project, .. }
         | Palette::Revise { project, .. } => project,
     };
-    let (root, mut p) = project(project_path)?;
+    let root = open(project_path)?;
+    let lock = root.lock()?;
+    let mut p = load_project_unlocked(&root)?;
     let bank: ReferenceBankFile =
         optional(&path(&root, "references/bank.json")?)?.unwrap_or_default();
     if let Palette::Propose { file, .. } = action {
@@ -164,10 +166,26 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
         }
         Palette::Propose { .. } => return Err(invalid("unexpected palette action")),
     };
-    style_scene(&root, &mut p)?;
-    save(&root, &bible)?;
-    let p = commit_project(&root, &p)?;
-    Ok(json!({"palette":bible,"project_revision":p.revision,"affected":affected}))
+    let paths = palette_paths(bible.revision)?;
+    with_artifact_transaction(&root, &lock, &paths, || {
+        style_scene(&root, &mut p)?;
+        save(&root, &bible)?;
+        let p = commit_project_with_lock(&root, &p, &lock)?;
+        Ok(json!({"palette":bible,"project_revision":p.revision,"affected":affected}))
+    })
+}
+
+fn palette_paths(revision: u64) -> ColorizerResult<Vec<RelativeWorkPath>> {
+    [
+        PALETTE.to_owned(),
+        "color-memory.md".into(),
+        "style-lock.json".into(),
+        "scene-context.json".into(),
+        format!("references/palette-{revision}.json"),
+    ]
+    .into_iter()
+    .map(RelativeWorkPath::new)
+    .collect()
 }
 
 pub(crate) fn recolor(
@@ -176,12 +194,17 @@ pub(crate) fn recolor(
     state: &str,
     revision: u64,
 ) -> ColorizerResult<Value> {
-    let (root, mut p) = project(project_path)?;
+    let root = open(project_path)?;
+    let lock = root.lock()?;
+    let mut p = load_project_unlocked(&root)?;
     let old: ColorBible = read(&path(&root, PALETTE)?)?;
     let new: ColorBible = read(&path(&root, format!("references/palette-{revision}.json"))?)?;
     let deps: Vec<PaletteDependency> = optional(&path(&root, DEPENDENCIES)?)?.unwrap_or_default();
     let affected = revise_character_palette(&mut p, &old, &new, character, state, &deps)?;
-    save(&root, &new)?;
-    commit_project(&root, &p)?;
-    Ok(json!({"palette_revision":new.revision,"affected":affected}))
+    let paths = palette_paths(new.revision)?;
+    with_artifact_transaction(&root, &lock, &paths, || {
+        save(&root, &new)?;
+        commit_project_with_lock(&root, &p, &lock)?;
+        Ok(json!({"palette_revision":new.revision,"affected":affected}))
+    })
 }
