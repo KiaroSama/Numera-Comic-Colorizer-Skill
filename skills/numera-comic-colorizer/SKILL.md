@@ -1,6 +1,6 @@
 ---
 name: numera-comic-colorizer
-description: Use when colorizing a black-and-white comic, manga, or webtoon; researching character colors; recoloring a costume across pages; or reviewing, repairing, and exporting a colorization while preserving the original ink, text, and screentones.
+description: Use when colorizing black-and-white manga, manhwa, manhua, or comics; researching character colors; recoloring a costume across pages; or reviewing, repairing, and exporting a colorization while preserving the original ink, text, and screentones.
 license: GPL-3.0-or-later
 compatibility: Requires the portable numera-comic-colorizer binary on Windows or Linux (x64 or arm64). A compatible host image tool is optional; local color proposals work offline.
 ---

@@ -2,7 +2,7 @@
   "name": "numera-comic-colorizer",
   "displayName": "Numera Comic Colorizer",
   "version": "1.0.0",
-  "description": "Colorize comics and manga with a source-preserving Rust toolkit and a host image tool or local color proposals. Review color continuity and verify lossless output before export.",
+  "description": "Colorize manga, manhwa, manhua, and comics with a source-preserving Rust toolkit and a host image tool or local color proposals. Review color continuity and verify lossless output before export.",
   "author": {
     "name": "KiaroSama",
     "url": "https://github.com/KiaroSama",
@@ -12,8 +12,10 @@
   "repository": "https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill",
   "license": "GPL-3.0-or-later",
   "keywords": [
-    "comics",
     "manga",
+    "manhwa",
+    "manhua",
+    "comics",
     "colorization",
     "color-palette",
     "preservation",
@@ -24,8 +26,8 @@
   "commands": "./commands/",
   "interface": {
     "displayName": "Numera Comic Colorizer",
-    "shortDescription": "Colorize comics while preserving the source art.",
-    "longDescription": "Colorize comics and manga with a source-preserving Rust toolkit and a host image tool or local color proposals. Review color continuity and verify lossless output before export.",
+    "shortDescription": "Colorize manga, manhwa, manhua, and comics while preserving source art.",
+    "longDescription": "Colorize manga, manhwa, manhua, and comics with a source-preserving Rust toolkit and a host image tool or local color proposals. Review color continuity and verify lossless output before export.",
     "developerName": "KiaroSama",
     "category": "Productivity",
     "capabilities": [

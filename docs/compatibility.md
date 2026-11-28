@@ -17,7 +17,9 @@ The source workspace pins Rust `1.100.1` and uses edition `2024` with Cargo reso
 
 The workspace locks `wgpu` at `30.0.2` and enables DX12 and Vulkan. `--device auto` prefers an available hardware GPU and reports why it falls back to CPU. A software adapter does not count as hardware acceleration. `--device gpu` fails if the program cannot initialize a hardware adapter; `--device cpu` requests the CPU implementation without probing for a GPU. The default GPU tile budget is 512 MiB; it does not cap whole-process memory. See [performance](performance.md) for the measured DX12 run and [known limitations](known-limitations.md) for hardware checks still open.
 
-## Comic formats
+## Supported formats
+
+Import and export support black-and-white and mixed-color manga, manhwa, manhua, and comics in these formats:
 
 | Direction | Formats |
 | --- | --- |

@@ -1,5 +1,5 @@
 ---
-description: Colorize a comic or manga while preserving its source art.
+description: Colorize manga, manhwa, manhua, or comics while preserving source art.
 argument-hint: '<input> [output location and format]'
 ---
 

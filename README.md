@@ -2,7 +2,7 @@
 
 # Numera Comic Colorizer Skill
 
-Colorize comics and manga while preserving the original ink, text, and screentones.
+Colorize manga, manhwa, manhua, and comics while preserving the original ink, text, and screentones.
 
 [![CI status](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/ci.yml/badge.svg?branch=main)](.github/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/KiaroSama/Numera-Comic-Colorizer-Skill?style=flat-square&color=2563eb)](LICENSE)
@@ -15,6 +15,7 @@ Colorize comics and manga while preserving the original ink, text, and screenton
 [![English documentation](https://img.shields.io/badge/docs-English-0284c7)](docs/specification.md)
 [![Repository size](https://img.shields.io/github/repo-size/KiaroSama/Numera-Comic-Colorizer-Skill?style=flat-square&color=ca8a04)](#workspace-layout)
 [![Pure Rust and wgpu](https://img.shields.io/badge/runtime-pure%20Rust%20%7C%20wgpu-059669)](#architecture)
+[![Manga, manhwa, manhua, and comics](https://img.shields.io/badge/scope-manga%20%7C%20manhwa%20%7C%20manhua%20%7C%20comics-e11d48)](#overview)
 [![Six stages and seven roles](https://img.shields.io/badge/workflow-6%20stages%20%7C%207%20roles-7c3aed)](skills/numera-comic-colorizer/references/multi-agent-workflow.md)
 [![Signed release archives](https://img.shields.io/badge/releases-signed%20archives-b45309)](#releases-and-tags)
 [![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)
@@ -23,7 +24,7 @@ Colorize comics and manga while preserving the original ink, text, and screenton
 
 ## Overview
 
-Import a comic, identify the character colors and areas that may change, then compose the colors over the original pages. The CLI keeps the source bytes and decoded pages intact. It checks protected pixels against the original and blocks final export if required machine checks or visual reviews fail.
+Import a manga, manhwa, manhua, or comic chapter, identify the character colors and areas that may change, then compose the colors over the original pages. The CLI keeps the source bytes and decoded pages intact. It checks protected pixels against the original and blocks final export if required machine checks or visual reviews fail.
 
 The Rust CLI runs offline. It can use local color proposals or files returned by an image tool available to your agent host. Only the host makes external calls. The CLI does not need credentials or a specific provider. See the [skill](skills/numera-comic-colorizer/SKILL.md) for the review and delivery workflow.
 

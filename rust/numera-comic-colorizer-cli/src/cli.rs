@@ -5,7 +5,7 @@ use std::path::PathBuf;
 #[command(
     name = "numera-comic-colorizer",
     version,
-    about = "Colorize comics while preserving source artwork."
+    about = "Colorize manga, manhwa, manhua, and comics while preserving source artwork."
 )]
 pub struct Cli {
     #[arg(long, global = true)]

@@ -1,6 +1,6 @@
 # Architecture overview
 
-Numera Comic Colorizer Skill splits deterministic image processing from external tool invocation. The Rust workspace prepares inputs, maintains reference and palette memory, enforces protection masks, composites color fields, verifies outputs, and writes final packages. The host agent reads prepared jobs, invokes whichever image or web search tools it has, retrieves original output bytes into the workspace, and writes a normalized result manifest.
+Numera Comic Colorizer Skill splits deterministic image processing for manga, manhwa, manhua, and comics from external tool invocation. The Rust workspace prepares inputs, maintains reference and palette memory, enforces protection masks, composites color fields, verifies outputs, and writes final packages. The host agent reads prepared jobs, invokes whichever image or web search tools it has, retrieves original output bytes into the workspace, and writes a normalized result manifest.
 
 ## Crate boundaries and acyclic dependencies
 
@@ -11,8 +11,8 @@ Numera Comic Colorizer Skill splits deterministic image processing from external
 | `colorizer-io` | `colorizer-ir` |
 | `colorizer-vision` | `colorizer-ir`, `colorcore-rs` |
 | `colorizer-gpu` | `colorcore-rs` |
-| `colorizer-host` | `colorizer-ir`, `colorizer-io` |
-| `colorizer-review` | `colorizer-ir`, `colorizer-io`, `colorizer-vision`, `colorcore-rs` |
+| `colorizer-host` | `colorizer-ir` |
+| `colorizer-review` | `colorizer-ir`, `colorcore-rs` |
 | `colorizer-install` | None |
 | `numera-comic-colorizer-cli` | All eight library crates |
 | `xtask` | All eight library crates |

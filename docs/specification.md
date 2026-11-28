@@ -1,6 +1,6 @@
 # Numera Comic Colorizer Skill specification
 
-Numera Comic Colorizer Skill (`numera-comic-colorizer` / `numera-comic-colorizer.exe`) is a pure Rust comic and manga colorization toolkit delivered as an agent skill in five plugin distributions (`plugin.json`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `.cursor-plugin/plugin.json`, `.antigravity-plugin/plugin.json`) plus `.agents/plugins/marketplace.json`.
+Numera Comic Colorizer Skill (`numera-comic-colorizer` / `numera-comic-colorizer.exe`) is a pure Rust colorization toolkit for manga, manhwa, manhua, and comics, delivered as an agent skill in five plugin distributions (`plugin.json`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `.cursor-plugin/plugin.json`, `.antigravity-plugin/plugin.json`) plus `.agents/plugins/marketplace.json`.
 
 - Repository: `https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill`
 - License: `GPL-3.0-or-later`
