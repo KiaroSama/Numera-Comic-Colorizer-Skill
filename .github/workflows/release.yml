@@ -48,23 +48,29 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust 1.100.1
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
         shell: bash
         run: |
           set -euo pipefail
-          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target "${{ matrix.target }}"
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target "$MATRIX_TARGET"
           rustup default 1.100.1
       - name: Verify, test, and build release binary
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          MATRIX_TARGET: ${{ matrix.target }}
+          MATRIX_PLATFORM: ${{ matrix.platform }}
+          MATRIX_BIN: ${{ matrix.bin }}
         shell: bash
         run: |
           set -euo pipefail
           cargo test --workspace --locked
-          cargo build --release --locked -p numera-comic-colorizer-cli --target "${{ matrix.target }}"
-          TAG="${{ inputs.tag || github.ref_name }}"
-          VER="${TAG#v}"
+          cargo build --release --locked -p numera-comic-colorizer-cli --target "$MATRIX_TARGET"
+          VER="${RELEASE_TAG#v}"
           cargo run --locked -p xtask -- package \
-            --target "${{ matrix.platform }}" \
+            --target "$MATRIX_PLATFORM" \
             --version "$VER" \
-            --binary "target/${{ matrix.target }}/release/${{ matrix.bin }}" \
+            --binary "target/${MATRIX_TARGET}/release/${MATRIX_BIN}" \
             --out-dir dist
       - name: Upload unsigned staging package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -96,6 +102,7 @@ jobs:
           merge-multiple: true
       - name: Sign archives and checksums via numera-signing
         env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           NUMERA_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.NUMERA_SIGNING_PRIVATE_KEY_PEM }}
           NUMERA_SIGNING_PFX_BASE64: ${{ secrets.NUMERA_SIGNING_PFX_BASE64 }}
           NUMERA_SIGNING_PASSWORD: ${{ secrets.NUMERA_SIGNING_PASSWORD }}
@@ -120,8 +127,7 @@ jobs:
           cp "$CERT" dist/publisher-cert.pem
           cp docs/signing/publisher.json dist/publisher.json
 
-          TAG="${{ inputs.tag || github.ref_name }}"
-          VER="${TAG#v}"
+          VER="${RELEASE_TAG#v}"
           (
             cd dist
             rm -f SHA256SUMS SHA256SUMS.sig
@@ -144,17 +150,17 @@ jobs:
       - name: Create or update GitHub Release with signed artifacts
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         shell: bash
         run: |
           set -euo pipefail
-          TAG="${{ inputs.tag || github.ref_name }}"
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$TAG" \
+          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" \
               --repo "$GITHUB_REPOSITORY" \
-              --title "Numera Comic Colorizer Skill ${TAG}" \
+              --title "Numera Comic Colorizer Skill ${RELEASE_TAG}" \
               --generate-notes
           fi
-          gh release upload "$TAG" \
+          gh release upload "$RELEASE_TAG" \
             dist/*.zip dist/*.sha256 dist/*.zip.sig \
             dist/SHA256SUMS dist/SHA256SUMS.sig \
             dist/publisher-key.pem dist/publisher-cert.pem dist/publisher.json \

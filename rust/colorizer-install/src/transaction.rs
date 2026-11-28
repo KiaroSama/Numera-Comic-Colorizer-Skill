@@ -73,14 +73,50 @@ impl Journal {
     }
 }
 
+fn private_lock_dir(root: &Path) -> InstallResult<PathBuf> {
+    let dir = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .map(|base| base.join("numera-comic-colorizer").join("locks"))
+    } else {
+        std::env::var_os("XDG_STATE_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|home| PathBuf::from(home).join(".local").join("state"))
+            })
+            .map(|base| base.join("numera-comic-colorizer").join("locks"))
+    };
+    let dir = match dir {
+        Some(path) => path,
+        None => root
+            .ancestors()
+            .skip(1)
+            .find(|p| p.is_dir())
+            .map(Path::to_path_buf)
+            .ok_or_else(|| InstallError::UnsafePath(root.to_path_buf()))?,
+    };
+    fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(dir)
+}
+
 pub(crate) fn lock(root: &Path) -> InstallResult<File> {
     let key = if cfg!(windows) {
         root.to_string_lossy().to_uppercase()
     } else {
         root.to_string_lossy().into_owned()
     };
-    // Keep the inode stable across processes; the OS releases its lock on exit.
-    let path = std::env::temp_dir().join(format!(
+    // Keep the lockfile in a user-private directory rather than shared temp space.
+    let dir = private_lock_dir(root)?;
+    let path = dir.join(format!(
         "{OWNERSHIP_MARKER}-{}.lock",
         digest(key.as_bytes())
     ));

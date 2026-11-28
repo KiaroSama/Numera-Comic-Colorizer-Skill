@@ -76,4 +76,4 @@ jobs:
           tar -xzf "$TMP_DIR/cargo-deny.tar.gz" -C "$TMP_DIR"
           DENY_BIN="$(find "$TMP_DIR" -type f -name cargo-deny | head -n 1)"
           chmod +x "$DENY_BIN"
-          "$DENY_BIN" check --locked
+          "$DENY_BIN" --locked check

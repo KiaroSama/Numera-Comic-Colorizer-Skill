@@ -10,7 +10,7 @@ updates:
     cooldown:
       default-days: 7
     rebase-strategy: "auto"
-    versioning-strategy: "increase"
+    versioning-strategy: "auto"
     open-pull-requests-limit: 5
     commit-message:
       prefix: "build(deps)"
