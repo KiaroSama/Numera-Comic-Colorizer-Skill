@@ -1,0 +1,84 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+early_access: false
+enable_free_tier: true
+
+reviews:
+  profile: assertive
+  request_changes_workflow: false
+  high_level_summary: true
+  high_level_summary_in_walkthrough: true
+  poem: false
+  review_status: true
+  review_details: true
+  collapse_walkthrough: false
+  sequence_diagrams: true
+  changed_files_summary: true
+  assess_linked_issues: true
+  related_issues: true
+  related_prs: true
+  suggested_labels: true
+  auto_apply_labels: false
+  suggested_reviewers: false
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+    drafts: false
+    base_branches:
+      - main
+  finishing_touches:
+    docstrings:
+      enabled: false
+    unit_tests:
+      enabled: false
+  path_filters:
+    - "!target/**"
+    - "!bin/**"
+    - "!work/**"
+    - "!dist/**"
+    - "!Cargo.lock"
+  path_instructions:
+    - path: "rust/**/*.rs"
+      instructions: |
+        Verify zero unsafe code, zero unwrap/expect in non-test production code,
+        strict preservation of protected source pixels (zero changed protected samples),
+        pure Rust offline boundary (no HTTP/TLS/network/provider crates), and files kept under 800 lines.
+    - path: "xtask/**/*.rs"
+      instructions: |
+        Verify pure Rust packaging, strict schema/manifest checks, and honest offline vs live evaluation reporting.
+    - path: ".github/workflows/*.yml"
+      instructions: |
+        Verify least-privilege permissions, full-SHA pinned actions, non-skipped Gitleaks push execution,
+        and 4-target matrix (Windows x64/arm64, Linux x64/arm64; no macOS, no 32-bit).
+  tools:
+    clippy:
+      enabled: true
+    gitleaks:
+      enabled: true
+    actionlint:
+      enabled: true
+    yamllint:
+      enabled: true
+    markdownlint:
+      enabled: true
+    semgrep:
+      enabled: true
+    github-checks:
+      enabled: true
+      timeout_ms: 90000
+
+chat:
+  auto_reply: true
+
+knowledge_base:
+  opt_out: false
+  web_search:
+    enabled: true
+  code_guidelines:
+    enabled: true
+  learnings:
+    scope: auto
+  issues:
+    scope: auto
+  pull_requests:
+    scope: auto

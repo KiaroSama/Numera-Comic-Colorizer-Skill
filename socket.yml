@@ -1,0 +1,18 @@
+version: 2
+projectIgnorePaths:
+  - "target"
+  - "bin"
+  - "work"
+  - "dist"
+issueRules:
+  malware: error
+  criticalCVE: error
+  gptSecurity: warn
+  installScripts: warn
+  shellAccess: warn
+  networkAccess: warn
+  obfuscatedFile: error
+  unmaintained: warn
+  troll: error
+  typosquat: error
+  telemetry: warn

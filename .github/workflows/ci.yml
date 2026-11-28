@@ -51,13 +51,85 @@ jobs:
               fi
             done
           done
-      - name: Run pure Rust xtask verification and dependency report
+      - name: Run pure Rust xtask verification, dependency report, and licenses
         shell: bash
         run: |
           set -euo pipefail
           cargo run --locked -p xtask -- verify
-          cargo run --locked -p xtask -- dependency-report
-          cargo run --locked -p xtask -- evaluate --offline
+          cargo run --locked -p xtask -- dependency-report >/dev/null
+          cargo run --locked -p xtask -- licenses >/dev/null
+
+  lint_and_docs:
+    name: Format, Clippy & Rustdoc
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust 1.100.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          rustup default 1.100.1
+      - name: Check formatting
+        shell: bash
+        run: cargo fmt --all --check
+      - name: Lint workspace with warnings denied
+        shell: bash
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Build workspace documentation with warnings denied
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        shell: bash
+        run: cargo doc --workspace --no-deps --locked
+
+  acceptance_matrix:
+    name: Offline acceptance matrix (A01-A39)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust 1.100.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+      - name: Run offline evaluation and verify counts
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPORT="$(cargo run --locked -p xtask -- evaluate --offline)"
+          printf '%s\n' "$REPORT" | jq -e '(.cases | length) == 39 and (.counts.pass >= 38) and ((.counts.fail // 0) == 0)' >/dev/null
+          printf '%s\n' "$REPORT" | jq '.counts'
+
+  integrity:
+    name: Schema, Manifest & Signing Integrity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate JSON schemas, manifests, QA policy, and publisher signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in plugin.json .claude-plugin/plugin.json .codex-plugin/plugin.json .cursor-plugin/plugin.json .antigravity-plugin/plugin.json .agents/plugins/marketplace.json config/qa-policy.json docs/signing/publisher.json tests/fixtures/manifest.json schemas/*.schema.json; do
+            jq empty "$f"
+          done
+          jq -e '(.defects | length) == 15 and (.thresholds.max_protected_changed_pixels.value == 0)' config/qa-policy.json >/dev/null
+          jq -e '(.cases | length) == 39' tests/fixtures/manifest.json >/dev/null
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          jq -r '.public_key_pem' docs/signing/publisher.json > "$WORK/pub.pem"
+          jq -r '.certificate_pem' docs/signing/publisher.json > "$WORK/cert.pem"
+          openssl pkey -pubin -in "$WORK/pub.pem" -pubcheck -noout
+          openssl x509 -in "$WORK/cert.pem" -noout -subject -dates
 
   workspace:
     name: Rust workspace (${{ matrix.platform }})
@@ -103,11 +175,20 @@ jobs:
       - name: Test workspace
         shell: bash
         run: cargo test --workspace --locked
-      - name: Build and smoke-test release binary
+      - name: Build, package, and smoke-test release binary
         shell: bash
         run: |
           set -euo pipefail
           cargo build --release --locked -p numera-comic-colorizer-cli --target "${{ matrix.target }}"
           mkdir -p bin
           cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "bin/${{ matrix.bin }}"
+          "./bin/${{ matrix.bin }}" --help >/dev/null
           "./bin/${{ matrix.bin }}" doctor --json
+          cargo run --locked -p xtask -- package \
+            --target "${{ matrix.platform }}" \
+            --version "1.0" \
+            --binary "bin/${{ matrix.bin }}" \
+            --out-dir dist-smoke
+          test -f "dist-smoke/numera-comic-colorizer-1.0-${{ matrix.platform }}.zip"
+          test -f "dist-smoke/numera-comic-colorizer-1.0-${{ matrix.platform }}.zip.sha256"
+          rm -rf dist-smoke

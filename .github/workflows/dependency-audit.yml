@@ -1,0 +1,79 @@
+name: Dependency Audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 5 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependency-audit-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cargo_audit:
+    name: RustSec vulnerability audit (cargo-audit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run pinned cargo-audit against Cargo.lock
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="0.23.0"
+          EXPECTED_SHA256="4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811"
+          URL="https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv${VERSION}/cargo-audit-x86_64-unknown-linux-musl-v${VERSION}.tgz"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          curl -fsSL "$URL" -o "$TMP_DIR/cargo-audit.tgz"
+          ACTUAL_SHA256="$(sha256sum "$TMP_DIR/cargo-audit.tgz" | awk '{print $1}')"
+          if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "[ERROR] cargo-audit archive SHA-256 mismatch: $ACTUAL_SHA256" >&2
+            exit 1
+          fi
+          tar -xzf "$TMP_DIR/cargo-audit.tgz" -C "$TMP_DIR"
+          AUDIT_BIN="$(find "$TMP_DIR" -type f -name cargo-audit | head -n 1)"
+          chmod +x "$AUDIT_BIN"
+          "$AUDIT_BIN" audit --deny warnings
+
+  cargo_deny:
+    name: License & ban policy audit (cargo-deny)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust 1.100.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+      - name: Run pinned cargo-deny against deny.toml
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="0.22.2"
+          EXPECTED_SHA256="9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf"
+          URL="https://github.com/EmbarkStudios/cargo-deny/releases/download/${VERSION}/cargo-deny-${VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          curl -fsSL "$URL" -o "$TMP_DIR/cargo-deny.tar.gz"
+          ACTUAL_SHA256="$(sha256sum "$TMP_DIR/cargo-deny.tar.gz" | awk '{print $1}')"
+          if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "[ERROR] cargo-deny archive SHA-256 mismatch: $ACTUAL_SHA256" >&2
+            exit 1
+          fi
+          tar -xzf "$TMP_DIR/cargo-deny.tar.gz" -C "$TMP_DIR"
+          DENY_BIN="$(find "$TMP_DIR" -type f -name cargo-deny | head -n 1)"
+          chmod +x "$DENY_BIN"
+          "$DENY_BIN" check --locked
