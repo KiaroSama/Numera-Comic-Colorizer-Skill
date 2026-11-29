@@ -16,7 +16,25 @@ The integrated Linux audit run passed 180 tests with zero failures and the same 
 
 The existing CI runs the new tests without changed-path filters on Linux x64/arm64 and Windows x64/arm64. Its latest PR-head jobs must also pass formatting, Clippy with warnings denied, Rustdoc with warnings denied, `xtask verify`, dependency/license reports, offline acceptance, release packaging, and the security/dependency workflows. A successful check on an earlier commit is not approval of a later head.
 
-The current Linux `doctor --json` reports CPU fallback because no hardware DX12/Vulkan GPU is available. Offline acceptance has 37 passing cases, one `pending_hardware` case (`A27`), and one `pending_live_host` case (`A22`). CPU fallback tests and synthetic host fixtures do not establish current physical-GPU or live-provider execution. The Windows/GPU/live-host results below are historical evidence from the earlier release work, not reruns performed in this audit.
+The audit Linux runner's `doctor --json` reported CPU fallback because no hardware DX12/Vulkan GPU was available. Offline acceptance had 37 passing cases, one `pending_hardware` case (`A27`), and one `pending_live_host` case (`A22`). Hosted CPU CI and synthetic host fixtures do not verify physical GPU execution or a live host route. The Windows, GPU, and live-host results below are historical; the procedures in the next two sections do not record new runs.
+
+## Opt-in GPU workstation check
+
+On a workstation with a physical DX12 or Vulkan GPU, run these commands from the matching source checkout in PowerShell 7. Use the verified release binary in `bin/` (omit `.exe` on Linux):
+
+```powershell
+& ./bin/numera-comic-colorizer.exe doctor --json
+cargo test --locked -p colorizer-gpu --test parity -- --nocapture
+```
+
+Check `compute.backend`, `compute.adapter`, and `compute.fallback_reason` in `doctor`. In the test output, record the hardware adapter, backend, and driver for each parity run. Count a backend as verified only if the test ran on that physical GPU and passed. A passing CPU fallback or software adapter does not verify hardware parity. Protected RGBA8 and RGBA16 samples must match exactly; editable samples may differ by at most one least-significant bit.
+
+## Opt-in source-bound live-host smoke
+
+1. Import a page you have permission to send to the chosen host. Prepare a full-page, source-bound job with `jobs prepare --project <path> --capabilities <path> --mode smooth-field`. Record submission intent with `jobs begin-attempt` before calling the host. Use the current source and references bound to that job.
+2. Save the host's original output bytes under `work/`. Record their SHA-256 in the job result with `is_original: true`, and ingest a successful result for that attempt. Keep the source digest and attempt receipt. Do not substitute a preview or re-encoded file.
+3. Run `compose --project <path> --mode smooth-field`, then run QA and visual review before exporting losslessly. Compare the approved render with the source at native resolution: exact width and height, no changes to protected pixels, and no redrawn line art, textures, screentones, hatching, or object shapes.
+4. Write a manifest with `project_dir` and `package` paths relative to the manifest and one `artifacts` entry per rendered page. Each entry records `path` relative to `work/`, `sha256`, `width`, and `height`. Run `cargo run --locked -p xtask -- evaluate --live-results <manifest>`. Check `local_export` and `host_ingestion` separately. Require `host_attested_ingestion` for live `A22`; it does not authenticate the provider. Redact credentials, authorization headers, and credentialed URLs before sharing evidence.
 
 ## Historical Windows workstation checks
 
@@ -53,6 +71,10 @@ The repository contains nine JSON schemas declaring Draft 2020-12, 15 QA defect 
 The GPU parity fixture used an 8 KiB tile budget. CPU and GPU preserved protected samples exactly in RGBA8 and RGBA16. Editable samples differed by at most one least-significant bit. See [performance](performance.md) for the separate debug timing run.
 
 ## GitHub Actions CI and security workflows
+
+[The Semgrep workflow](../.github/workflows/semgrep.yml) pins `semgrep/semgrep:1.187.0@sha256:0c8dfa7aa1ca8c50233ec9110e8cd88d139dedd603d56507493f74c6f4b3e062`. The digest identifies the multi-architecture OCI manifest index published for that tag (verified against Docker Hub on 2026-11-29).
+
+To refresh the pin, query the [Docker Hub tag metadata](https://hub.docker.com/v2/repositories/semgrep/semgrep/tags/1.187.0) for the intended version. Use the top-level index digest, not an individual platform digest. Update the tag and digest together, then confirm that Semgrep CI, including SARIF upload, passes on the updated commit.
 
 Commit `3d17df1f3cd9172f877cdcd38e95e8f2a18a78b3` on `main` passed all 17 check runs on `2026-11-28` with zero open Code Scanning alerts:
 

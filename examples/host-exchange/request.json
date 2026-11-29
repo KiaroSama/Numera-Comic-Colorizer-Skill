@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "render_job_id": "job-019ee9a0a78840b2d0c57a3ed4931236f3f8e9d91039b0ee3cd3ef86f533c628",
+  "render_job_id": "job-06908b9327ab05791099610a52d12445ed34311566ad6361faf84716388ccf84",
   "page_id": "page-1",
   "crop_rect": [
     0,
@@ -32,7 +32,7 @@
   "style_rev": 1,
   "scene_rev": 0,
   "expected_role": "color_proposal",
-  "prompt_text": "Use the verified source crop. Return an original color proposal at the declared geometry. The local compositor applies the mask. Use the supplied reference bindings and color data: {\"mode\":\"smooth_field\",\"references\":[],\"colors\":[]}. Preserve source geometry and ink where a source crop is used. Forbidden changes: Speech and thought bubbles, Tails, Outlines, Text, Captions, SFX, Numbers, Signatures, Watermarks, Panel borders, Redrawing or moving the composition.",
+  "prompt_text": "Use the verified source crop. Return an original color proposal at the declared geometry. The local compositor applies the mask. Use the supplied reference bindings and color data: {\"mode\":\"smooth_field\",\"references\":[],\"colors\":[]}. When a source crop is supplied: Preserve exact source dimensions, aspect ratio, geometry, ink, textures, screentones, and object shapes; apply color only. Forbidden changes: Speech and thought bubbles, Tails, Outlines, Text, Captions, SFX, Numbers, Signatures, Watermarks, Panel borders, Redrawing or moving the composition, Changing image dimensions or aspect ratio, Altering source textures, screentones, hatching, or object shapes.",
   "forbidden_changes": [
     "Speech and thought bubbles",
     "Tails",
@@ -44,7 +44,9 @@
     "Signatures",
     "Watermarks",
     "Panel borders",
-    "Redrawing or moving the composition"
+    "Redrawing or moving the composition",
+    "Changing image dimensions or aspect ratio",
+    "Altering source textures, screentones, hatching, or object shapes"
   ],
   "attempt_budget": 3
 }

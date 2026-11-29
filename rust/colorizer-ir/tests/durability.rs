@@ -1,5 +1,119 @@
 use colorizer_ir::*;
-use std::fs;
+use std::{
+    fs,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+};
+
+struct Interrupted;
+
+fn interrupt_artifact_transaction(
+    root: &WorkRoot,
+    paths: &[RelativeWorkPath],
+    writes: usize,
+) -> ColorizerResult<()> {
+    let lock = root.lock()?;
+    let interrupted = catch_unwind(AssertUnwindSafe(|| {
+        with_artifact_transaction(root, &lock, paths, || {
+            for path in &paths[..writes] {
+                fs::write(root.resolve(path)?, b"uncommitted")?;
+            }
+            resume_unwind(Box::new(Interrupted));
+        })
+    }));
+    match interrupted {
+        Ok(result) => result,
+        Err(payload) if payload.is::<Interrupted>() => Ok(()),
+        Err(payload) => resume_unwind(payload),
+    }
+}
+
+#[test]
+fn interrupted_artifact_transaction_recovers_every_presence_combination() -> ColorizerResult<()> {
+    let paths = [
+        "color-bible.json",
+        "style-lock.json",
+        "scene-context.json",
+        "review/ledger.json",
+        "rendered/p1.png",
+    ]
+    .map(|path| RelativeWorkPath::new(path).unwrap());
+    let approved = [
+        b"{\"a\":1}\n".as_slice(),
+        b"{ }\r\n",
+        b"{}",
+        b"[]\n",
+        b"\0\xff",
+    ];
+    for present in 0..(1 << paths.len()) {
+        let tmp = tempfile::tempdir()?;
+        let root = WorkRoot::create(tmp.path())?;
+        let doc = commit_project(&root, &project())?;
+        for (index, (path, bytes)) in paths.iter().zip(approved).enumerate() {
+            if present & (1 << index) != 0 {
+                fs::write(root.resolve(path)?, bytes)?;
+            }
+        }
+        interrupt_artifact_transaction(&root, &paths, paths.len())?;
+        let intent = root.path().join("artifacts.intent.json");
+        assert!(intent.is_file());
+        for path in &paths {
+            assert_eq!(fs::read(root.resolve(path)?)?, b"uncommitted");
+        }
+        for _ in 0..2 {
+            assert_eq!(load_project(&root)?, doc);
+            assert!(!intent.exists());
+            for (index, (path, bytes)) in paths.iter().zip(approved).enumerate() {
+                let live = root.resolve(path)?;
+                if present & (1 << index) != 0 {
+                    assert_eq!(fs::read(live)?, bytes, "{present:#07b}: {path:?}");
+                } else {
+                    assert_eq!(
+                        fs::read(live).unwrap_err().kind(),
+                        std::io::ErrorKind::NotFound,
+                        "{present:#07b}: {path:?}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn corrupt_artifact_backup_refuses_recovery_and_retains_evidence() -> ColorizerResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = WorkRoot::create(tmp.path())?;
+    commit_project(&root, &project())?;
+    let paths = [
+        RelativeWorkPath::new("color-bible.json")?,
+        RelativeWorkPath::new("style-lock.json")?,
+        RelativeWorkPath::new("scene-context.json")?,
+    ];
+    fs::write(root.resolve(&paths[0])?, b"approved bible")?;
+    fs::write(root.resolve(&paths[1])?, b"approved style")?;
+    interrupt_artifact_transaction(&root, &paths, 2)?;
+
+    let intent = root.path().join("artifacts.intent.json");
+    let pending = fs::read(&intent)?;
+    let manifest: serde_json::Value = serde_json::from_slice(&pending)?;
+    let recovery = root.path().join(manifest["directory"].as_str().unwrap());
+    let backup = recovery.join("1.bak");
+    let mut corrupt = fs::read(&backup)?;
+    corrupt[0] ^= 1;
+    fs::write(&backup, &corrupt)?;
+
+    assert!(matches!(
+        load_project(&root),
+        Err(ColorizerError::DigestMismatch(detail)) if detail == "artifact transaction backup"
+    ));
+    for path in &paths[..2] {
+        assert_eq!(fs::read(root.resolve(path)?)?, b"uncommitted");
+    }
+    assert_eq!(fs::read(intent)?, pending);
+    assert!(recovery.is_dir());
+    assert_eq!(fs::read(backup)?, corrupt);
+    Ok(())
+}
 
 fn project() -> Project {
     Project::new(

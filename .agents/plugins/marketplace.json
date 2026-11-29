@@ -1,6 +1,6 @@
 {
   "name": "numera-comic-colorizer-skill",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "interface": {
     "displayName": "Numera Comic Colorizer"
   },

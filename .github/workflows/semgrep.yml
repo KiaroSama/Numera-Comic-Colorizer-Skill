@@ -22,7 +22,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     container:
-      image: semgrep/semgrep:latest
+      # Query Docker Hub v2/repositories/semgrep/semgrep/tags/<version> for the multi-arch OCI index digest.
+      # Update the tag and digest together, then verify that Semgrep CI passes.
+      image: semgrep/semgrep:1.187.0@sha256:0c8dfa7aa1ca8c50233ec9110e8cd88d139dedd603d56507493f74c6f4b3e062
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

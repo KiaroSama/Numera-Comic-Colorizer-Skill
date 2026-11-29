@@ -49,6 +49,8 @@ See [architecture](architecture.md#crate-boundaries-and-acyclic-dependencies) fo
 
 ## Non-negotiable preservation invariant
 
+Each colorized page must match the canonical source's exact pixel dimensions (`width x height`). Do not resize or crop the page or distort its aspect ratio. Apply color only; leave source line art, textures, screentones, hatching, and object shapes untouched. Never redraw or restyle the source. Register any host proposal to source coordinates before composition; do not transform the source to fit a proposal.
+
 For every canonical source pixel `x`:
 
 ```text
@@ -61,7 +63,7 @@ if P[x] || U[x] || !E[x] {
 
 Final protected-pixel restoration runs in canonical encoded representation after all color math, GPU compute, filtering, or quantization. The invariant applies to `work/rendered/` and to decoded lossless deliveries. JPEG deliveries may change decoded samples; they never replace the approved working pages or the files under `work/originals/`.
 
-## Revision and delivery contracts in v1.0.2
+## Revision and delivery contracts
 
 - Composition and review use `compose-v2`. Overlapping 32-, 64-, and 128-pixel windows retain local source shading while allowing bounded smooth variation. CPU composition uses horizontal strips with a default 32 MiB scratch budget separate from inputs and output.
 - Each new mask revision binds `auto_p_relpath` into `mask_sha256`. A semantic edit or justified correction preserves the untouched automatic protection still in `P`. Manual or reviewed protection cannot be removed, and `masks build` refuses atomically before any write if any selected page has confirmed or manual protection (`masks revise` is used instead). Accepted revisions invalidate dependent color, render, and review state.
@@ -101,7 +103,7 @@ Live evaluation reports `local_export` separately from `host_ingestion`. Host in
 | A13 | Anti-aliased art or protected text and balloon edges | Keep protected samples exact and use source coverage on editable art without adding fringes. |
 | A14 | White artwork interior | Apply the approved visible color without forcing the original luminance globally. |
 | A15 | Solid black hair or clothing | Keep the source ink without adding highlights. |
-| A16 | Hatching, screentones, speed lines, or faint scanned detail | Preserve geometry and texture without destructive resampling. |
+| A16 | Hatching, screentones, speed lines, or faint scanned detail | Keep exact source pixel dimensions and preserve geometry and texture without resampling the source. |
 | A17 | Proposal removes an object or redraws a face | Reject the mismatched field and keep the source geometry. |
 | A18 | Proposal adds a chromatic edge at unchanged luminance | Fail the correspondence check even if grayscale similarity is high. |
 | A19 | Host tool cannot apply a native mask | Use the local mask route and report that the host did not apply a mask. |

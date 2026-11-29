@@ -24,13 +24,13 @@ Colorize manga, manhwa, manhua, and comics while preserving the original ink, te
 
 ## Overview
 
-Import a manga, manhwa, manhua, or comic chapter, identify the character colors and areas that may change, then compose the colors over the original pages. The CLI keeps the source bytes and decoded pages intact. It checks protected pixels against the original and blocks final export if required machine checks or visual reviews fail.
+Import a manga, manhwa, manhua, or comic chapter, identify the character colors and areas that may change, then compose the colors over the original pages. The CLI keeps the source bytes and decoded pages intact. Each colorized page must keep the source's exact pixel dimensions (`width x height`), without resizing, cropping, or distorting its aspect ratio. Apply color only. Leave the source line art, textures, screentones, hatching, and object shapes untouched; never redraw or restyle them. The CLI checks protected pixels against the original and blocks final export if required machine checks or visual reviews fail.
 
 The Rust CLI runs offline. It can use local color proposals or files returned by an image tool available to your agent host. Only the host makes external calls. The CLI does not need credentials or a specific provider. See the [skill](skills/numera-comic-colorizer/SKILL.md) for the review and delivery workflow.
 
 ## Install
 
-Download a signed ZIP from [GitHub Releases](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/releases) when one is available. The release workflow targets these four platforms:
+Download the signed ZIP for your platform from the [latest GitHub release](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/releases/latest). The release workflow targets these four platforms:
 
 | Platform | Archive suffix | Executable |
 | --- | --- | --- |
@@ -184,7 +184,7 @@ $ColorizerPublisher = Get-Content -Raw -Encoding utf8 'G:\Program Files\Numera C
 Set-Content -Encoding ascii -NoNewline -LiteralPath 'publisher-key.pem' -Value $ColorizerPublisher.public_key_pem
 openssl dgst -sha256 -verify publisher-key.pem -signature SHA256SUMS.sig SHA256SUMS
 if ($LASTEXITCODE -ne 0) { throw 'Checksum signature verification failed.' }
-$ColorizerArchive = 'numera-comic-colorizer-1.0.2-windows-x64.zip'
+$ColorizerArchive = 'numera-comic-colorizer-1.0.3-windows-x64.zip'
 openssl dgst -sha256 -verify publisher-key.pem -signature "$ColorizerArchive.sig" $ColorizerArchive
 if ($LASTEXITCODE -ne 0) { throw 'Archive signature verification failed.' }
 $ColorizerExpected = @(Get-Content -Encoding utf8 -LiteralPath 'SHA256SUMS' | Where-Object { ($_ -split '  ', 2)[1] -ceq $ColorizerArchive })

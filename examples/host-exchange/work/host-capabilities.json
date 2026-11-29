@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "tool_identity": "offline fixture",
+  "model_identity": null,
+  "observed_utc": "2026-11-28T00:00:00Z",
+  "schema_evidence": "Local fixture, no external host",
+  "source_edit": "supported",
+  "max_references": 0,
+  "native_mask": "unknown",
+  "output_size_control": "unknown",
+  "original_retrieval": "supported",
+  "seed_control": "unknown",
+  "async_jobs": "unknown"
+}

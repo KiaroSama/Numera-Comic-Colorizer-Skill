@@ -2,11 +2,19 @@
 
 The host chooses an available image tool, or the user supplies a local proposal. The Rust CLI does not contact image tools or require network access. Discover the tool's capabilities from its actual schema and documented behavior. Record observed support and unknowns in `HostCapabilities`; never infer mask polarity, forwarded references, size limits, original retrieval, seed support, or job semantics from a tool's label.
 
-Choose the narrowest supported route. Use native-mask source editing when you can verify source and mask inputs. If the tool accepts the source but no verified native mask, request a source-conditioned proposal and enforce the mask during local composition. If source input is unavailable, use a palette-only route or local input. For a reference cap, prioritize the references that support that task, document omissions, and split the work or stop if losing a reference would make the route unreliable. Verify forwarded inputs before treating them as evidence.
+In `colorizer-host`, `prepare_jobs` collects active references from the locked color bible and passes `references.len()` to `select_capability_route`. It selects `awaiting_host_render` if the count exceeds `HostCapabilities.max_references`, if the limit is absent for a nonempty set, or if `original_retrieval` is `Unsupported`. It keeps the full reference set. Do not drop references to make a request fit; wait for a capable host or prepare a local proposal. Verify forwarded inputs before treating them as evidence.
+
+If the route can proceed, use native-mask source editing when you can verify source and mask inputs. If the tool accepts the source but no verified native mask, request a source-conditioned proposal and enforce the mask during local composition. If source input is unavailable, use a palette-only route or local input.
+
+## Dimensions and source art
+
+Keep the colorized page's exact source pixel dimensions (`width x height`). Do not resize or crop the page or distort its aspect ratio. Apply color only. Leave source line art, textures, screentones, hatching, and object shapes untouched; never redraw or restyle them.
+
+If the image tool can return only fixed aspect-ratio presets, the host must declare a uniform scale and padding transform (`UniformScalePad`) in the request before submission. `colorcore-rs` registers the full-page proposal back to `(page.width, page.height)` before `compose-v2` applies color using the untouched source luminance and texture. Ingestion checks the returned dimensions against the declared transform. If the route cannot bind that transform before submission, use an exact-size proposal or stop; do not stretch the source or edit an existing request.
 
 ## Submit, retrieve, and ingest
 
-1. Use `plan --project <path> --capabilities <path>` and `jobs prepare --project <path>`. Read the immutable `RenderJobRequest` and bind the page, crop rectangle, source digest and dimensions, transform, region IDs, approved reference set, and mask/palette/style/scene revisions.
+1. Use `plan --project <path> --capabilities <path>` and `jobs prepare --project <path> --capabilities <path>`. Read the immutable `RenderJobRequest` and bind the page, crop rectangle, source digest and dimensions, transform, region IDs, approved reference set, and mask/palette/style/scene revisions.
 2. Confirm permission to send the actual inputs to the destination. Run `jobs begin-attempt --project <path> --job <id> --capabilities <path>` before any tool call. Keep its attempt ID, and reuse the same request key for that attempt if the host supports one. Respect the job budget and the one-pending default per coordinator.
 3. Track the external handle and status against that attempt if the host exposes them. On an unknown outcome, reconcile the original attempt before considering any new submission. The default job budget is three attempts. See [recovery](recovery.md).
 4. Save original returned bytes under the local work root. Previews, thumbnails, remote paths, and URLs are not local originals. Verify file type, decoded dimensions, page and crop identity, declared transform, and the artifact's role. Keep sanitized provenance and report values the tool did not expose as unknown.
@@ -17,13 +25,13 @@ Choose the narrowest supported route. Use native-mask source editing when you ca
 ### Source editing with a native mask
 
 ```text
-Edit [source crop, digest, page rectangle] using [mask file, revision, verified polarity]. Color [regions] from [approved swatches and references], applying [scene light]. Keep source coordinates, proportions, ink, text, texture, and tonal detail. Do not modify protected or uncertain pixels. Return the original proposal with decoded dimensions, crop identity, and any transform.
+Edit [source crop, digest, page rectangle] using [mask file, revision, verified polarity]. Color [regions] from [approved swatches and references], applying [scene light]. Keep source coordinates, proportions, ink, text, texture, and tonal detail. Do not modify protected or uncertain pixels. Return the original proposal with decoded dimensions and crop identity. Follow the transform declared in the request.
 ```
 
 ### Source-conditioned color proposal without a native mask
 
 ```text
-Use [source crop, digest, page rectangle] for geometry and tone. Propose color for [region IDs and locked swatches] under [scene light]. Keep every edge in source coordinates and do not redraw, add detail, or alter crop bounds. Return the original proposal with its dimensions and any transform. Local masks determine what can be applied.
+Use [source crop, digest, page rectangle] for geometry and tone. Propose color for [region IDs and locked swatches] under [scene light]. Keep every edge in source coordinates and do not redraw, add detail, or alter crop bounds. Return the original proposal with its dimensions. Follow the transform declared in the request. Local masks determine what can be applied.
 ```
 
 ### Palette-only generation
@@ -47,7 +55,7 @@ Inspect [source page and native crop]. For [region IDs], return source-pixel bou
 ### Single targeted color repair
 
 ```text
-Correct [defect code] for [page, region, crop and current artifact revision] using the supplied approved evidence. Retain passing areas and the original composition. Return the original repair candidate and its transform; name any affected dependency. Do not approve the repair. Request fresh Stage 5a review after local recomposition.
+Correct [defect code] for [page, region, crop and current artifact revision] using the supplied approved evidence. Retain passing areas and the original composition. Return the original repair candidate using the transform declared in the request. Name any affected dependency. Do not approve the repair. Request fresh Stage 5a review after local recomposition.
 ```
 
 ### Final visual review

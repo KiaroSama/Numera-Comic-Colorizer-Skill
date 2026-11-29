@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "mode": "source_tone_preserving",
+  "line_preservation": true,
+  "saturation_range": [
+    0.0,
+    1.0
+  ],
+  "temperature_bias": 0.0,
+  "shading_policy": "Keep source tone",
+  "texture_policy": "Keep source texture",
+  "highlight_policy": "Keep source highlights",
+  "background_policy": "Keep source geometry",
+  "calibration_pages": [],
+  "content_sha256": "160e0ccf3863a7f8c250de9c8d0fb4e43f24488b194db9c100de1e75750c125e"
+}

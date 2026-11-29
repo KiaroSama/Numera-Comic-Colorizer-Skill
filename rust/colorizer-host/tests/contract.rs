@@ -130,6 +130,23 @@ fn routes_do_not_assume_support_or_drop_references() {
     ex.caps.source_edit = CapabilitySupport::Unknown;
     assert_eq!(route(&ex.caps, 0), RouteSelection::AwaitingHostRender);
 }
+
+#[test]
+fn source_edit_prompt_requires_color_only_changes() {
+    let ex = Exchange::new();
+    let pack = build_prompt_pack(&ex.job, RouteSelection::SourceConditionedLocalMask).unwrap();
+    for forbidden in [
+        "Changing image dimensions or aspect ratio",
+        "Altering source textures, screentones, hatching, or object shapes",
+    ] {
+        assert!(pack.forbidden_changes.iter().any(|item| item == forbidden));
+        assert!(pack.prompt.contains(forbidden));
+    }
+    assert!(pack.prompt.contains(
+        "Preserve exact source dimensions, aspect ratio, geometry, ink, textures, screentones, and object shapes; apply color only."
+    ));
+}
+
 #[test]
 fn attempts_stay_closed_and_budget_counts_deliberate_retries() {
     let mut ex = Exchange::new();

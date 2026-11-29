@@ -7,7 +7,9 @@ compatibility: Requires the portable numera-comic-colorizer binary on Windows or
 
 # Numera Comic Colorizer
 
-Colorize from the imported source. The Rust CLI owns local import, exchange validation, composition, and QA. A host image tool or artist can propose color; a proposal is never the final page. Do not overwrite input art or send it outside the workspace without authorization for the actual destination.
+Colorize from the imported source. Keep each page's exact pixel dimensions (`width x height`). Do not resize or crop the page or distort its aspect ratio. Apply color only; leave line art, textures, screentones, hatching, and object shapes untouched. Never redraw or restyle the art.
+
+The Rust CLI owns local import, exchange validation, composition, and QA. A host image tool or artist can propose color; a proposal is never the final page. Do not overwrite input art or send it outside the workspace without authorization for the actual destination.
 
 ## Start or resume
 

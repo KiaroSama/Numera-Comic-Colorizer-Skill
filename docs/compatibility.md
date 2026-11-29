@@ -27,6 +27,8 @@ Import and export support black-and-white and mixed-color manga, manhwa, manhua,
 | Export (default) | Lossless PNG directory, CBZ, and Flate-compressed raster PDF |
 | Export (JPEG) | `.jpg` pages in a directory or CBZ, or `DCTDecode` raster streams in PDF |
 
+Password-protected and split RAR `.cbr` archives are unsupported. Deterministic tests cover rejection of encrypted and multi-volume RAR headers without leaving partial project state.
+
 `export --quality` defaults to `lossless`. The pure Rust JPEG encoder uses quality 50 for `very-low`, 68 for `low`, 82 for `medium`, and 92 for `high`. Compression affects delivery files only; `work/originals/` and `work/rendered/` remain untouched. Lossless CBZ can preserve original bytes for eligible, already-colored pages. A PDF export contains raster pages; it does not recreate the original vector objects or text layer.
 
 CBZ, CBR, and folder imports read `ComicInfo.xml` when present. The ten fields supported through CBZ export are `Title`, `Series`, `Number`, `Volume`, `Summary`, `Writer`, `Penciller`, `Colorist`, `LanguageISO`, and `Manga`. Export regenerates `PageCount` from the delivery and writes `BlackAndWhite=No` when it emits `ComicInfo.xml`. It drops unsupported fields such as `Publisher` and XML comments.

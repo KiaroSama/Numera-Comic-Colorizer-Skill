@@ -13,6 +13,8 @@ pub const FORBIDDEN_CHANGES: &[&str] = &[
     "Watermarks",
     "Panel borders",
     "Redrawing or moving the composition",
+    "Changing image dimensions or aspect ratio",
+    "Altering source textures, screentones, hatching, or object shapes",
 ];
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptPack {
@@ -61,7 +63,7 @@ fn prompt(
         ));
     }
     let data = serde_json::json!({"mode":job.mode,"references":job.references.iter().map(|r| &r.ref_id).collect::<Vec<_>>(),"colors":job.region_mappings.iter().filter(|m| repair.is_none_or(|(r,_)| r == &m.region_id)).collect::<Vec<_>>()});
-    text.push_str(&format!(" Use the supplied reference bindings and color data: {data}. Preserve source geometry and ink where a source crop is used."));
+    text.push_str(&format!(" Use the supplied reference bindings and color data: {data}. When a source crop is supplied: Preserve exact source dimensions, aspect ratio, geometry, ink, textures, screentones, and object shapes; apply color only."));
     let forbidden_changes: Vec<_> = FORBIDDEN_CHANGES.iter().map(|s| (*s).to_owned()).collect();
     text.push_str(&format!(
         " Forbidden changes: {}.",

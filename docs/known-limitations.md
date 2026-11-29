@@ -2,7 +2,7 @@
 
 ## External tools and local inputs
 
-The Rust CLI works with local files. Image generation, source editing, and web reference searches belong to the host agent. The CLI does not call providers or download their results. A host must retrieve original files and place them under the local workspace. A preview, thumbnail, or remote URL is not an original artifact. The fixture exchange does not establish compatibility with a live provider.
+The Rust CLI works with local files. Image generation, source editing, and web reference searches belong to the host agent. The CLI does not call providers or download their results. A host must retrieve original files and place them under the local workspace. A preview, thumbnail, or remote URL is not an original artifact. Hosted CI uses local fixtures and does not establish compatibility with a live provider. For an opt-in check, follow the [source-bound live-host smoke procedure](verification.md#opt-in-source-bound-live-host-smoke), then run `cargo run --locked -p xtask -- evaluate --live-results <manifest>` using the original-byte SHA-256 hashes in the job evidence. Redact secrets from any evidence you share.
 
 ## Protection and reading order
 
@@ -30,7 +30,7 @@ PDF export preserves physical page geometry, including the effective crop and pe
 
 Artifact transactions recover failed commands and interrupted processes. File contents are flushed before completion; directory synchronization is performed where supported by the platform. This is not a claim of resilience against arbitrary storage-device failure. If recovery reports a missing or corrupt backup, preserve the transaction directory and diagnose that error rather than deleting its only recovery copy.
 
-Unusual legacy RAR compression filters, encrypted headers, and split volumes remain untested.
+Password-protected and split RAR `.cbr` archives are unsupported. Deterministic tests cover clean rejection of encrypted and multi-volume RAR headers without leaving partial project state. Unusual legacy RAR compression filters remain untested.
 
 The importer caps decoded images at 33,554,432 pixels. The archive reader caps supported page counts at 4,096, member output at 128 MiB, and total output at 2 GiB. `masks revise` reads inline JSON pixel arrays under the 16 MiB bounded JSON input limit (`BUDGET_EXHAUSTED` for oversized raw JSON plane payloads on large high-resolution pages). These are implementation limits, not measured throughput or process-memory limits.
 
@@ -38,7 +38,7 @@ The importer caps decoded images at 33,554,432 pixels. The archive reader caps s
 
 Earlier parity runs on an NVIDIA GeForce RTX 4070 Ti used DX12 (`32.0.16.2124`) and Vulkan (`NVIDIA 621.24`). Both preserved protected samples exactly; editable RGBA8 and RGBA16 samples differed by at most one least-significant bit. The 512 MiB default covers GPU tiles. The CPU's separate 32 MiB strip budget covers scratch only; source pages, masks, color layers, and final output still need memory. [Performance](performance.md) separates buffer accounting from earlier debug timings.
 
-Forced OS driver-reset recovery and non-NVIDIA GPU vendors were not exercised locally. Headless Linux runners with no hardware GPU use the CPU path in `auto`; a software adapter is not GPU parity evidence. Four-target CI builds (`linux-x64`, `linux-arm64`, `windows-x64`, `windows-arm64`) passed on GitHub Actions; see [verification](verification.md).
+Forced OS driver-reset recovery and non-NVIDIA GPU vendors were not exercised locally. Hosted CPU CI does not verify GPU parity. On a physical GPU workstation, run `doctor --json` from the verified binary and `cargo test --locked -p colorizer-gpu --test parity -- --nocapture` from the matching source checkout. Count only backends that ran on hardware; a software adapter or CPU fallback does not qualify. See the [workstation procedure](verification.md#opt-in-gpu-workstation-check) and [four-target CI history](verification.md#github-actions-ci-and-security-workflows).
 
 ## Review and retry limits
 

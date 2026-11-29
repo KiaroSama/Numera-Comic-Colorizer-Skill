@@ -2,7 +2,8 @@
 mod rar;
 
 use colorizer_io::{ImportOptions, InputSpec, import_project};
-use colorizer_ir::{PageClassification, Sha256Digest, SourceKind, WorkRoot};
+use colorizer_ir::{ColorizerError, PageClassification, Sha256Digest, SourceKind, WorkRoot};
+use flate2::Crc;
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use rar::build_rar4;
 use std::{fs, io::Cursor};
@@ -98,4 +99,43 @@ fn imports_real_rar4_cbr_byte_for_byte() {
         project.pages[1].original_sha256,
         Sha256Digest::from_bytes(&page)
     );
+}
+
+#[test]
+fn rejects_encrypted_cbr_cleanly() {
+    let error = reject_rar4_with_flag(7 + 13, 0x0004); // LHD_PASSWORD on the file header.
+    assert!(
+        matches!(error, ColorizerError::UnsupportedInput(ref details) if details.contains("encrypted")),
+        "{error}"
+    );
+}
+
+#[test]
+fn rejects_multivolume_cbr_cleanly() {
+    let error = reject_rar4_with_flag(7, 0x0001); // MHD_VOLUME on the archive header.
+    assert!(
+        matches!(error, ColorizerError::UnsupportedInput(ref details) if details.contains("multi-volume")),
+        "{error}"
+    );
+}
+
+fn reject_rar4_with_flag(offset: usize, flag: u16) -> ColorizerError {
+    let page = encode_png([240, 240, 240]);
+    let mut rar = build_rar4(&[("01.png", &page)]);
+    let size = usize::from(u16::from_le_bytes([rar[offset + 5], rar[offset + 6]]));
+    let header = &mut rar[offset..offset + size];
+    let flags = u16::from_le_bytes([header[3], header[4]]) | flag;
+    header[3..5].copy_from_slice(&flags.to_le_bytes());
+    let mut crc = Crc::new();
+    crc.update(&header[2..]);
+    header[..2].copy_from_slice(&crc.sum().to_le_bytes()[..2]);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("chapter.cbr");
+    fs::write(&archive, rar).unwrap();
+    let root = WorkRoot::create(tmp.path().join("workspace")).unwrap();
+    let error =
+        import_project(&InputSpec::Cbr(archive), &ImportOptions::default(), &root).unwrap_err();
+    assert!(!root.path().join("project.json").try_exists().unwrap());
+    error
 }
