@@ -1,0 +1,40 @@
+{
+  "$schema": "https://code.claude.com/schemas/marketplace.json",
+  "name": "numera-comic-colorizer-skill",
+  "description": "Colorize manga, manhwa, manhua, and comics while preserving the original ink, text, and screentones.",
+  "metadata": {
+    "description": "Colorize manga, manhwa, manhua, and comics while preserving the original ink, text, and screentones."
+  },
+  "owner": {
+    "name": "Kiaro Sama",
+    "email": "Kiaro.Sama.Dev@gmail.com",
+    "url": "https://github.com/KiaroSama"
+  },
+  "plugins": [
+    {
+      "name": "numera-comic-colorizer",
+      "source": "./",
+      "description": "Colorize manga, manhwa, manhua, and comics with a source-preserving Rust toolkit and a host image tool or local color proposals. Review color continuity and verify lossless output before export.",
+      "version": "1.0.3",
+      "author": {
+        "name": "Kiaro Sama",
+        "email": "Kiaro.Sama.Dev@gmail.com",
+        "url": "https://github.com/KiaroSama"
+      },
+      "homepage": "https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill",
+      "repository": "https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill",
+      "license": "GPL-3.0-or-later",
+      "keywords": [
+        "manga",
+        "manhwa",
+        "manhua",
+        "comics",
+        "colorization",
+        "color-palette",
+        "preservation",
+        "cbz",
+        "rust"
+      ]
+    }
+  ]
+}
