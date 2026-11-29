@@ -131,7 +131,9 @@ pub(crate) fn import(
 
 pub(crate) fn references(action: References) -> ColorizerResult<Value> {
     let project_path = match &action {
-        References::Discover { project } | References::Ingest { project, .. } => project,
+        References::Discover { project }
+        | References::Ingest { project, .. }
+        | References::CharacterImport { project, .. } => project,
     };
     let root = open(project_path)?;
     let _lock = root.lock()?;
@@ -140,6 +142,9 @@ pub(crate) fn references(action: References) -> ColorizerResult<Value> {
         optional(&path(&root, "references/bank.json")?)?.unwrap_or_default();
     let mut briefs = Vec::new();
     let (submission, explicit) = match action {
+        References::CharacterImport { manifest, .. } => {
+            return crate::character_import::import(&root, &_lock, &p, &mut bank, &manifest);
+        }
         References::Ingest {
             manifest,
             record_search_round,
@@ -188,6 +193,7 @@ pub(crate) fn references(action: References) -> ColorizerResult<Value> {
                 let hash =
                     colorizer_vision::extract_reference_crop(&img, rect, root.resolve(&relative)?)?;
                 records.push(ReferenceRecord {
+                    part: None,
                     ref_id: id,
                     local_relpath: relative,
                     sha256: hash,

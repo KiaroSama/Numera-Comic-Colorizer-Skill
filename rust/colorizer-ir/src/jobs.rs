@@ -152,6 +152,10 @@ pub struct JobReferenceInput {
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RegionColorMapping {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<crate::RegionTarget>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub materials: Vec<crate::MaterialSample>,
     pub region_id: RegionId,
     pub character_id: Option<String>,
     pub state_id: Option<String>,
@@ -282,6 +286,51 @@ impl RenderJobRequest {
             return Err(ColorizerError::Validation(
                 "duplicate job binding or invalid reference priority".into(),
             ));
+        }
+        for mapping in &self.region_mappings {
+            if !mapping.materials.is_empty() && self.expected_role != ArtifactRole::PaletteSheet {
+                let t = mapping.target.as_ref().ok_or_else(|| {
+                    ColorizerError::Validation("missing character target raster".into())
+                })?;
+                let [x, y, w, h] = t.bounds;
+                if t.label == 0
+                    || mapping.region_id.as_str() != t.label.to_string()
+                    || !t.labels_relpath.as_str().starts_with("masks/")
+                    || w == 0
+                    || h == 0
+                    || x.checked_add(w)
+                        .is_none_or(|s| s > self.source_dims[0] || !(x..s).contains(&t.interior[0]))
+                    || y.checked_add(h)
+                        .is_none_or(|s| s > self.source_dims[1] || !(y..s).contains(&t.interior[1]))
+                {
+                    return Err(ColorizerError::Validation(
+                        "invalid character target geometry".into(),
+                    ));
+                }
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for m in &mapping.materials {
+                let id = crate::material_reference_id(
+                    mapping.character_id.as_deref().unwrap_or(""),
+                    mapping.state_id.as_deref().unwrap_or(""),
+                    &mapping.swatch_key,
+                    &m.source_sha256,
+                    m.source_crop,
+                )?;
+                if m.ref_id != id
+                    || !seen.insert(&m.ref_id)
+                    || !self.references.iter().any(|r| {
+                        r.ref_id == m.ref_id
+                            && r.sha256 == m.patch_sha256
+                            && r.priority == 0
+                            && r.role == "character_material_patch"
+                    })
+                {
+                    return Err(ColorizerError::Conflict(
+                        "unbound character material patch".into(),
+                    ));
+                }
+            }
         }
         Ok(())
     }

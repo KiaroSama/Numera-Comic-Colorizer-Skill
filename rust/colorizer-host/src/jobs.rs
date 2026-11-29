@@ -2,6 +2,14 @@ use crate::{PromptPack, RouteSelection, build_prompt_pack, select_capability_rou
 use colorizer_ir::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// A single physical patch may supply more than one user-labelled association.
+fn attachment_count(refs: &[JobReferenceInput]) -> usize {
+    refs.iter()
+        .map(|r| (&r.relpath, &r.sha256))
+        .collect::<BTreeSet<_>>()
+        .len()
+}
+
 pub fn prepare_jobs(
     project: &Project,
     root: &WorkRoot,
@@ -57,9 +65,16 @@ pub fn prepare_jobs_with_target_size(
     if digest != color_bible.content_sha256 {
         return Err(ColorizerError::DigestMismatch("color bible".into()));
     }
+    let mut evidence = EvidenceCache::default();
     for page in pages {
-        let (references, region_mappings) = input_bindings(root, page, color_bible)?;
-        let route = select_capability_route(caps, mode, references.len())?;
+        let (references, mut region_mappings) =
+            input_bindings(root, color_bible, page, &mut evidence)?;
+        let route = select_capability_route(caps, mode, attachment_count(&references))?;
+        if route == RouteSelection::PaletteOnlyFallback {
+            for mapping in &mut region_mappings {
+                mapping.target = None;
+            }
+        }
         if Sha256Digest::from_file(root.resolve(&page.canonical_relpath)?)? != page.canonical_sha256
         {
             return Err(ColorizerError::DigestMismatch("canonical source".into()));
@@ -105,26 +120,77 @@ pub fn prepare_jobs_with_target_size(
         ))?);
         job.render_job_id = format!("job-{id}");
         job.validate()?;
-        write_json(
+        let prompt_bytes = json_bytes(&prompt)?;
+        let job_bytes = json_bytes(&job)?;
+        write_bytes(
             &path(root, format!("jobs/{}.prompt.json", job.render_job_id))?,
-            &prompt,
+            &prompt_bytes,
             false,
         )?;
-        write_json(&request_path(root, &job.render_job_id)?, &job, false)?;
+        write_bytes(&request_path(root, &job.render_job_id)?, &job_bytes, false)?;
         jobs.push(job);
     }
     Ok(jobs)
 }
+#[derive(Default)]
+struct EvidenceCache {
+    bank: Option<BTreeMap<String, ReferenceRecord>>,
+    checked: BTreeSet<(RelativeWorkPath, Sha256Digest)>,
+}
+
+pub fn planned_attachment_count(
+    root: &WorkRoot,
+    project: &Project,
+    bible: &ColorBible,
+) -> ColorizerResult<usize> {
+    let mut cache = EvidenceCache::default();
+    let mut max = 0;
+    for page in project.pages.iter().filter(|p| {
+        p.classification != PageClassification::Colored
+            && !(p.rendered_rev.is_some() && p.rendered_rev == p.review_rev)
+    }) {
+        let (references, _) = input_bindings(root, bible, page, &mut cache)?;
+        max = max.max(attachment_count(&references));
+    }
+    Ok(max)
+}
+
 fn input_bindings(
     root: &WorkRoot,
-    page: &Page,
     bible: &ColorBible,
+    page: &Page,
+    cache: &mut EvidenceCache,
 ) -> ColorizerResult<(Vec<JobReferenceInput>, Vec<RegionColorMapping>)> {
     let current = crate::current_regions::CurrentRegions::load(root, page, bible)?;
     let mut required = BTreeSet::new();
     let mut mappings = BTreeMap::new();
+    let mut masks = None;
+    let mut labels_sha256 = None;
+    let mut material_entries = 0usize;
     for character in &bible.characters {
         for anchor in &character.anchors {
+            if let Some(scope) = &anchor.scope {
+                if scope.page_id != page.page_id {
+                    continue;
+                }
+                if masks.is_none() {
+                    masks = Some(read_json(&path(
+                        root,
+                        format!("masks/{}.json", page.page_id),
+                    )?)?);
+                }
+                scope.validate(page, masks.as_ref().expect("loaded mask"))?;
+                if labels_sha256.is_none() {
+                    labels_sha256 = Some(Sha256Digest::from_file(
+                        root.resolve(&scope.target.labels_relpath)?,
+                    )?);
+                }
+                if labels_sha256.as_ref() != Some(&scope.target.labels_sha256) {
+                    return Err(ColorizerError::DigestMismatch(
+                        "character target labels".into(),
+                    ));
+                }
+            }
             let swatch = character
                 .swatches
                 .get(&anchor.swatch_key)
@@ -132,7 +198,9 @@ fn input_bindings(
                 .ok_or_else(|| {
                     ColorizerError::Validation("unverified palette region binding".into())
                 })?;
-            let mapping = RegionColorMapping {
+            let mut mapping = RegionColorMapping {
+                target: anchor.scope.as_ref().map(|s| s.target.clone()),
+                materials: Vec::new(),
                 region_id: anchor.target_region_id.clone(),
                 character_id: Some(character.character_id.clone()),
                 state_id: Some(character.state_id.clone()),
@@ -142,6 +210,14 @@ fn input_bindings(
             if current.as_ref().is_some_and(|rows| !rows.allows(&mapping)) {
                 continue;
             }
+            // Count and copy profiles only after the current page accepts the binding.
+            material_entries = material_entries.saturating_add(swatch.materials.len());
+            if material_entries > 16_384 {
+                return Err(ColorizerError::BudgetExhausted(
+                    "material entries per page".into(),
+                ));
+            }
+            mapping.materials.clone_from(&swatch.materials);
             required.insert(anchor.reference_id.as_str());
             required.extend(swatch.evidence_ids.iter().map(String::as_str));
             if let Some(old) = mappings.insert(mapping.region_id.clone(), mapping.clone())
@@ -155,31 +231,67 @@ fn input_bindings(
     }
     let mut refs = Vec::new();
     if !required.is_empty() {
-        let bank: ReferenceBankFile = read_json(&path(root, "references/bank.json")?)?;
-        if bank.schema_version != SCHEMA_VERSION {
-            return Err(ColorizerError::SchemaVersion(bank.schema_version));
+        if cache.bank.is_none() {
+            let bank: ReferenceBankFile = read_json(&path(root, "references/bank.json")?)?;
+            if bank.schema_version != SCHEMA_VERSION {
+                return Err(ColorizerError::SchemaVersion(bank.schema_version));
+            }
+            let mut records = BTreeMap::new();
+            for r in bank.records {
+                if records.insert(r.ref_id.clone(), r).is_some() {
+                    return Err(ColorizerError::DuplicateKey("reference evidence ID".into()));
+                }
+            }
+            cache.bank = Some(records);
         }
+        let records = cache.bank.as_ref().expect("loaded bank");
         for id in required {
-            let mut records = bank.records.iter().filter(|r| r.ref_id == id);
             let r = records
-                .next()
+                .get(id)
                 .filter(|r| r.status == ReviewStatus::Approved)
                 .ok_or_else(|| {
                     ColorizerError::MissingArtifact("approved palette evidence".into())
                 })?;
-            if records.next().is_some() {
-                return Err(ColorizerError::DuplicateKey("reference evidence ID".into()));
-            }
             if !r.local_relpath.as_str().starts_with("references/")
-                || Sha256Digest::from_file(root.resolve(&r.local_relpath)?)? != r.sha256
+                || (cache
+                    .checked
+                    .insert((r.local_relpath.clone(), r.sha256.clone()))
+                    && Sha256Digest::from_file(root.resolve(&r.local_relpath)?)? != r.sha256)
             {
                 return Err(ColorizerError::DigestMismatch("palette evidence".into()));
+            }
+            let material = mappings.values().find_map(|owner| {
+                owner
+                    .materials
+                    .iter()
+                    .find(|m| m.ref_id == id)
+                    .map(|m| (owner, m))
+            });
+            if material.is_some_and(|(owner, m)| {
+                owner.character_id != r.character_id
+                    || owner.state_id != r.state_id
+                    || r.part.as_deref() != Some(owner.swatch_key.as_str())
+                    || r.local_relpath.as_str()
+                        != format!("references/material-{}.png", m.patch_sha256)
+                    || m.patch_sha256 != r.sha256
+                    || Some(m.source_crop) != r.crop_rect
+                    || r.priority != 0
+                    || r.source_type != ReferenceSourceType::UserLocked
+            }) {
+                return Err(ColorizerError::Conflict(
+                    "material evidence differs from locked palette".into(),
+                ));
             }
             refs.push(JobReferenceInput {
                 ref_id: r.ref_id.clone(),
                 relpath: r.local_relpath.clone(),
                 sha256: r.sha256.clone(),
-                role: "palette_evidence".into(),
+                role: if material.is_some() {
+                    "character_material_patch"
+                } else {
+                    "palette_evidence"
+                }
+                .into(),
                 priority: r.priority,
             });
         }
@@ -263,6 +375,16 @@ pub(crate) fn validate_job_references(
     root: &WorkRoot,
     job: &RenderJobRequest,
 ) -> ColorizerResult<()> {
+    let mut rasters = BTreeSet::new();
+    for t in job.region_mappings.iter().filter_map(|m| m.target.as_ref()) {
+        if rasters.insert((&t.labels_relpath, &t.labels_sha256))
+            && Sha256Digest::from_file(root.resolve(&t.labels_relpath)?)? != t.labels_sha256
+        {
+            return Err(ColorizerError::DigestMismatch(
+                "character target labels".into(),
+            ));
+        }
+    }
     for reference in &job.references {
         let reason = "reference integrity check failed";
         let digest = root
@@ -340,10 +462,12 @@ pub(crate) fn validate_attempt_route(
     job: &RenderJobRequest,
     caps: &HostCapabilities,
 ) -> ColorizerResult<()> {
-    let route = select_capability_route(caps, job.mode, job.references.len())?;
+    let route = select_capability_route(caps, job.mode, attachment_count(&job.references))?;
     let job_id = &job.render_job_id;
     let prompt: PromptPack = read_json(&path(root, format!("jobs/{job_id}.prompt.json"))?)?;
-    if route != prompt.route
+    let has_materials = job.region_mappings.iter().any(|m| !m.materials.is_empty());
+    if (has_materials && build_prompt_pack(job, route)? != prompt)
+        || route != prompt.route
         || prompt.prompt != job.prompt_text
         || prompt.forbidden_changes != job.forbidden_changes
     {

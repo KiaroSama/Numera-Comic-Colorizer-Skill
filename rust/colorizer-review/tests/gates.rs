@@ -420,6 +420,7 @@ impl Fixture {
             swatches: [(
                 "hair.base".into(),
                 ColorSwatch {
+                    materials: vec![],
                     key: "hair.base".into(),
                     srgb: swatch,
                     linear_rgb: swatch.map(srgb_u8_to_linear),

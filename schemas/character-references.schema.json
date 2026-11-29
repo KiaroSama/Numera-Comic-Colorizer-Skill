@@ -1,0 +1,168 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "character-references.schema.json",
+  "title": "Local character color and material assignments",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "parts"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "parts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/part"
+      },
+      "minItems": 1,
+      "maxItems": 64
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,128}(?![\\s\\S])",
+      "not": {
+        "enum": [
+          ".",
+          ".."
+        ]
+      }
+    },
+    "relative_path": {
+      "type": "string",
+      "pattern": "^(?!.*?/(?![\\s\\S]))(?:(?!(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Nn][Ii][Nn]\\$|[Cc][Oo][Nn][Oo][Uu][Tt]\\$|[Cc][Oo][Mm][0-9¹²³]|[Ll][Pp][Tt][0-9¹²³]) *(?:[./]|$))[^/\\\\:<>\"|?*\\u0000-\\u001f\\u007f-\\u009f]*[^/\\\\:<>\"|?*\\u0000-\\u001f\\u007f-\\u009f .](?:/|$))+(?![\\s\\S])",
+      "description": "A portable UTF-8 path relative to the work root, with forward slashes and no parent segments."
+    },
+    "sha256": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "part": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "character_id",
+        "state_id",
+        "part",
+        "images",
+        "targets"
+      ],
+      "properties": {
+        "character_id": {
+          "$ref": "#/$defs/id"
+        },
+        "state_id": {
+          "$ref": "#/$defs/id"
+        },
+        "part": {
+          "$ref": "#/$defs/id"
+        },
+        "images": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/source"
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/target"
+          },
+          "minItems": 1,
+          "maxItems": 256
+        },
+        "replace_existing": {
+          "type": "boolean"
+        },
+        "replace_targets": {
+          "type": "boolean"
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/relative_path"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "crop": {
+          "anyOf": [
+            {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4294967295
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4294967295
+                }
+              ],
+              "items": false,
+              "minItems": 4
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "page_id",
+        "label"
+      ],
+      "properties": {
+        "page_id": {
+          "$ref": "#/$defs/id"
+        },
+        "label": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        }
+      }
+    }
+  }
+}

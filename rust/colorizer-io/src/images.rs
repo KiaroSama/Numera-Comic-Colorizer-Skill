@@ -173,3 +173,12 @@ pub(crate) fn classify(image: &DynamicImage) -> (PageClassification, f32) {
     };
     (class, ratio)
 }
+
+/// Read a still reference using the same orientation, codec and allocation rules as pages.
+pub fn read_character_image(
+    path: &Path,
+) -> ColorizerResult<(DynamicImage, colorizer_ir::Sha256Digest)> {
+    let bytes = read_file(path, 32 << 20)?;
+    let digest = colorizer_ir::Sha256Digest::from_bytes(&bytes);
+    Ok((decode(&bytes, 16 * 1024 * 1024)?.image, digest))
+}

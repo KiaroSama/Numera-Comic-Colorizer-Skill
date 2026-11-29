@@ -281,6 +281,17 @@ pub(crate) fn run(
                 continue;
             }
             let (masks, buffers, regions) = cmd_masks::load(&root, page)?;
+            let mut has_material_targets = false;
+            for scope in bible
+                .characters
+                .iter()
+                .flat_map(|c| &c.anchors)
+                .filter_map(|a| a.scope.as_ref())
+                .filter(|s| s.page_id == page.page_id)
+            {
+                scope.validate(page, &masks)?;
+                has_material_targets = true;
+            }
             let src = canonical(source(&root, page)?, page.bit_depth)?;
             deps.retain(|d| d.page_id != page.page_id);
             let plan = colors(
@@ -295,6 +306,25 @@ pub(crate) fn run(
                 Mode::SmoothField => {
                     let (aligned, candidate) =
                         host_input(&root, page, &masks, &requests, revisions)?;
+                    if has_material_targets {
+                        let geometry = core(colorcore_rs::check_spatial_correspondence(
+                            &src,
+                            &aligned,
+                            &buffers,
+                            &plan,
+                            &Default::default(),
+                        ))?;
+                        if geometry.protected_changed_pixels != 0
+                            || geometry.ink_detail_losses != 0
+                            || geometry.novel_chromatic_edges != 0
+                            || geometry.structure_edge_mismatches != 0
+                            || geometry.screentone_drift_exceeded
+                        {
+                            return Err(invalid(
+                                "material candidate changes protected samples, contours, or source tone",
+                            ));
+                        }
+                    }
                     (
                         core(extract_smooth_field(
                             &src,

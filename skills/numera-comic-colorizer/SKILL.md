@@ -1,6 +1,6 @@
 ---
 name: numera-comic-colorizer
-description: Use when colorizing black-and-white manga, manhwa, manhua, or comics; researching character colors; recoloring a costume across pages; or reviewing, repairing, and exporting a colorization while preserving the original ink, text, and screentones.
+description: Use when colorizing black-and-white manga, manhwa, manhua, or comics; using supplied character images as color and material references; researching character colors; recoloring a costume across pages; or reviewing, repairing, and exporting a colorization while preserving the original ink, text, and screentones.
 license: GPL-3.0-or-later
 compatibility: Requires the portable numera-comic-colorizer binary on Windows or Linux (x64 or arm64). A compatible host image tool is optional; local color proposals work offline.
 ---
@@ -49,6 +49,12 @@ Use `import --reading-direction ltr` or `--reading-direction rtl` to override th
 [Workflow and prompts](references/multi-agent-workflow.md) defines the handoffs. Record completed searches with `references ingest --record-search-round <CHARACTER[:STATE]> --search-round-id <ID>` and keep the receipts on resume. Use `qa repair` or `repair plan` to plan fixes; `qa check` records the round once it validates a new post-repair render. If no repair is needed, record that 5b had no input. Do not claim independent review if a single agent performed separate role passes.
 
 For large pages, pass grayscale PNG planes to `masks revise` through the [mask override JSON](references/preservation.md) instead of embedding pixel arrays. When a host uses a known fixed-size preset, prepare the job with `jobs prepare --target-size <WIDTHxHEIGHT>`. See [host image tools](references/host-image-tools.md) for declaring a result transform and handling a size mismatch.
+
+## Supplied character images
+
+Use the [character reference workflow](references/reference-research.md#supplied-character-artwork) when the user supplies colored character artwork. Build and inspect the page masks, optionally refine narrow outline gaps with `masks refine`, then assign explicit character, costume state, part, crop, and current page-region labels in a manifest. Import it with `references character-import`. Review the staged image patches and provisional colors before locking the palette. Do not infer that importing a portrait automatically identifies its matching character on the manga page.
+
+Use `masks hints` after approval to export source-bound interior color controls. Use `compose --mode region-flat --device auto` for native base-color application. For material-guided smooth-field proposals, follow the [host image contract](references/host-image-tools.md#character-material-bindings) and preserve source texture. After changing masks, reimport every affected part's target assignments and use `palette rebind-materials` to reconfirm several character states together; never reuse stale label numbers.
 
 ## Delivery quality
 

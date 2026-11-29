@@ -356,6 +356,8 @@ fn repair_prompt_only_names_the_failed_region_and_evidence() {
     ex.job.region_mappings = ["face-1", "shirt-2"]
         .into_iter()
         .map(|id| RegionColorMapping {
+            target: None,
+            materials: vec![],
             region_id: RegionId::new(id).unwrap(),
             character_id: None,
             state_id: None,

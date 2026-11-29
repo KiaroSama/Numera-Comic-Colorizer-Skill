@@ -190,6 +190,12 @@
             "provisional",
             "conflicted"
           ]
+        },
+        "materials": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/material_sample"
+          }
         }
       }
     },
@@ -248,6 +254,178 @@
         },
         "verified": {
           "type": "boolean"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "page_id",
+                "source_sha256",
+                "mask_rev",
+                "mask_sha256",
+                "target"
+              ],
+              "properties": {
+                "page_id": {
+                  "$ref": "#/$defs/id"
+                },
+                "source_sha256": {
+                  "$ref": "#/$defs/sha256"
+                },
+                "mask_rev": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "mask_sha256": {
+                  "$ref": "#/$defs/sha256"
+                },
+                "target": {
+                  "$ref": "#/$defs/region_target"
+                },
+                "membership_sha256": {
+                  "anyOf": [
+                    { "$ref": "#/$defs/sha256" },
+                    { "type": "null" }
+                  ]
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "material_sample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ref_id",
+        "source_sha256",
+        "patch_sha256",
+        "source_crop",
+        "srgb",
+        "sample_count",
+        "luma_range",
+        "chroma_range",
+        "mean_luma_step"
+      ],
+      "properties": {
+        "ref_id": {
+          "$ref": "#/$defs/id"
+        },
+        "source_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "patch_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "source_crop": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            },
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            }
+          ],
+          "items": false,
+          "minItems": 4
+        },
+        "srgb": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "sample_count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2097152
+        },
+        "luma_range": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "chroma_range": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "mean_luma_step": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        }
+      }
+    },
+    "relative_path": {
+      "type": "string",
+      "pattern": "^(?!.*?/(?![\\s\\S]))(?:(?!(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Nn][Ii][Nn]\\$|[Cc][Oo][Nn][Oo][Uu][Tt]\\$|[Cc][Oo][Mm][0-9¹²³]|[Ll][Pp][Tt][0-9¹²³]) *(?:[./]|$))[^/\\\\:<>\"|?*\\u0000-\\u001f\\u007f-\\u009f]*[^/\\\\:<>\"|?*\\u0000-\\u001f\\u007f-\\u009f .](?:/|$))+(?![\\s\\S])",
+      "description": "A portable UTF-8 path relative to the work root, with forward slashes and no parent segments."
+    },
+    "region_target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "label",
+        "bounds",
+        "interior",
+        "labels_relpath",
+        "labels_sha256"
+      ],
+      "properties": {
+        "label": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "bounds": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "interior": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "labels_relpath": {
+          "$ref": "#/$defs/relative_path"
+        },
+        "labels_sha256": {
+          "$ref": "#/$defs/sha256"
         }
       }
     }

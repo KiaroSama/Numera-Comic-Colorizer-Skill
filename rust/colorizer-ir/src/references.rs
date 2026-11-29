@@ -37,6 +37,8 @@ pub enum ReviewStatus {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReferenceRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
     pub ref_id: String,
     pub local_relpath: RelativeWorkPath,
     pub sha256: Sha256Digest,
@@ -120,10 +122,8 @@ pub fn ingest_references(
     let mut ids = BTreeMap::new();
     let mut hashes = BTreeSet::new();
     for record in &bank.records {
-        if ids
-            .insert(record.ref_id.clone(), record.sha256.clone())
-            .is_some()
-            || !hashes.insert(record.sha256.clone())
+        if ids.insert(record.ref_id.clone(), record.clone()).is_some()
+            || record.character_id.is_none() && !hashes.insert(record.sha256.clone())
         {
             return Err(ColorizerError::DuplicateKey(
                 "reference bank ID or digest".into(),
@@ -133,6 +133,14 @@ pub fn ingest_references(
     let mut added = Vec::new();
     for record in &submission.records {
         crate::digest::validate_id(&record.ref_id)?;
+        for id in record
+            .character_id
+            .iter()
+            .chain(&record.state_id)
+            .chain(&record.part)
+        {
+            crate::digest::validate_id(id)?;
+        }
         let verified_web = record.source_type == ReferenceSourceType::VerifiedWeb;
         let approved = record.status == ReviewStatus::Approved;
         if (verified_web
@@ -140,6 +148,7 @@ pub fn ingest_references(
             || (approved && record.source_type == ReferenceSourceType::Provisional)
             || !record.local_relpath.as_str().starts_with("references/")
             || record.priority != record.source_type.priority()
+            || record.part.is_some() && record.state_id.is_none()
             || record.state_id.is_some() && record.character_id.is_none()
             || record.crop_rect.is_some_and(|[x, y, w, h]| {
                 w == 0 || h == 0 || x.checked_add(w).is_none() || y.checked_add(h).is_none()
@@ -162,13 +171,16 @@ pub fn ingest_references(
                 record.local_relpath.to_string(),
             ));
         }
-        if let Some(prior) = ids.get(&record.ref_id)
-            && prior != &record.sha256
-        {
-            return Err(ColorizerError::DuplicateKey(record.ref_id.clone()));
+        if let Some(prior) = ids.get(&record.ref_id) {
+            let mut replay = record.clone();
+            replay.retrieved_utc.clone_from(&prior.retrieved_utc);
+            if &replay != prior {
+                return Err(ColorizerError::DuplicateKey(record.ref_id.clone()));
+            }
+            continue;
         }
-        ids.insert(record.ref_id.clone(), record.sha256.clone());
-        if hashes.insert(record.sha256.clone()) {
+        ids.insert(record.ref_id.clone(), record.clone());
+        if record.character_id.is_some() || hashes.insert(record.sha256.clone()) {
             added.push(record.clone());
         }
     }

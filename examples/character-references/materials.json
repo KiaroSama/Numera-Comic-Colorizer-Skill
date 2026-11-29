@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "parts": [
+    {
+      "character_id": "mira",
+      "state_id": "winter",
+      "part": "coat",
+      "images": [
+        { "path": "front.png", "crop": [32, 16, 24, 32] },
+        { "path": "back.png", "crop": [8, 24, 24, 24] }
+      ],
+      "targets": [
+        { "page_id": "page-0001", "label": 2 },
+        { "page_id": "page-0004", "label": 1 }
+      ]
+    }
+  ]
+}

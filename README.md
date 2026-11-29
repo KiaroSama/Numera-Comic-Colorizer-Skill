@@ -238,3 +238,5 @@ Copyright (c) Kiaro Sama. Released under the [GNU General Public License v3.0 or
 | Litecoin (LTC) | LTC | `ltc1qntqnnrunadurnw4cshv3qgspywrueyyeyngwuy` |
 | Solana (SOL) | Solana | `7B2wkczUjmkDhETwQuknBL8sUsbuV7nErxc317TmQuwR` |
 | Polygon (POL) | Polygon | `0x0Bd0BA443a8B9cf15922bf7f0Bb0a4b495fD06Ef` |
+
+To color a character from supplied artwork, use `references character-import` with explicit character, outfit, part, crop and page-region assignments. The [reference workflow](skills/numera-comic-colorizer/references/reference-research.md#supplied-character-artwork) covers native color application and material-guided host jobs. A [sample manifest](examples/character-references/materials.json) and [JSON Schema](schemas/character-references.schema.json) are included.

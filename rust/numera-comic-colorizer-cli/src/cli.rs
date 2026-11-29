@@ -154,6 +154,13 @@ impl From<ReadingDirection> for colorizer_io::ReadingDirection {
 
 #[derive(Subcommand)]
 pub enum References {
+    /// Propose character colors and material guidance from assigned local image crops.
+    CharacterImport {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        manifest: PathBuf,
+    },
     Discover {
         #[arg(long)]
         project: PathBuf,
@@ -175,6 +182,13 @@ pub enum References {
 }
 #[derive(Subcommand)]
 pub enum Palette {
+    /// Reconfirm only material region assignments across multiple character states.
+    RebindMaterials {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
     Propose {
         #[arg(long)]
         project: PathBuf,

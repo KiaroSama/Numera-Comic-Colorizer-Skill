@@ -1,5 +1,6 @@
 //! Command-line entry points and local workflow orchestration.
 #![forbid(unsafe_code)]
+mod character_import;
 pub mod cli;
 mod cmd_compose;
 mod cmd_core;
@@ -11,6 +12,7 @@ mod cmd_palette;
 mod cmd_workflow;
 mod files;
 mod logging;
+mod material_bindings;
 
 use cli::{Batch, Cli, Command, Jobs, Masks, Palette, Qa, References, Repair};
 use colorizer_ir::{ColorizerResult, LogLevel};
@@ -27,12 +29,16 @@ fn workspace(command: &Command) -> Option<&Path> {
         | Command::Resume { project }
         | Command::Status { project } => Some(project),
         Command::References {
-            action: References::Discover { project } | References::Ingest { project, .. },
+            action:
+                References::Discover { project }
+                | References::Ingest { project, .. }
+                | References::CharacterImport { project, .. },
         } => Some(project),
         Command::Palette {
             action:
                 Palette::Propose { project, .. }
                 | Palette::Lock { project, .. }
+                | Palette::RebindMaterials { project, .. }
                 | Palette::Revise { project, .. },
         } => Some(project),
         Command::Masks {

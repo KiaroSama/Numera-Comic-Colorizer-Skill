@@ -150,6 +150,25 @@ macro_rules! identifier {
 identifier!(PageId);
 identifier!(RegionId);
 
+/// Hash each nonzero label's exact source-space membership as ordered (start, length) pixel runs.
+pub fn region_membership_hashes(labels: &[u16]) -> std::collections::BTreeMap<u16, Sha256Digest> {
+    let mut states = std::collections::BTreeMap::<u16, Sha256>::new();
+    let mut start = 0u64;
+    for run in labels.chunk_by(|a, b| a == b) {
+        let length = run.len() as u64;
+        if run[0] != 0 {
+            let hash = states.entry(run[0]).or_default();
+            hash.update(start.to_le_bytes());
+            hash.update(length.to_le_bytes());
+        }
+        start += length;
+    }
+    states
+        .into_iter()
+        .map(|(label, hash)| (label, Sha256Digest(encode_hex(&hash.finalize()))))
+        .collect()
+}
+
 fn encode_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut hex = String::with_capacity(bytes.len() * 2);

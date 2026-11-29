@@ -2,7 +2,7 @@
 
 The host chooses an available image tool, or the user supplies a local proposal. The Rust CLI does not contact image tools or require network access. Discover the tool's capabilities from its actual schema and documented behavior. Record observed support and unknowns in `HostCapabilities`; never infer mask polarity, forwarded references, size limits, original retrieval, seed support, or job semantics from a tool's label.
 
-In `colorizer-host`, `prepare_jobs` collects active references from the locked color bible and passes `references.len()` to `select_capability_route`. It selects `awaiting_host_render` if the count exceeds `HostCapabilities.max_references`, if the limit is absent for a nonempty set, or if `original_retrieval` is `Unsupported`. It keeps the full reference set. Do not drop references to make a request fit; wait for a capable host or prepare a local proposal. Verify forwarded inputs before treating them as evidence.
+In `colorizer-host`, `prepare_jobs` collects references for each page's current approved bindings and counts unique physical `(relpath, sha256)` image inputs for `select_capability_route`. Several semantic associations may name the same PNG. `plan` previews the largest per-page attachment count. A route selects `awaiting_host_render` if its count exceeds `HostCapabilities.max_references`, if the limit is absent for a nonempty set, or if `original_retrieval` is `Unsupported`. It keeps the full reference set. Do not drop distinct reference images to make a request fit; wait for a capable host or prepare a local proposal. Verify forwarded inputs before treating them as evidence.
 
 If the route can proceed, use native-mask source editing when you can verify source and mask inputs. If the tool accepts the source but no verified native mask, request a source-conditioned proposal and enforce the mask during local composition. If source input is unavailable, use a palette-only route or local input.
 
@@ -11,6 +11,16 @@ If the route can proceed, use native-mask source editing when you can verify sou
 Keep the colorized page's exact source pixel dimensions (`width x height`). Do not resize or crop the page or distort its aspect ratio. Apply color only. Leave source line art, textures, screentones, hatching, and object shapes untouched; never redraw or restyle them.
 
 For a known host preset, use `jobs prepare --target-size <WIDTHxHEIGHT>` to record the expected mapping before submission. If the request does not already declare the host's fixed-size mapping, record the verified mapping in the optional `RenderJobResult.declared_transform` as `UniformScalePad` (`uniform_scale_pad` in JSON). Record the actual scale and padding; do not infer them from size alone or edit an existing request. Ingestion checks the mapping and the returned dimensions. It quarantines undeclared size mismatches and nonuniform scaling when the larger scale divided by the smaller exceeds `1.01`. `compose-v2` registers a valid proposal to the exact `(page.width, page.height)` before applying color to the source.
+
+## Character material bindings
+
+Read `region_mappings` and their `materials` from the immutable request. Each material sample identifies a supplied PNG patch, its reference association and digest, and measured color/texture descriptors. Group attachments by `(relpath, sha256)`, attach each physical image once, and retain every association ID when explaining which character/state/part it represents. Verify each file against its recorded digest before submission.
+
+For a source-edit mapping, verify `target.labels_relpath` against `target.labels_sha256`. Decode that source-sized 16-bit label PNG and select exactly the pixels equal to `target.label`. Check the stated bounds and interior pixel against that selection. Use those pixels as the region mask when the host supports one; otherwise supply the source-space bounds, verified point, and explicit character/part assignment as spatial guidance. Apply the request's declared transform to any forwarded region mask or coordinates. Do not change the canonical page or treat a bare numeric label as a location. A palette-only route omits target geometry and must not be treated as a page edit.
+
+Use the approved base color and the actual patch as appearance evidence. `chroma_range` can guide smooth color variation. `luma_range` and `mean_luma_step` describe contrast and grain in the reference; they are not permission to replace target luminance, redraw a material pattern, or add high-frequency detail. Keep source shading, ink, screentones, hatching, and protected samples. Native region-flat applies the base color; reference-conditioned material appearance requires a capable host. Neither route performs automatic character identification.
+
+Numeric mappings that no longer match current resolved page evidence are withheld. After mask edits, follow `references character-import` and `palette rebind-materials` to establish current targets before preparing new jobs. Reduce the number of patches or targets if the request exceeds the documented 16 MiB exchange limit.
 
 ## Submit, retrieve, and ingest
 

@@ -19,10 +19,11 @@ pub(crate) const MARKET: &str = ".agents/plugins/marketplace.json";
 const CLAUDE_MARKET: &str = ".claude-plugin/marketplace.json";
 pub(crate) const INVENTORY: &str = "install/skill-files.txt";
 pub(crate) const LICENSE: &str = "GPL-3.0-or-later";
-const SCHEMAS: [&str; 9] = [
+const SCHEMAS: [&str; 10] = [
     "project",
     "references",
     "color-bible",
+    "character-references",
     "style-lock",
     "masks",
     "host-capabilities",

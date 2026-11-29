@@ -69,7 +69,7 @@ The integrated workspace run on Windows 11 x64 with Rust `1.100.1` (`2026-11-28`
 | `numera-comic-colorizer-cli` | 16/16 | 5 unit tests plus 11 binary integration tests across `import --reading-direction`, durable search and repair round receipts (`references ingest --record-search-round` and `qa repair`/`qa check`), workflow, export quality tiers, resume, A22, A35, A36, and A37 |
 | `xtask` | 6/6 | Separated local-export vs source-bound host-original ingestion checks in `evaluate` (preventing zero-job offline A22 promotion), tag-bound release workflow checks, package version and source-SHA provenance tests, target mapping, and workspace verification |
 
-The repository contains nine Draft 2020-12 JSON schemas, 15 QA defect codes, five plugin manifests, and two marketplace indexes. `xtask verify` checks both indexes against the workspace version and scans both for forbidden identifiers.
+The repository contains ten Draft 2020-12 JSON schemas, 15 QA defect codes, five plugin manifests, and two marketplace indexes. `xtask verify` checks both indexes against the workspace version and scans both for forbidden identifiers.
 
 The GPU parity fixture used an 8 KiB tile budget. CPU and GPU preserved protected samples exactly in RGBA8 and RGBA16. Editable samples differed by at most one least-significant bit. See [performance](performance.md) for the separate debug timing run.
 

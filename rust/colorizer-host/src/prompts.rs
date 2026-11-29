@@ -64,6 +64,12 @@ fn prompt(
     }
     let data = serde_json::json!({"mode":job.mode,"references":job.references.iter().map(|r| &r.ref_id).collect::<Vec<_>>(),"colors":job.region_mappings.iter().filter(|m| repair.is_none_or(|(r,_)| r == &m.region_id)).collect::<Vec<_>>()});
     text.push_str(&format!(" Use the supplied reference bindings and color data: {data}. When a source crop is supplied: Preserve exact source dimensions, aspect ratio, geometry, ink, textures, screentones, and object shapes; apply color only."));
+    if job.region_mappings.iter().any(|m| !m.materials.is_empty()) {
+        text.push_str(" Each material entry names the patch for the assigned character, state and part. Match the approved base color. Use chroma_range for smooth color variation. luma_range and mean_luma_step describe contrast and grain in the reference.");
+        if matches!(route, SourceEditNativeMask | SourceConditionedLocalMask) {
+            text.push_str(" Select pixels equal to target.label in the verified 16-bit labels PNG in source coordinates. The bounds and interior pixel locate the assigned region. Apply the declared transform to the selection together with the source. Keep source tone, geometry, ink and protected samples. Do not transfer high-frequency patterns from the patch.");
+        }
+    }
     let forbidden_changes: Vec<_> = FORBIDDEN_CHANGES.iter().map(|s| (*s).to_owned()).collect();
     text.push_str(&format!(
         " Forbidden changes: {}.",
