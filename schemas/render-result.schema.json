@@ -39,6 +39,12 @@
         "$ref": "#/$defs/artifact"
       }
     },
+    "declared_transform": {
+      "anyOf": [
+        { "$ref": "#/$defs/transform" },
+        { "type": "null" }
+      ]
+    },
     "reported_tool": {
       "anyOf": [
         {
@@ -92,6 +98,68 @@
       "type": "string",
       "pattern": "^(?!.*?/(?![\\s\\S]))(?:(?!(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Nn][Ii][Nn]\\$|[Cc][Oo][Nn][Oo][Uu][Tt]\\$|[Cc][Oo][Mm][0-9¹²³]|[Ll][Pp][Tt][0-9¹²³]) *(?:[./]|$))[^/\\\\:<>\"|?*\\u0000-\\u001f\\u007f-\\u009f]*[^/\\\\:<>\"|?*\\u0000-\\u001f\\u007f-\\u009f .](?:/|$))+(?![\\s\\S])",
       "description": "A portable UTF-8 path relative to the work root, with forward slashes and no parent segments."
+    },
+    "transform": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "src_width",
+        "src_height",
+        "dst_width",
+        "dst_height",
+        "pad_left",
+        "pad_top",
+        "scale_x",
+        "scale_y"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "identity",
+            "uniform_scale_pad"
+          ]
+        },
+        "src_width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "src_height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "dst_width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "dst_height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "pad_left": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "pad_top": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "scale_x": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "scale_y": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
     },
     "artifact": {
       "type": "object",

@@ -135,6 +135,7 @@ pub fn generate_exchange_examples(out_dir: &Path) -> ColorizerResult<()> {
         artifacts: vec![],
         reported_tool: None,
         reported_model: None,
+        declared_transform: None,
         warnings: vec![],
     };
     write_json(&out_dir.join("request.json"), &job, false)?;

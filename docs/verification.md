@@ -31,10 +31,13 @@ Check `compute.backend`, `compute.adapter`, and `compute.fallback_reason` in `do
 
 ## Opt-in source-bound live-host smoke
 
-1. Import a page you have permission to send to the chosen host. Prepare a full-page, source-bound job with `jobs prepare --project <path> --capabilities <path> --mode smooth-field`. Record submission intent with `jobs begin-attempt` before calling the host. Use the current source and references bound to that job.
-2. Save the host's original output bytes under `work/`. Record their SHA-256 in the job result with `is_original: true`, and ingest a successful result for that attempt. Keep the source digest and attempt receipt. Do not substitute a preview or re-encoded file.
-3. Run `compose --project <path> --mode smooth-field`, then run QA and visual review before exporting losslessly. Compare the approved render with the source at native resolution: exact width and height, no changes to protected pixels, and no redrawn line art, textures, screentones, hatching, or object shapes.
-4. Write a manifest with `project_dir` and `package` paths relative to the manifest and one `artifacts` entry per rendered page. Each entry records `path` relative to `work/`, `sha256`, `width`, and `height`. Run `cargo run --locked -p xtask -- evaluate --live-results <manifest>`. Check `local_export` and `host_ingestion` separately. Require `host_attested_ingestion` for live `A22`; it does not authenticate the provider. Redact credentials, authorization headers, and credentialed URLs before sharing evidence.
+On separate attempts, check that an undeclared size mismatch and a nonuniform scale ratio greater than `1.01` both go to quarantine. Neither may replace an accepted candidate.
+
+1. Import a page you have permission to send to the chosen host. To check PNG mask overrides, build the initial masks, then run `masks revise --project <path> --page <id> --override <file>` using the [PNG override example](../skills/numera-comic-colorizer/references/preservation.md) with the correct page dimensions. Inspect the resulting mask and confirm the manifest stays below 16 MiB.
+2. Prepare a full-page, source-bound job with `jobs prepare --project <path> --capabilities <path> --mode smooth-field`. Add `--target-size <WIDTHxHEIGHT>` if you are testing a known fixed-size preset. Record submission intent with `jobs begin-attempt` before calling the host. Use the current source and references bound to that job.
+3. Save the host's original output bytes under `work/`. Record their SHA-256 in the job result with `is_original: true`. Use `declared_transform` to report a verified `UniformScalePad` when the request does not declare that mapping. Ingest the successful result, and keep the source digest and attempt receipt. Do not substitute a preview or re-encoded file.
+4. Run `compose --project <path> --mode smooth-field`, then run QA and visual review before exporting losslessly. Compare the approved render with the source at native resolution: exact width and height, no changes to protected pixels, and no redrawn line art, textures, screentones, hatching, or object shapes.
+5. Write a manifest with `project_dir` and `package` paths relative to the manifest and one `artifacts` entry per rendered page. Each entry records `path` relative to `work/`, `sha256`, `width`, and `height`. Run `cargo run --locked -p xtask -- evaluate --live-results <manifest>`. Check `local_export` and `host_ingestion` separately. Require `host_attested_ingestion` for live `A22`; it does not authenticate the provider. Redact credentials, authorization headers, and credentialed URLs before sharing evidence.
 
 ## Historical Windows workstation checks
 
@@ -66,7 +69,7 @@ The integrated workspace run on Windows 11 x64 with Rust `1.100.1` (`2026-11-28`
 | `numera-comic-colorizer-cli` | 16/16 | 5 unit tests plus 11 binary integration tests across `import --reading-direction`, durable search and repair round receipts (`references ingest --record-search-round` and `qa repair`/`qa check`), workflow, export quality tiers, resume, A22, A35, A36, and A37 |
 | `xtask` | 6/6 | Separated local-export vs source-bound host-original ingestion checks in `evaluate` (preventing zero-job offline A22 promotion), tag-bound release workflow checks, package version and source-SHA provenance tests, target mapping, and workspace verification |
 
-The repository contains nine JSON schemas declaring Draft 2020-12, 15 QA defect codes, five plugin manifests, and one separate marketplace index.
+The repository contains nine Draft 2020-12 JSON schemas, 15 QA defect codes, five plugin manifests, and two marketplace indexes. `xtask verify` checks both indexes against the workspace version and scans both for forbidden identifiers.
 
 The GPU parity fixture used an 8 KiB tile budget. CPU and GPU preserved protected samples exactly in RGBA8 and RGBA16. Editable samples differed by at most one least-significant bit. See [performance](performance.md) for the separate debug timing run.
 
@@ -105,7 +108,7 @@ Local verification downloaded the `windows-x64` release archive and signatures i
 
 ## Release source checks for `v1.0.1` and later
 
-The release workflow expects an existing `vMAJOR.MINOR.PATCH` tag, with an optional prerelease suffix. It checks the workspace, five plugin manifests, and marketplace version at the tag's commit. Build jobs check out the resolved SHA and confirm the executable reports the expected version. The `numera-signing` job re-fetches the tag, checks the archives' embedded provenance, and signs `SHA256SUMS`, which includes the digest of `PROVENANCE.json`. Replacing existing release assets requires an explicit manual choice. Only Windows and Linux x64 and arm64 packages ship; the README is English only. The older `v1.0` results above do not verify these new workflow checks.
+The release workflow expects an existing `vMAJOR.MINOR.PATCH` tag, with an optional prerelease suffix. It checks the workspace, five plugin manifests, and Agent Plugins marketplace version at the tag's commit. From `v1.0.4`, the source `xtask verify` also checks the Claude Code marketplace manifest. To verify host discovery, run `claude plugin validate .` and follow the [marketplace install instructions](../README.md#install); the source check does not install the plugin. Build jobs check out the resolved SHA and confirm the executable reports the expected version. The `numera-signing` job re-fetches the tag, checks the archives' embedded provenance, and signs `SHA256SUMS`, which includes the digest of `PROVENANCE.json`. Replacing existing release assets requires an explicit manual choice. Only Windows and Linux x64 and arm64 packages ship; the README is English only. The older `v1.0` results above do not verify these new workflow checks.
 
 ## Canonical binary and T12 end-to-end verification
 

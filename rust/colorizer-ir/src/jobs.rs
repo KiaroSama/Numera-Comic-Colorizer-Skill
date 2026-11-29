@@ -63,29 +63,83 @@ pub struct CoordinateTransform {
 }
 impl CoordinateTransform {
     pub fn validate(&self) -> ColorizerResult<()> {
+        let (sx, sy) = (f64::from(self.scale_x), f64::from(self.scale_y));
+        let (lo, hi) = (sx.min(sy), sx.max(sy));
+        let w = f64::from(self.src_width) * sx;
+        let h = f64::from(self.src_height) * sy;
         if self.src_width == 0
             || self.src_height == 0
             || self.dst_width == 0
             || self.dst_height == 0
-            || !self.scale_x.is_finite()
-            || self.scale_x <= 0.
-            || self.scale_x != self.scale_y
-            || f64::from(self.src_width) * f64::from(self.scale_x) + f64::from(self.pad_left)
-                > f64::from(self.dst_width) + 0.001
-            || f64::from(self.src_height) * f64::from(self.scale_y) + f64::from(self.pad_top)
-                > f64::from(self.dst_height) + 0.001
+            || !sx.is_finite()
+            || !sy.is_finite()
+            || sx <= 0.0
+            || sy <= 0.0
+            || hi / lo > 1.01
+            || w < 1.0
+            || h < 1.0
+            || w + f64::from(self.pad_left) > f64::from(self.dst_width) + 0.001
+            || h + f64::from(self.pad_top) > f64::from(self.dst_height) + 0.001
             || self.kind == TransformKind::Identity
                 && (self.src_width != self.dst_width
                     || self.src_height != self.dst_height
                     || self.pad_left != 0
                     || self.pad_top != 0
-                    || self.scale_x != 1.)
+                    || self.scale_x != 1.0
+                    || self.scale_y != 1.0)
         {
             return Err(ColorizerError::Validation(
                 "invalid coordinate transform".into(),
             ));
         }
         Ok(())
+    }
+
+    pub fn uniform_scale_pad(
+        src_width: u32,
+        src_height: u32,
+        dst_width: u32,
+        dst_height: u32,
+    ) -> ColorizerResult<Self> {
+        if [src_width, src_height, dst_width, dst_height].contains(&0) {
+            return Err(ColorizerError::Validation(
+                "coordinate transform dimensions must be positive".into(),
+            ));
+        }
+        let sx = f64::from(dst_width) / f64::from(src_width);
+        let sy = f64::from(dst_height) / f64::from(src_height);
+        let mut transform = Self {
+            kind: if (src_width, src_height) == (dst_width, dst_height) {
+                TransformKind::Identity
+            } else {
+                TransformKind::UniformScalePad
+            },
+            src_width,
+            src_height,
+            dst_width,
+            dst_height,
+            pad_left: 0,
+            pad_top: 0,
+            scale_x: sx as f32,
+            scale_y: sy as f32,
+        };
+        let scale = sx.min(sy);
+        if sx.max(sy) / scale > 1.01 {
+            let mut rounded = scale as f32;
+            if f64::from(rounded) > scale {
+                rounded = rounded.next_down();
+            }
+            let padding = |src, dst| {
+                ((f64::from(dst) - f64::from(src) * f64::from(rounded)).max(0.0) / 2.0).floor()
+                    as u32
+            };
+            transform.pad_left = padding(src_width, dst_width);
+            transform.pad_top = padding(src_height, dst_height);
+            transform.scale_x = rounded;
+            transform.scale_y = rounded;
+        }
+        transform.validate()?;
+        Ok(transform)
     }
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -333,7 +387,7 @@ pub struct ResultArtifact {
     pub format: Option<String>,
     pub is_original: bool,
 }
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RenderJobResult {
     pub schema_version: u32,
     pub render_job_id: String,
@@ -341,6 +395,8 @@ pub struct RenderJobResult {
     pub outcome: ResultOutcome,
     #[serde(default)]
     pub artifacts: Vec<ResultArtifact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_transform: Option<CoordinateTransform>,
     #[serde(default)]
     pub reported_tool: Option<String>,
     #[serde(default)]
@@ -384,14 +440,16 @@ impl RenderJobResult {
         Ok(next)
     }
 }
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ValidatedCandidate {
     pub render_job_id: String,
     pub attempt_id: String,
     pub artifact: ResultArtifact,
     pub sha256: Sha256Digest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_transform: Option<CoordinateTransform>,
 }
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum IngestOutcome {
     StateUpdated,

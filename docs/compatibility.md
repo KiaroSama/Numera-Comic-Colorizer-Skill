@@ -39,6 +39,8 @@ CBZ, CBR, and folder imports read `ComicInfo.xml` when present. The ten fields s
 
 PDF geometry version `3` records physical PDF points after applying each page's `/UserUnit`; raster dimensions and pixel budgets use the same scale. The unit must be positive and finite. Saved projects with `geometry_version < 3` are checked against the retained original. A missing version counts as `0`. Uncropped and cropped legacy pages, including version-2 pages with the default unit, still work when the saved `/MediaBox`, rotation, and effective `/CropBox` match within 0.001 physical PDF points. Missing source crops, previously unscaled nondefault units, missing or unreadable originals, and mismatched geometry stop export and package verification with reimport guidance. Redo the page masks and review after reimporting.
 
+For large mask revisions, `masks revise --override <file>` accepts `p_png`, `e_png`, `u_png`, `a_png`, and `r_png` paths to page-sized 8-bit grayscale PNGs. Relative paths resolve from the override JSON, and the CLI rejects symlinks. Inline arrays still work for small pages; the JSON limit remains 16 MiB.
+
 ## Host packages
 
 | Distribution | Manifest |
@@ -49,7 +51,11 @@ PDF geometry version `3` records physical PDF points after applying each page's 
 | Cursor | `.cursor-plugin/plugin.json` |
 | Antigravity | `.antigravity-plugin/plugin.json` |
 
-`.agents/plugins/marketplace.json` indexes the plugin. All five formats point to the same skill. The installer tracks the assets it owns, refuses unmanaged collisions, and leaves unrelated files alone. The coexistence test covers installing, updating, and uninstalling with Revayat Comic files present. No live host installation is implied by the presence of a manifest.
+All five formats point to the same skill. Claude Code reads [`.claude-plugin/marketplace.json`](../.claude-plugin/marketplace.json); the [Agent Plugins index](../.agents/plugins/marketplace.json) points to the same repository. See the [Claude Code install commands](../README.md#install).
+
+The portable installer tracks its own assets, refuses unmanaged collisions, and leaves unrelated files alone. The coexistence test covers installing, updating, and uninstalling with Revayat Comic files present. That test does not exercise installation through a live marketplace. The Claude Code marketplace index is for repository registration and is not part of the portable installer inventory.
+
+A host with fixed-size output can use `jobs prepare --target-size <WIDTHxHEIGHT>` or return a verified `UniformScalePad` in `RenderJobResult.declared_transform`. The two scale factors may differ by a ratio of at most `1.01`. Undeclared mismatches and nonuniform distortions beyond that tolerance are quarantined. The final page keeps the exact canonical source dimensions.
 
 ## Paths and UTF-8
 

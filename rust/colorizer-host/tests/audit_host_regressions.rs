@@ -2,7 +2,7 @@
 
 use colorizer_host::{
     begin_attempt, generate_exchange_examples, ingest_result, load_eligible_candidate,
-    prepare_jobs, verify_render_ingestion,
+    prepare_jobs, prepare_jobs_with_target_size, verify_render_ingestion,
 };
 use colorizer_ir::*;
 use serde::de::DeserializeOwned;
@@ -679,4 +679,98 @@ fn reviewed_layer_keeps_candidate_when_a_failure_arrives() {
     ));
     assert_eq!(ex.eligible(), Some(original));
     assert_eq!(ex.history()[0].state, JobState::Validated);
+}
+
+#[test]
+fn prepares_quantized_target_for_the_exact_source_crop() {
+    let ex = Exchange::new();
+    let mut project = ex.project();
+    let page = &mut project.pages[0];
+    page.width = 1536;
+    page.height = 1024;
+    let source = ex.root.resolve(&page.canonical_relpath).unwrap();
+    image::GrayImage::from_pixel(1536, 1024, image::Luma([240]))
+        .save(&source)
+        .unwrap();
+    page.canonical_sha256 = Sha256Digest::from_file(source).unwrap();
+    let jobs = prepare_jobs_with_target_size(
+        &project,
+        &ex.root,
+        &ex.first.capabilities,
+        &read(ex.temp.path(), "palette.json"),
+        &read(ex.temp.path(), "style.json"),
+        ColorMode::SmoothField,
+        Some((1264, 848)),
+    )
+    .unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].crop_rect, [0, 0, 1536, 1024]);
+    assert_eq!(jobs[0].transform.kind, TransformKind::UniformScalePad);
+    let t = &jobs[0].transform;
+    assert_eq!((t.src_width, t.src_height), (1536, 1024));
+    assert_eq!((t.dst_width, t.dst_height), (1264, 848));
+    assert_eq!((t.pad_left, t.pad_top), (0, 0));
+    assert_eq!((t.scale_x, t.scale_y), (1264.0 / 1536.0, 848.0 / 1024.0));
+    jobs[0].validate().unwrap();
+}
+
+#[test]
+fn scaled_original_requires_valid_crop_transform_and_binds_it_on_replay() {
+    let ex = Exchange::new();
+    let mut result = ex.result.clone();
+    let artifact = &mut result.artifacts[0];
+    let source = ex.root.resolve(&artifact.relpath).unwrap();
+    image::RgbImage::from_pixel(12, 8, image::Rgb([70, 120, 180]))
+        .save(&source)
+        .unwrap();
+    artifact.sha256 = Some(Sha256Digest::from_file(source).unwrap());
+    artifact.width = Some(12);
+    artifact.height = Some(8);
+    let transform = CoordinateTransform::uniform_scale_pad(4, 4, 12, 8).unwrap();
+    assert_eq!((transform.pad_left, transform.pad_top), (2, 0));
+
+    for (declared, expected) in [
+        (None, "image dimensions"),
+        (
+            Some(CoordinateTransform {
+                scale_x: 3.0,
+                pad_left: 0,
+                ..transform.clone()
+            }),
+            "coordinate transform",
+        ),
+        (
+            Some(CoordinateTransform::uniform_scale_pad(6, 4, 12, 8).unwrap()),
+            "source crop",
+        ),
+    ] {
+        result.declared_transform = declared;
+        assert!(matches!(
+            ex.ingest(&result),
+            IngestOutcome::Quarantined { reasons } if reasons[0].contains(expected)
+        ));
+        assert_eq!(ex.eligible(), None);
+    }
+
+    result.declared_transform = Some(transform.clone());
+    let receipt = candidate(ex.ingest(&result));
+    assert_eq!(receipt.declared_transform, Some(transform.clone()));
+    assert_eq!(ex.attempt_receipt(&ex.first.attempt_id), receipt);
+    assert_eq!(candidate(ex.ingest(&result)), receipt);
+
+    result.declared_transform = Some(CoordinateTransform {
+        pad_left: 1,
+        ..transform
+    });
+    assert!(matches!(
+        ex.ingest(&result),
+        IngestOutcome::Quarantined { reasons } if reasons[0].contains("conflicts")
+    ));
+    assert_eq!(ex.eligible(), Some(receipt.clone()));
+    let project = ex.project();
+    let _lock = ex.root.lock().unwrap();
+    assert_eq!(
+        verify_render_ingestion(&ex.root, &project, &ex.job).unwrap(),
+        receipt
+    );
 }

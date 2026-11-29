@@ -192,7 +192,10 @@ fn host_input(
     {
         return Err(ColorizerError::DigestMismatch("host candidate".into()));
     }
-    let t = &request.transform;
+    let t = candidate
+        .declared_transform
+        .as_ref()
+        .unwrap_or(&request.transform);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(t.dst_width);
     limits.max_image_height = Some(t.dst_height);

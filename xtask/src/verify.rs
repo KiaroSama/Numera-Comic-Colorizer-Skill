@@ -16,6 +16,7 @@ pub(crate) const MANIFESTS: [&str; 5] = [
     ".antigravity-plugin/plugin.json",
 ];
 pub(crate) const MARKET: &str = ".agents/plugins/marketplace.json";
+const CLAUDE_MARKET: &str = ".claude-plugin/marketplace.json";
 pub(crate) const INVENTORY: &str = "install/skill-files.txt";
 pub(crate) const LICENSE: &str = "GPL-3.0-or-later";
 const SCHEMAS: [&str; 9] = [
@@ -158,7 +159,23 @@ pub(crate) fn plugins(root: &Path) -> Result<()> {
     {
         return Err("marketplace does not point at the canonical colorizer plugin".into());
     }
-    for name in inventory(root)? {
+    let market: Value = read_json(&local(root, CLAUDE_MARKET)?)?;
+    let plugin = market["plugins"]
+        .as_array()
+        .and_then(|items| items.first())
+        .ok_or("missing Claude Code marketplace plugin entry")?;
+    if market["$schema"] != "https://code.claude.com/schemas/marketplace.json"
+        || market["name"] != "numera-comic-colorizer-skill"
+        || plugin["name"] != "numera-comic-colorizer"
+        || plugin["source"] != "./"
+        || plugin["version"] != version
+    {
+        return Err(format!("invalid Claude Code marketplace manifest: {CLAUDE_MARKET}").into());
+    }
+    for name in inventory(root)?
+        .into_iter()
+        .chain([CLAUDE_MARKET.to_owned()])
+    {
         if name.ends_with("references/host-image-tools.md") {
             continue;
         }

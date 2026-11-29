@@ -10,6 +10,18 @@ pub fn prepare_jobs(
     style_lock: &StyleLock,
     mode: ColorMode,
 ) -> ColorizerResult<Vec<RenderJobRequest>> {
+    prepare_jobs_with_target_size(project, root, caps, color_bible, style_lock, mode, None)
+}
+
+pub fn prepare_jobs_with_target_size(
+    project: &Project,
+    root: &WorkRoot,
+    caps: &HostCapabilities,
+    color_bible: &ColorBible,
+    style_lock: &StyleLock,
+    mode: ColorMode,
+    target_size: Option<(u32, u32)>,
+) -> ColorizerResult<Vec<RenderJobRequest>> {
     project.validate()?;
     if project.status == ProjectStatus::Completed {
         return Ok(Vec::new());
@@ -53,6 +65,7 @@ pub fn prepare_jobs(
             return Err(ColorizerError::DigestMismatch("canonical source".into()));
         }
         let [w, h] = [page.width, page.height];
+        let (dw, dh) = target_size.unwrap_or((w, h));
         let mask_rev = page
             .mask_rev
             .filter(|rev| *rev != 0)
@@ -64,17 +77,7 @@ pub fn prepare_jobs(
             crop_rect: [0, 0, w, h],
             source_sha256: page.canonical_sha256.clone(),
             source_dims: [w, h],
-            transform: CoordinateTransform {
-                kind: TransformKind::Identity,
-                src_width: w,
-                src_height: h,
-                dst_width: w,
-                dst_height: h,
-                pad_left: 0,
-                pad_top: 0,
-                scale_x: 1.0,
-                scale_y: 1.0,
-            },
+            transform: CoordinateTransform::uniform_scale_pad(w, h, dw, dh)?,
             mode,
             references: references.clone(),
             mask_rev,

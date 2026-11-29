@@ -48,6 +48,8 @@ Use `import --reading-direction ltr` or `--reading-direction rtl` to override th
 
 [Workflow and prompts](references/multi-agent-workflow.md) defines the handoffs. Record completed searches with `references ingest --record-search-round <CHARACTER[:STATE]> --search-round-id <ID>` and keep the receipts on resume. Use `qa repair` or `repair plan` to plan fixes; `qa check` records the round once it validates a new post-repair render. If no repair is needed, record that 5b had no input. Do not claim independent review if a single agent performed separate role passes.
 
+For large pages, pass grayscale PNG planes to `masks revise` through the [mask override JSON](references/preservation.md) instead of embedding pixel arrays. When a host uses a known fixed-size preset, prepare the job with `jobs prepare --target-size <WIDTHxHEIGHT>`. See [host image tools](references/host-image-tools.md) for declaring a result transform and handling a size mismatch.
+
 ## Delivery quality
 
 Use `export --quality lossless` (the default) for lossless PNG folders, CBZ, or Flate-compressed raster PDF. The optional pure Rust JPEG levels are `very-low` (50), `low` (68), `medium` (82), and `high` (92). They write `.jpg` pages in folders or CBZ, or `DCTDecode` raster streams in PDF. They affect only delivery files. Leave `work/originals/` and `work/rendered/` untouched. `preview` is a lossless PNG folder and has no `--quality` flag.

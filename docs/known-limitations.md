@@ -2,7 +2,7 @@
 
 ## External tools and local inputs
 
-The Rust CLI works with local files. Image generation, source editing, and web reference searches belong to the host agent. The CLI does not call providers or download their results. A host must retrieve original files and place them under the local workspace. A preview, thumbnail, or remote URL is not an original artifact. Hosted CI uses local fixtures and does not establish compatibility with a live provider. For an opt-in check, follow the [source-bound live-host smoke procedure](verification.md#opt-in-source-bound-live-host-smoke), then run `cargo run --locked -p xtask -- evaluate --live-results <manifest>` using the original-byte SHA-256 hashes in the job evidence. Redact secrets from any evidence you share.
+The Rust CLI works with local files. Image generation, source editing, and web reference searches belong to the host agent. The CLI does not call providers or download their results. A host must retrieve original files and place them under the local workspace. A preview, thumbnail, or remote URL is not an original artifact. For a known fixed-size preset, use `jobs prepare --target-size <WIDTHxHEIGHT>`. An explicit `UniformScalePad` in `RenderJobResult.declared_transform` can describe the actual preset when the host can verify its scale and padding. Ingestion quarantines undeclared size mismatches and scale ratios above `1.01`. Accepted proposals are registered to the exact source dimensions; a valid mapping does not excuse redrawn content. Hosted CI uses local fixtures and does not establish compatibility with a live provider. For an opt-in check, follow the [source-bound live-host smoke procedure](verification.md#opt-in-source-bound-live-host-smoke), then run `cargo run --locked -p xtask -- evaluate --live-results <manifest>` using the original-byte SHA-256 hashes in the job evidence. Redact secrets from any evidence you share.
 
 ## Protection and reading order
 
@@ -10,7 +10,7 @@ The geometric protection checks have synthetic test coverage. Handwritten manga 
 
 Import stores `reading_direction` in `project.json`, keeps source order, and preserves spreads as single pages. Set `--reading-direction <ltr|rtl>` explicitly if the `ComicInfo.xml` metadata is absent or wrong.
 
-Supply `r` as a pixel array to maintain semantic region labels in a mask override, particularly when making pixels editable. To clear a false positive before review, set `allow_false_positive_removal: true` and supply `--reason` or a nonblank JSON `reason`. The correction can remove only untouched automatic protection. A prior label edit or correction leaves the remaining automatic pixels eligible. `masks build` still refuses to overwrite confirmed or manually added protection after a semantic-only edit. Use `masks revise`. If a legacy manual revision lacks `auto_p_relpath`, the tool cannot reconstruct its provenance.
+Supply `r` or `r_png` to retain semantic region labels, particularly when making pixels editable. `r_png` is 8-bit, so use an inline `r` array for region IDs above 255. To clear a false positive before review, set `allow_false_positive_removal: true` and supply `--reason` or a nonblank JSON `reason`. The correction can remove only untouched automatic protection. A prior label edit or correction leaves the remaining automatic pixels eligible. `masks build` still refuses to overwrite confirmed or manually added protection after a semantic-only edit. Use `masks revise`. If a legacy manual revision lacks `auto_p_relpath`, the tool cannot reconstruct its provenance.
 
 `compose-v2` checks local shading at multiple scales and QA compares ink contrast against the allowed baseline. Visual review is still required for ambiguous art.
 
@@ -32,7 +32,7 @@ Artifact transactions recover failed commands and interrupted processes. File co
 
 Password-protected and split RAR `.cbr` archives are unsupported. Deterministic tests cover clean rejection of encrypted and multi-volume RAR headers without leaving partial project state. Unusual legacy RAR compression filters remain untested.
 
-The importer caps decoded images at 33,554,432 pixels. The archive reader caps supported page counts at 4,096, member output at 128 MiB, and total output at 2 GiB. `masks revise` reads inline JSON pixel arrays under the 16 MiB bounded JSON input limit (`BUDGET_EXHAUSTED` for oversized raw JSON plane payloads on large high-resolution pages). These are implementation limits, not measured throughput or process-memory limits.
+The importer caps decoded images at 33,554,432 pixels. The archive reader caps supported page counts at 4,096, member output at 128 MiB, and total output at 2 GiB. `masks revise` still caps the override JSON at 16 MiB and returns `BUDGET_EXHAUSTED` for oversized inline arrays. For large pages, use `p_png`, `e_png`, `u_png`, `a_png`, or `r_png` to reference non-symlink grayscale PNGs relative to the override file. These limits do not measure throughput or total process memory.
 
 ## GPU evidence
 

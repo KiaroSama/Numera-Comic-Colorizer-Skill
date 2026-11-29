@@ -10,7 +10,7 @@ If the route can proceed, use native-mask source editing when you can verify sou
 
 Keep the colorized page's exact source pixel dimensions (`width x height`). Do not resize or crop the page or distort its aspect ratio. Apply color only. Leave source line art, textures, screentones, hatching, and object shapes untouched; never redraw or restyle them.
 
-If the image tool can return only fixed aspect-ratio presets, the host must declare a uniform scale and padding transform (`UniformScalePad`) in the request before submission. `colorcore-rs` registers the full-page proposal back to `(page.width, page.height)` before `compose-v2` applies color using the untouched source luminance and texture. Ingestion checks the returned dimensions against the declared transform. If the route cannot bind that transform before submission, use an exact-size proposal or stop; do not stretch the source or edit an existing request.
+For a known host preset, use `jobs prepare --target-size <WIDTHxHEIGHT>` to record the expected mapping before submission. If the request does not already declare the host's fixed-size mapping, record the verified mapping in the optional `RenderJobResult.declared_transform` as `UniformScalePad` (`uniform_scale_pad` in JSON). Record the actual scale and padding; do not infer them from size alone or edit an existing request. Ingestion checks the mapping and the returned dimensions. It quarantines undeclared size mismatches and nonuniform scaling when the larger scale divided by the smaller exceeds `1.01`. `compose-v2` registers a valid proposal to the exact `(page.width, page.height)` before applying color to the source.
 
 ## Submit, retrieve, and ingest
 

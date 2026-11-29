@@ -40,6 +40,10 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
         }
         return Ok(quarantine(reason));
     }
+    let transform = match effective_transform(&job, result.declared_transform.as_ref()) {
+        Ok(transform) => transform,
+        Err(error) => return Ok(quarantine(&error.to_string())),
+    };
     let next = match result.outcome {
         ResultOutcome::Submitted => Some(JobState::Submitted),
         ResultOutcome::Pending => Some(JobState::Pending),
@@ -79,7 +83,12 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
     };
     let mut verified = None;
     for artifact in &result.artifacts {
-        match verify_artifact(root, artifact, &job) {
+        match verify_artifact(
+            root,
+            artifact,
+            transform,
+            result.declared_transform.is_some(),
+        ) {
             Ok(value) => {
                 if std::ptr::eq(primary, artifact) {
                     verified = Some(value);
@@ -121,6 +130,7 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
         if prior.render_job_id != job.render_job_id
             || prior.attempt_id != attempt.attempt_id
             || prior.sha256 != digest
+            || prior.declared_transform != result.declared_transform
         {
             return Ok(quarantine(
                 "candidate conflicts with the verified original for this attempt",
@@ -152,6 +162,7 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
             attempt_id: attempt.attempt_id.clone(),
             artifact,
             sha256: digest,
+            declared_transform: result.declared_transform.clone(),
         }
     };
     write_json(&attempt_path, &candidate, false)?;
@@ -233,12 +244,15 @@ pub fn load_eligible_candidate(
     };
     validate_job_references(root, &job)?;
     let history = read_history(root, &job)?;
-    Ok(Some(candidate).filter(|c| {
-        c.render_job_id == render_job_id
-            && history
-                .last()
-                .is_some_and(|a| a.attempt_id == c.attempt_id && a.state == JobState::Validated)
-    }))
+    if candidate.render_job_id != render_job_id
+        || history
+            .last()
+            .is_none_or(|a| a.attempt_id != candidate.attempt_id || a.state != JobState::Validated)
+    {
+        return Ok(None);
+    }
+    effective_transform(&job, candidate.declared_transform.as_ref())?;
+    Ok(Some(candidate))
 }
 /// Verify the successful original used by a current render against its attempt's capabilities.
 /// Hold the workspace lock.
@@ -314,7 +328,12 @@ pub fn verify_render_ingestion(
     let candidate = active.or(archived).ok_or_else(|| {
         ColorizerError::MissingArtifact("successful host original receipt".into())
     })?;
-    let (artifact, digest, _) = verify_artifact(root, &candidate.artifact, job)?;
+    let (artifact, digest, _) = verify_artifact(
+        root,
+        &candidate.artifact,
+        effective_transform(job, candidate.declared_transform.as_ref())?,
+        candidate.declared_transform.is_some(),
+    )?;
     if &candidate.render_job_id != job_id
         || candidate.attempt_id != attempt.attempt_id
         || candidate.artifact.role != job.expected_role
@@ -337,10 +356,28 @@ fn quarantine(reason: &str) -> IngestOutcome {
         reasons: vec![reason.into()],
     }
 }
+fn effective_transform<'a>(
+    job: &'a RenderJobRequest,
+    declared: Option<&'a CoordinateTransform>,
+) -> ColorizerResult<&'a CoordinateTransform> {
+    let Some(transform) = declared else {
+        return Ok(&job.transform);
+    };
+    transform.validate()?;
+    let [_, _, w, h] = job.crop_rect;
+    if (transform.src_width, transform.src_height) != (w, h) {
+        return Err(ColorizerError::Validation(
+            "declared transform does not match the job source crop".into(),
+        ));
+    }
+    Ok(transform)
+}
+
 fn verify_artifact(
     root: &WorkRoot,
     artifact: &ResultArtifact,
-    job: &RenderJobRequest,
+    transform: &CoordinateTransform,
+    has_declared_transform: bool,
 ) -> ColorizerResult<(ResultArtifact, Sha256Digest, Vec<u8>)> {
     if !artifact.is_original {
         return Err(ColorizerError::Validation(
@@ -364,8 +401,8 @@ fn verify_artifact(
             "image pixel limit exceeded".into(),
         ));
     }
-    if artifact.role != ArtifactRole::PaletteSheet
-        && (w, h) != (job.transform.dst_width, job.transform.dst_height)
+    if (has_declared_transform || artifact.role != ArtifactRole::PaletteSheet)
+        && (w, h) != (transform.dst_width, transform.dst_height)
     {
         return Err(ColorizerError::Validation(
             "image dimensions do not match the declared transform".into(),

@@ -6,6 +6,11 @@ use colorizer_vision::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{Cursor, Read},
+    path::{Path, PathBuf},
+};
 
 pub(crate) fn load(
     root: &WorkRoot,
@@ -112,16 +117,132 @@ fn protected_bounds(mask: &[u8], width: u32, [x, y, w, h]: [u32; 4]) -> Vec<[u32
 struct Override {
     width: u32,
     height: u32,
-    p: Vec<u8>,
-    e: Vec<u8>,
-    u: Vec<u8>,
-    a: Vec<u8>,
+    #[serde(default)]
+    p: Option<Vec<u8>>,
+    #[serde(default)]
+    e: Option<Vec<u8>>,
+    #[serde(default)]
+    u: Option<Vec<u8>>,
+    #[serde(default)]
+    a: Option<Vec<u8>>,
+    #[serde(default)]
     r: Option<Vec<u16>>,
+    #[serde(default)]
+    p_png: Option<PathBuf>,
+    #[serde(default)]
+    e_png: Option<PathBuf>,
+    #[serde(default)]
+    u_png: Option<PathBuf>,
+    #[serde(default)]
+    a_png: Option<PathBuf>,
+    #[serde(default)]
+    r_png: Option<PathBuf>,
     reason: Option<String>,
     #[serde(default)]
     allow_false_positive_removal: bool,
     #[serde(default)]
     regions: Vec<RequiredRegion>,
+}
+
+fn dual_plane(name: &str) -> ColorizerError {
+    invalid(format!(
+        "mask override plane {name} cannot specify both inline array and PNG path"
+    ))
+}
+
+fn load_plane(
+    name: &str,
+    inline: Option<Vec<u8>>,
+    png_path: Option<&Path>,
+    base_dir: &Path,
+    width: u32,
+    height: u32,
+) -> ColorizerResult<Option<Vec<u8>>> {
+    const MAX_BYTES: u64 = 32 * 1024 * 1024;
+    let raw = match (inline, png_path) {
+        (Some(_), Some(_)) => return Err(dual_plane(name)),
+        (inline, None) => return Ok(inline),
+        (None, Some(raw)) => raw,
+    };
+    let resolved = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        if raw.has_root()
+            || matches!(
+                raw.components().next(),
+                Some(std::path::Component::Prefix(_))
+            )
+        {
+            return Err(invalid(format!(
+                "mask override plane {name} PNG path must be absolute or relative to the manifest"
+            )));
+        }
+        base_dir.join(raw)
+    };
+    let check_link = |meta: &fs::Metadata| {
+        #[cfg(windows)]
+        let reparse = {
+            use std::os::windows::fs::MetadataExt;
+            meta.file_attributes() & 0x400 != 0
+        };
+        #[cfg(not(windows))]
+        let reparse = false;
+        if meta.file_type().is_symlink() || reparse {
+            return Err(invalid(format!(
+                "mask override plane {name} PNG path must not contain symlinks or reparse points"
+            )));
+        }
+        Ok(())
+    };
+    let parents: Vec<_> = resolved
+        .ancestors()
+        .skip(1)
+        .filter(|p| !p.as_os_str().is_empty())
+        .collect();
+    for parent in parents.into_iter().rev() {
+        check_link(&fs::symlink_metadata(parent)?)?;
+    }
+    let metadata = fs::symlink_metadata(&resolved)?;
+    check_link(&metadata)?;
+    if !metadata.is_file() {
+        return Err(invalid(format!(
+            "mask override plane {name} PNG must be a regular file"
+        )));
+    }
+    let too_large =
+        || ColorizerError::BudgetExhausted(format!("mask override plane {name} PNG bytes"));
+    if metadata.len() > MAX_BYTES {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(resolved)?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(too_large());
+    }
+
+    let mut reader = image::ImageReader::with_format(Cursor::new(&bytes), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(width);
+    limits.max_image_height = Some(height);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let img = reader
+        .decode()
+        .map_err(|e| invalid(format!("mask override plane {name} PNG: {e}")))?;
+    if (img.width(), img.height()) != (width, height) {
+        return Err(invalid(format!(
+            "mask override plane {name} PNG dimensions must be {width}x{height}"
+        )));
+    }
+    // The decoder can expand 1-, 2-, and 4-bit grayscale, so check the IHDR sample depth too.
+    if !matches!(img.color(), image::ColorType::L8) || bytes.get(24) != Some(&8) {
+        return Err(invalid(format!(
+            "mask override plane {name} PNG must be 8-bit grayscale"
+        )));
+    }
+    Ok(Some(img.into_luma8().into_raw()))
 }
 
 pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
@@ -197,21 +318,34 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
             {
                 let (m, before, r) = load(&root, page)?;
                 let o: Override = read(r#override)?;
-                let n = o.p.len();
+                let base_dir = r#override.parent().unwrap_or_else(|| Path::new("."));
+                let plane = |name, inline, png: Option<&Path>| {
+                    load_plane(name, inline, png, base_dir, page.width, page.height)?
+                        .ok_or_else(|| invalid(format!("mask override missing plane {name}")))
+                };
+                let p = plane("p", o.p, o.p_png.as_deref())?;
+                let e = plane("e", o.e, o.e_png.as_deref())?;
+                let u = plane("u", o.u, o.u_png.as_deref())?;
+                let a = plane("a", o.a, o.a_png.as_deref())?;
                 let removed = before
                     .p
                     .iter()
-                    .zip(&o.p)
+                    .zip(&p)
                     .any(|(&before, &after)| before != 0 && after == 0);
-                let fallback_r = if o.e.len() == before.r.len() {
-                    before
+                let labels = match (o.r, o.r_png.as_deref()) {
+                    (Some(_), Some(_)) => return Err(dual_plane("r")),
+                    (Some(labels), None) => labels,
+                    (None, Some(png)) => plane("r", None, Some(png))?
+                        .into_iter()
+                        .map(u16::from)
+                        .collect(),
+                    (None, None) if e.len() == before.r.len() => before
                         .r
                         .iter()
-                        .zip(&o.e)
+                        .zip(&e)
                         .map(|(&id, &editable)| if editable != 0 { id } else { 0 })
-                        .collect()
-                } else {
-                    vec![0; n]
+                        .collect(),
+                    (None, None) => vec![0; p.len()],
                 };
                 let (m, b, regions) = colorizer_vision::apply_mask_revision_with_options(
                     page,
@@ -219,11 +353,11 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
                     MaskBuffers {
                         width: o.width,
                         height: o.height,
-                        p: o.p,
-                        e: o.e,
-                        u: o.u,
-                        a: o.a,
-                        r: o.r.unwrap_or(fallback_r),
+                        p,
+                        e,
+                        u,
+                        a,
+                        r: labels,
                     },
                     &root,
                     MaskRevisionOptions {

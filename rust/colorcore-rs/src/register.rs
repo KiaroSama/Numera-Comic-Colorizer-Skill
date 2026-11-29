@@ -49,8 +49,8 @@ pub fn validate_and_register_candidate(
         || w < 1.0
         || h < 1.0
         || scale_x.max(scale_y) / scale_x.min(scale_y) > 1.01
-        || w + f64::from(pad_left) > f64::from(dst_w)
-        || h + f64::from(pad_top) > f64::from(dst_h)
+        || w + f64::from(pad_left) > f64::from(dst_w) + 0.001
+        || h + f64::from(pad_top) > f64::from(dst_h) + 0.001
     {
         return Err(CoreError::Invalid(
             "invalid or nonuniform candidate transform",
@@ -59,8 +59,8 @@ pub fn validate_and_register_candidate(
     let mut bytes = Vec::with_capacity(n * candidate.bit_depth().bytes_per_pixel());
     for y in 0..src_h {
         for x in 0..src_w {
-            let cx = pad_left + ((f64::from(x) + 0.5) * scale_x).floor() as u32;
-            let cy = pad_top + ((f64::from(y) + 0.5) * scale_y).floor() as u32;
+            let cx = (pad_left + ((f64::from(x) + 0.5) * scale_x).floor() as u32).min(dst_w - 1);
+            let cy = (pad_top + ((f64::from(y) + 0.5) * scale_y).floor() as u32).min(dst_h - 1);
             bytes.extend_from_slice(
                 candidate.pixel_bytes(cy as usize * dst_w as usize + cx as usize),
             );

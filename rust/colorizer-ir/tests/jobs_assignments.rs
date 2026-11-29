@@ -118,6 +118,7 @@ fn outcome_unknown_is_reconciled_by_same_attempt_only() {
         artifacts: vec![],
         reported_tool: None,
         reported_model: None,
+        declared_transform: None,
         warnings: vec![],
     };
     assert!(result.validate_binding(&req, &attempt).is_err());

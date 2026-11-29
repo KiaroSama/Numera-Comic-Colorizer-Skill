@@ -17,24 +17,39 @@ pub(crate) fn plan(project_path: &Path, capabilities: &Path, mode: Mode) -> Colo
     crate::files::json(&root, "jobs/plan.json", &plan)?;
     Ok(plan)
 }
+fn parse_target_size(size: &str) -> ColorizerResult<(u32, u32)> {
+    let dimension = |part: &str| {
+        if !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        part.parse::<u32>().ok().filter(|&value| value != 0)
+    };
+    size.split_once(['x', 'X'])
+        .and_then(|(w, h)| Some((dimension(w)?, dimension(h)?)))
+        .ok_or_else(|| invalid("target size must be WIDTHxHEIGHT with positive integer dimensions"))
+}
+
 pub(crate) fn jobs(action: Jobs) -> ColorizerResult<Value> {
     match action {
         Jobs::Prepare {
             project: p,
             capabilities,
             mode,
+            target_size,
         } => {
+            let target_size = target_size.as_deref().map(parse_target_size).transpose()?;
             let (root, p) = project(&p)?;
             let caps = read(&capabilities)?;
             let bible = read(&path(&root, "color-bible.json")?)?;
             let style = read(&path(&root, "style-lock.json")?)?;
-            value(colorizer_host::prepare_jobs(
+            value(colorizer_host::prepare_jobs_with_target_size(
                 &p,
                 &root,
                 &caps,
                 &bible,
                 &style,
                 mode.into(),
+                target_size,
             )?)
         }
         Jobs::BeginAttempt {

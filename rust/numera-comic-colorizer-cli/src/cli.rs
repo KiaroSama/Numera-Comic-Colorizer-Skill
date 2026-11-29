@@ -234,6 +234,8 @@ pub enum Jobs {
         capabilities: PathBuf,
         #[arg(long, value_enum, default_value = "region-flat")]
         mode: Mode,
+        #[arg(long, value_name = "WIDTHxHEIGHT", allow_hyphen_values = true)]
+        target_size: Option<String>,
     },
     BeginAttempt {
         #[arg(long)]

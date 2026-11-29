@@ -49,7 +49,16 @@ Download the signed ZIP for your platform from the [latest GitHub release](https
 | Cursor | [`.cursor-plugin/plugin.json`](.cursor-plugin/plugin.json) |
 | Antigravity | [`.antigravity-plugin/plugin.json`](.antigravity-plugin/plugin.json) |
 
-All five formats share one skill. The [marketplace entry](.agents/plugins/marketplace.json) points to the same repository. The installer takes the package directory as `--source` and an installation directory as `--target`:
+All five formats share one skill. Claude Code reads [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json). The [Agent Plugins marketplace](.agents/plugins/marketplace.json) points to the same repository.
+
+To install the skill through the Claude Code marketplace, run:
+
+```sh
+claude plugin marketplace add KiaroSama/Numera-Comic-Colorizer-Skill
+claude plugin install numera-comic-colorizer@numera-comic-colorizer-skill
+```
+
+The marketplace installs the skill. Download the signed ZIP separately for the CLI. If you use the CLI to install plugin files directly, pass the package directory as `--source` and the installation directory as `--target`:
 
 ```text
 numera-comic-colorizer install --source <dir> --target <dir> --format <format> [--overwrite-modified] [--json]
@@ -118,6 +127,10 @@ CBZ import and export support ten `ComicInfo.xml` fields: `Title`, `Series`, `Nu
 
 `masks build` refuses to replace confirmed or manually added protection, even after an edit that only changed region labels. Use `masks revise` instead. Before protection review, you can remove false positives in untouched automatic protection by setting `allow_false_positive_removal: true` and giving a nonblank `--reason` or JSON `reason`. Keep the existing `r` labels for unchanged editable pixels.
 
+For large pages, give `masks revise --override <file>` a JSON manifest with `width`, `height`, and a value for each of `p`, `e`, `u`, and `a`. Use `p_png`, `e_png`, `u_png`, or `a_png` in place of the corresponding inline array to stay under the 16 MiB JSON limit. Use non-symlink 8-bit grayscale PNGs at the exact page size. Relative paths resolve from the override JSON. To supply region labels, use `r_png` for IDs up to 255 or inline `r` for larger IDs. See the [PNG override example](skills/numera-comic-colorizer/references/preservation.md).
+
+For fixed-size host output, pass `jobs prepare --target-size <WIDTHxHEIGHT>` if you know the preset in advance. The host can also provide a verified `UniformScalePad` mapping in the result's optional `declared_transform` field. Registration allows at most a `1.01` ratio between the two scales to account for pixel rounding. It maps the proposal back to `(page.width, page.height)` without resizing the source. The CLI quarantines undeclared size mismatches and nonuniform distortions beyond that tolerance.
+
 Treat previews as unfinished. Before `export`, run `qa check` and `qa verify-review`. There is no force-export bypass.
 
 ```text
@@ -184,7 +197,7 @@ $ColorizerPublisher = Get-Content -Raw -Encoding utf8 'G:\Program Files\Numera C
 Set-Content -Encoding ascii -NoNewline -LiteralPath 'publisher-key.pem' -Value $ColorizerPublisher.public_key_pem
 openssl dgst -sha256 -verify publisher-key.pem -signature SHA256SUMS.sig SHA256SUMS
 if ($LASTEXITCODE -ne 0) { throw 'Checksum signature verification failed.' }
-$ColorizerArchive = 'numera-comic-colorizer-1.0.3-windows-x64.zip'
+$ColorizerArchive = 'numera-comic-colorizer-1.0.4-windows-x64.zip'
 openssl dgst -sha256 -verify publisher-key.pem -signature "$ColorizerArchive.sig" $ColorizerArchive
 if ($LASTEXITCODE -ne 0) { throw 'Archive signature verification failed.' }
 $ColorizerExpected = @(Get-Content -Encoding utf8 -LiteralPath 'SHA256SUMS' | Where-Object { ($_ -split '  ', 2)[1] -ceq $ColorizerArchive })

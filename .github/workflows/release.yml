@@ -73,6 +73,10 @@ jobs:
               exit 1
             fi
           done
+          if ! jq -e --arg version "$VERSION" '.plugins[0].version == $version' .claude-plugin/marketplace.json >/dev/null; then
+            printf 'Release version %s does not match .claude-plugin/marketplace.json.\n' "$VERSION" >&2
+            exit 1
+          fi
           printf 'tag=%s\nversion=%s\ncommit_sha=%s\n' "$TAG" "$VERSION" "$COMMIT_SHA" >> "$GITHUB_OUTPUT"
 
   build:
