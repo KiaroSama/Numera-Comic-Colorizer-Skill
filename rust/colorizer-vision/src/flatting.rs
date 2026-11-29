@@ -1,0 +1,228 @@
+//! Deterministic geometry in source coordinates. Zero is always the background label.
+use crate::MaskBuffers;
+use colorcore_rs::{CanonicalImage, ComposeOptions, relative_luminance};
+use colorizer_ir::{ColorizerError, ColorizerResult};
+use image::{DynamicImage, GenericImageView};
+use serde::Serialize;
+use std::collections::{BTreeMap, VecDeque};
+
+pub(crate) fn validate_labels(masks: &MaskBuffers) -> ColorizerResult<usize> {
+    let n = masks
+        .validate()
+        .map_err(|e| ColorizerError::Validation(e.to_string()))?;
+    if masks
+        .e
+        .iter()
+        .zip(&masks.r)
+        .any(|(&e, &label)| (e == 0) != (label == 0))
+    {
+        return Err(ColorizerError::Validation(
+            "editable mask and region labels disagree".into(),
+        ));
+    }
+    Ok(n)
+}
+
+// Two raster sweeps compute the city-block distance to the nearest inadmissible
+// sample, region boundary or page exterior. A boundary pixel has clearance one.
+fn clearance(masks: &MaskBuffers, enabled: impl Fn(usize) -> bool) -> Vec<u16> {
+    let width = masks.width as usize;
+    let n = masks.r.len();
+    let mut d = vec![0u16; n];
+    for i in 0..n {
+        let id = masks.r[i];
+        if id == 0 || !enabled(i) {
+            continue;
+        }
+        let left = if !i.is_multiple_of(width) && masks.r[i - 1] == id {
+            d[i - 1]
+        } else {
+            0
+        };
+        let up = if i >= width && masks.r[i - width] == id {
+            d[i - width]
+        } else {
+            0
+        };
+        d[i] = left.min(up).saturating_add(1);
+    }
+    for i in (0..n).rev() {
+        if d[i] <= 1 {
+            continue;
+        }
+        let id = masks.r[i];
+        let right = if !(i + 1).is_multiple_of(width) && masks.r[i + 1] == id {
+            d[i + 1]
+        } else {
+            0
+        };
+        let down = if i + width < n && masks.r[i + width] == id {
+            d[i + width]
+        } else {
+            0
+        };
+        d[i] = d[i].min(right.min(down).saturating_add(1));
+    }
+    d
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct InteriorPoint {
+    pub xy: [u32; 2],
+    pub clearance: u16,
+    pub active_pixels: u64,
+}
+
+/// Selects positive-coverage points above the native compositor's ink floor,
+/// breaking equal-distance ties by (y, x).
+pub fn interior_points(
+    source: &CanonicalImage,
+    masks: &MaskBuffers,
+) -> ColorizerResult<BTreeMap<u16, InteriorPoint>> {
+    validate_labels(masks)?;
+    if source.dimensions() != (masks.width, masks.height) {
+        return Err(ColorizerError::Validation(
+            "hint source and mask dimensions differ".into(),
+        ));
+    }
+    let ink_floor = ComposeOptions::default().preserve_black_ink_threshold;
+    let mut points = BTreeMap::new();
+    let width = masks.width as usize;
+    for (i, distance) in clearance(masks, |i| {
+        masks.a[i] != 0 && relative_luminance(source.linear_rgb(i)) > ink_floor
+    })
+    .into_iter()
+    .enumerate()
+    {
+        if distance == 0 {
+            continue;
+        }
+        let point = points.entry(masks.r[i]).or_insert(InteriorPoint {
+            xy: [0, 0],
+            clearance: 0,
+            active_pixels: 0,
+        });
+        point.active_pixels += 1;
+        if distance > point.clearance {
+            point.xy = [(i % width) as u32, (i / width) as u32];
+            point.clearance = distance;
+        }
+    }
+    Ok(points)
+}
+
+struct Grow<'a> {
+    width: usize,
+    prior: &'a [u16],
+    labels: Vec<u16>,
+    queue: VecDeque<u32>,
+    used: Vec<bool>,
+    seeded: Vec<bool>,
+    next: usize,
+}
+
+impl Grow<'_> {
+    fn neighbors(&self, i: usize) -> impl Iterator<Item = usize> + use<> {
+        let w = self.width;
+        [
+            (!i.is_multiple_of(w)).then(|| i - 1),
+            (i >= w).then(|| i - w),
+            (!(i + 1).is_multiple_of(w)).then_some(i + 1),
+            (i + w < self.prior.len()).then_some(i + w),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    fn grow(&mut self, allowed: &impl Fn(usize) -> bool) {
+        while let Some(i) = self.queue.pop_front() {
+            let i = i as usize;
+            for j in self.neighbors(i) {
+                if self.labels[j] == 0 && self.prior[j] == self.prior[i] && allowed(j) {
+                    self.labels[j] = self.labels[i];
+                    self.queue.push_back(j as u32);
+                }
+            }
+        }
+    }
+
+    fn seed_components(&mut self, allowed: impl Fn(usize) -> bool) -> ColorizerResult<()> {
+        for i in 0..self.prior.len() {
+            let original = self.prior[i];
+            if original == 0 || self.labels[i] != 0 || !allowed(i) {
+                continue;
+            }
+            let id = if self.seeded[usize::from(original)] {
+                while self.next < self.used.len() && self.used[self.next] {
+                    self.next += 1;
+                }
+                let label = u16::try_from(self.next).map_err(|_| {
+                    ColorizerError::BudgetExhausted("editable flat count exceeds 65535".into())
+                })?;
+                self.next += 1;
+                label
+            } else {
+                self.seeded[usize::from(original)] = true;
+                original
+            };
+            self.labels[i] = id;
+            self.queue.push_back(i as u32);
+            self.grow(&allowed);
+        }
+        Ok(())
+    }
+
+    fn expand(&mut self, allowed: impl Fn(usize) -> bool) {
+        // Seed only the frontier in raster order to bound memory on large solid flats.
+        for i in 0..self.labels.len() {
+            if self.labels[i] != 0
+                && self
+                    .neighbors(i)
+                    .any(|j| self.labels[j] == 0 && self.prior[j] == self.prior[i] && allowed(j))
+            {
+                self.queue.push_back(i as u32);
+            }
+        }
+        self.grow(&allowed);
+    }
+}
+
+/// Contracts light editable areas into four-connected cores, then regrows them
+/// without crossing prior labels. Narrow openings can separate larger core areas.
+/// The returned raster covers exactly E, including thin features and dark ink.
+pub fn refine_labels(
+    source: &DynamicImage,
+    masks: &MaskBuffers,
+    radius: u8,
+    ink_threshold: u8,
+) -> ColorizerResult<Vec<u16>> {
+    let n = validate_labels(masks)?;
+    if source.dimensions() != (masks.width, masks.height) || !(1..=16).contains(&radius) {
+        return Err(ColorizerError::Validation(
+            "flatting requires source dimensions and a radius of 1 through 16 pixels".into(),
+        ));
+    }
+    let luma = source.to_luma8();
+    let light = |i: usize| luma.as_raw()[i] > ink_threshold;
+    let distances = clearance(masks, light);
+    let mut used = vec![false; 1 + usize::from(u16::MAX)];
+    for &id in &masks.r {
+        used[usize::from(id)] = true;
+    }
+    let mut grow = Grow {
+        width: masks.width as usize,
+        prior: &masks.r,
+        labels: vec![0; n],
+        queue: VecDeque::new(),
+        seeded: vec![false; used.len()],
+        used,
+        next: 1,
+    };
+    grow.seed_components(|i| distances[i] > u16::from(radius))?;
+    drop(distances);
+    grow.expand(light);
+    // Tiny disconnected light flecks (including screentone dots) do not seed a flat.
+    grow.expand(|_| true);
+    grow.seed_components(|_| true)?;
+    Ok(grow.labels)
+}

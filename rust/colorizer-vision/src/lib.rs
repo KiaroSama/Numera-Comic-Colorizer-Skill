@@ -5,6 +5,8 @@ pub mod classify;
 pub mod correspondence;
 pub mod crops;
 pub mod detect;
+pub mod detections;
+pub mod flatting;
 pub mod masks;
 pub mod references;
 pub mod regions;
@@ -14,10 +16,13 @@ pub use {
     correspondence::*,
     crops::*,
     detect::*,
+    detections::*,
+    flatting::*,
     masks::{
         MaskBuffers, MaskRevisionOptions, ProtectionPolicy, apply_mask_revision,
-        apply_mask_revision_with_options, build_masks, has_confirmed_or_manual_protection,
-        load_auto_protection, protection_reviewed, render_mask_overlay_png, validate_masks,
+        apply_mask_revision_with_options, build_masks, build_masks_retaining_uncertainty,
+        has_confirmed_or_manual_protection, load_auto_protection, protection_reviewed,
+        render_mask_overlay_png, validate_masks,
     },
     references::*,
     regions::*,

@@ -5,6 +5,7 @@ mod cmd_compose;
 mod cmd_core;
 mod cmd_export;
 mod cmd_install;
+mod cmd_mask_tools;
 mod cmd_masks;
 mod cmd_palette;
 mod cmd_workflow;
@@ -38,7 +39,10 @@ fn workspace(command: &Command) -> Option<&Path> {
             action:
                 Masks::Build { project, .. }
                 | Masks::Inspect { project, .. }
-                | Masks::Revise { project, .. },
+                | Masks::Revise { project, .. }
+                | Masks::Refine { project, .. }
+                | Masks::ImportDetections { project, .. }
+                | Masks::Hints { project, .. },
         } => Some(project),
         Command::Jobs {
             action:

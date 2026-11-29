@@ -104,6 +104,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Status failed.' }
 | `references discover`, `references ingest` | Find local evidence and verify staged references. Use `--record-search-round <CHARACTER[:STATE]> --search-round-id <ID>` with `ingest` to record a completed search. |
 | `palette propose`, `palette lock`, `palette revise` | Manage versioned palettes and style decisions. |
 | `masks build`, `masks inspect`, `masks revise` | Set and review the regions where colors may change. |
+| `masks refine`, `masks import-detections`, `masks hints` | [Split editable flats, import uncertain detector geometry, and export interior color hints](docs/rust-colorization-toolkit.md). |
 | `plan` | Select routes supported by the recorded host capabilities. |
 | `jobs prepare`, `jobs begin-attempt`, `jobs ingest` | Prepare requests, record submission intent, and ingest local results. |
 | `compose` | Apply approved color layers to the source. |

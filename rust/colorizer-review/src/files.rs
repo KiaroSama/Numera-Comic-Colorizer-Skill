@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{Cursor, Read, Write},
+    io::{self, Cursor, Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -55,6 +55,47 @@ pub(crate) fn json<T: DeserializeOwned>(path: &Path) -> ColorizerResult<T> {
 
 pub(crate) fn atomic_json(path: &Path, value: &impl Serialize) -> ColorizerResult<()> {
     atomic_write(path, &serde_json::to_vec_pretty(value)?)
+}
+
+/// Keep region artifacts readable by both the CLI and the review loader. Pretty
+/// encoding is preferred, but a page with many small regions can exhaust the
+/// metadata budget on indentation alone.
+pub(crate) fn write_bounded_json(path: &Path, value: &impl Serialize) -> ColorizerResult<()> {
+    #[derive(Default)]
+    struct Buffer {
+        bytes: Vec<u8>,
+        full: bool,
+    }
+    impl Write for Buffer {
+        fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
+            if chunk.len() > METADATA_LIMIT as usize - self.bytes.len() {
+                self.full = true;
+                return Err(io::Error::other("metadata limit"));
+            }
+            self.bytes.extend_from_slice(chunk);
+            Ok(chunk.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut output = Buffer::default();
+    if let Err(error) = serde_json::to_writer_pretty(&mut output, value) {
+        if !output.full {
+            return Err(error.into());
+        }
+        output.bytes.clear();
+        output.full = false;
+        if let Err(error) = serde_json::to_writer(&mut output, value) {
+            if output.full {
+                return Err(ColorizerError::BudgetExhausted(
+                    "region evidence exceeds 16 MiB".into(),
+                ));
+            }
+            return Err(error.into());
+        }
+    }
+    atomic_write(path, &output.bytes)
 }
 
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> ColorizerResult<()> {

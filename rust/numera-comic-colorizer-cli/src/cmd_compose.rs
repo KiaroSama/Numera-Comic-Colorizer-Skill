@@ -19,28 +19,6 @@ use std::{collections::BTreeMap, io::Cursor, path::Path};
 fn core<T>(v: colorcore_rs::CoreResult<T>) -> ColorizerResult<T> {
     v.map_err(|e| invalid(e.to_string()))
 }
-fn canonical(img: DynamicImage, depth: u8) -> ColorizerResult<CanonicalImage> {
-    let (w, h) = (img.width(), img.height());
-    if depth > 8 {
-        core(CanonicalImage::new(
-            w,
-            h,
-            BitDepth::Rgba16,
-            img.into_rgba16()
-                .into_raw()
-                .into_iter()
-                .flat_map(u16::to_le_bytes)
-                .collect(),
-        ))
-    } else {
-        core(CanonicalImage::new(
-            w,
-            h,
-            BitDepth::Rgba8,
-            img.into_rgba8().into_raw(),
-        ))
-    }
-}
 fn png(img: DynamicImage) -> ColorizerResult<Vec<u8>> {
     let mut writer = Cursor::new(Vec::new());
     img.write_to(&mut writer, ImageFormat::Png)

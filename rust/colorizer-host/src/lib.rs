@@ -1,6 +1,7 @@
 //! Provider-neutral local job exchange.
 #![forbid(unsafe_code)]
 pub mod capabilities;
+mod current_regions;
 pub mod example_gen;
 pub mod ingest;
 pub mod jobs;

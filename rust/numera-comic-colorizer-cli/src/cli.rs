@@ -202,6 +202,33 @@ pub enum Palette {
 }
 #[derive(Subcommand)]
 pub enum Masks {
+    /// Split editable regions using contracted light cores and gap-aware regrowth.
+    Refine {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        page: String,
+        #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..=16))]
+        radius: u8,
+        #[arg(long, default_value_t = 32)]
+        ink_threshold: u8,
+    },
+    /// Import source-coordinate text, balloon, or segmentation proposals into U.
+    ImportDetections {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        page: String,
+        #[arg(long)]
+        manifest: PathBuf,
+    },
+    /// Emit source-coordinate color hints and coverage for approved region swatches.
+    Hints {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        page: String,
+    },
     Build {
         #[arg(long)]
         project: PathBuf,

@@ -57,9 +57,9 @@ pub fn prepare_jobs_with_target_size(
     if digest != color_bible.content_sha256 {
         return Err(ColorizerError::DigestMismatch("color bible".into()));
     }
-    let (references, region_mappings) = input_bindings(root, color_bible)?;
-    let route = select_capability_route(caps, mode, references.len())?;
     for page in pages {
+        let (references, region_mappings) = input_bindings(root, page, color_bible)?;
+        let route = select_capability_route(caps, mode, references.len())?;
         if Sha256Digest::from_file(root.resolve(&page.canonical_relpath)?)? != page.canonical_sha256
         {
             return Err(ColorizerError::DigestMismatch("canonical source".into()));
@@ -79,9 +79,9 @@ pub fn prepare_jobs_with_target_size(
             source_dims: [w, h],
             transform: CoordinateTransform::uniform_scale_pad(w, h, dw, dh)?,
             mode,
-            references: references.clone(),
+            references,
             mask_rev,
-            region_mappings: region_mappings.clone(),
+            region_mappings,
             palette_rev: color_bible.revision,
             style_rev: style_lock.revision,
             scene_rev: project.scene_context_rev.unwrap_or(0),
@@ -117,8 +117,10 @@ pub fn prepare_jobs_with_target_size(
 }
 fn input_bindings(
     root: &WorkRoot,
+    page: &Page,
     bible: &ColorBible,
 ) -> ColorizerResult<(Vec<JobReferenceInput>, Vec<RegionColorMapping>)> {
+    let current = crate::current_regions::CurrentRegions::load(root, page, bible)?;
     let mut required = BTreeSet::new();
     let mut mappings = BTreeMap::new();
     for character in &bible.characters {
@@ -130,8 +132,6 @@ fn input_bindings(
                 .ok_or_else(|| {
                     ColorizerError::Validation("unverified palette region binding".into())
                 })?;
-            required.insert(anchor.reference_id.as_str());
-            required.extend(swatch.evidence_ids.iter().map(String::as_str));
             let mapping = RegionColorMapping {
                 region_id: anchor.target_region_id.clone(),
                 character_id: Some(character.character_id.clone()),
@@ -139,6 +139,11 @@ fn input_bindings(
                 swatch_key: swatch.key.clone(),
                 srgb: swatch.srgb,
             };
+            if current.as_ref().is_some_and(|rows| !rows.allows(&mapping)) {
+                continue;
+            }
+            required.insert(anchor.reference_id.as_str());
+            required.extend(swatch.evidence_ids.iter().map(String::as_str));
             if let Some(old) = mappings.insert(mapping.region_id.clone(), mapping.clone())
                 && old != mapping
             {

@@ -280,7 +280,20 @@ pub fn build_masks(
     policy: &ProtectionPolicy,
     root: &WorkRoot,
 ) -> ColorizerResult<(MaskSet, MaskBuffers, RegionMap)> {
+    build_masks_retaining_uncertainty(page, img, policy, root, None)
+}
+
+/// Rebuild automatic masks while retaining the current revision's uncertainty.
+/// The caller must have validated any prior U raster against its revision digest.
+pub fn build_masks_retaining_uncertainty(
+    page: &Page,
+    img: &DynamicImage,
+    policy: &ProtectionPolicy,
+    root: &WorkRoot,
+    prior_u: Option<&[u8]>,
+) -> ColorizerResult<(MaskSet, MaskBuffers, RegionMap)> {
     if img.dimensions() != (page.width, page.height)
+        || prior_u.is_some_and(|u| u.len() as u64 != u64::from(page.width) * u64::from(page.height))
         || !(0.0..=1.0).contains(&policy.min_editable_ratio)
     {
         return Err(invalid("mask source dimensions or coverage policy"));
@@ -298,6 +311,11 @@ pub fn build_masks(
         r: vec![0; n],
     };
     for (i, pixel) in img.to_rgba16().pixels().enumerate() {
+        if prior_u.is_some_and(|u| u[i] != 0) {
+            buffers.u[i] = 255;
+            buffers.p[i] = 0;
+            continue;
+        }
         if evidence.colored_mask.as_raw()[i] != 0 {
             buffers.p[i] = 255;
         }

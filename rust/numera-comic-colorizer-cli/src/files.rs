@@ -104,6 +104,26 @@ pub(crate) fn source(root: &WorkRoot, p: &Page) -> ColorizerResult<image::Dynami
     }
     Ok(src)
 }
+pub(crate) fn canonical(
+    img: image::DynamicImage,
+    depth: u8,
+) -> ColorizerResult<colorcore_rs::CanonicalImage> {
+    use colorcore_rs::{BitDepth, CanonicalImage};
+    let (w, h) = (img.width(), img.height());
+    let (bit_depth, bytes) = if depth > 8 {
+        (
+            BitDepth::Rgba16,
+            img.into_rgba16()
+                .into_raw()
+                .into_iter()
+                .flat_map(u16::to_le_bytes)
+                .collect(),
+        )
+    } else {
+        (BitDepth::Rgba8, img.into_rgba8().into_raw())
+    };
+    CanonicalImage::new(w, h, bit_depth, bytes).map_err(|e| invalid(e.to_string()))
+}
 pub(crate) fn utc() -> ColorizerResult<String> {
     time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
