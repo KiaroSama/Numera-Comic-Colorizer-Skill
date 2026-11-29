@@ -477,6 +477,7 @@ name = "colorizer-review"
 version = "1.0.4"
 dependencies = [
  "colorcore-rs",
+ "colorizer-host",
  "colorizer-ir",
  "image",
  "serde",

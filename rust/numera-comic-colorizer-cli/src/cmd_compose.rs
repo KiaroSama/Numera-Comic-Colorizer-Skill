@@ -169,6 +169,7 @@ fn host_input(
             && job.mask_rev == masks.revision
             && [job.palette_rev, job.style_rev, job.scene_rev] == revisions
             && job.mode == ColorMode::SmoothField
+            && job.expected_role != ArtifactRole::PaletteSheet
             && job.crop_rect == [0, 0, page.width, page.height]
     });
     let mut matched = None;
@@ -187,6 +188,7 @@ fn host_input(
     })?;
     let path = root.resolve(&candidate.artifact.relpath)?;
     if candidate.render_job_id != request.render_job_id
+        || candidate.artifact.role != request.expected_role
         || !candidate.artifact.is_original
         || Sha256Digest::from_file(&path)? != candidate.sha256
     {

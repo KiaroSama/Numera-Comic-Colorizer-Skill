@@ -68,7 +68,7 @@ numera-comic-colorizer uninstall --target <dir> [--json]
 
 Use `agent-plugins`, `claude-code`, `codex`, `cursor`, `antigravity`, or `portable-binary` for `<format>`. Pass `--overwrite-modified` only if you intend to replace modified owned files. Keep one canonical runtime executable under `bin/`.
 
-Installer operations recover an interrupted transaction before reading installed ownership. Uninstall needs only the installation directory, including after an interrupted update. Lock files use an absolute `LOCALAPPDATA` directory on Windows, or `XDG_STATE_HOME` / `HOME` on Linux. Empty or relative environment values are ignored, and symlinked selected paths are refused. If no valid state directory is available, the installer reports an error without changing an installation parent's permissions.
+Installer operations recover an interrupted transaction before reading installed ownership, including an interruption during commit or rollback cleanup. Uninstall needs only the installation directory, including after an interrupted update. Conflicting recovery records or unrecognized files are retained for diagnosis instead of being discarded. Lock files use an absolute `LOCALAPPDATA` directory on Windows, or `XDG_STATE_HOME` / `HOME` on Linux. Empty or relative environment values are ignored, and symlinked selected paths are refused. If no valid state directory is available, the installer reports an error without changing an installation parent's permissions.
 
 In PowerShell 7 (`pwsh`), extract the verified ZIP into `$BundleRoot`. Keep `$PluginRoot` outside the bundle. Run the executable directly from the bundle's `bin` directory.
 
@@ -124,6 +124,8 @@ All 19 subcommands accept `--json` for structured output on stdout. Diagnostics 
 CBZ import and export support ten `ComicInfo.xml` fields: `Title`, `Series`, `Number`, `Volume`, `Summary`, `Writer`, `Penciller`, `Colorist`, `LanguageISO`, and `Manga`. When exporting `ComicInfo.xml`, the CLI sets `PageCount` to the delivered page count and sets `BlackAndWhite=No`. It drops unsupported fields such as `Publisher` and XML comments. CBZ, CBR, and folder imports use `<Manga>YesAndRightToLeft</Manga>` to select right-to-left unless you pass `--reading-direction`. CBZ export writes `Manga` to reflect the chosen direction.
 
 `references ingest` does not spend external search rounds on local cover crops or user-locked references. To count a completed external search, pass both `--record-search-round` and `--search-round-id`.
+
+Before a palette is locked, `plan` provides a provisional capability route with no bound references. After locking, it verifies and counts the same palette-bound references as `jobs prepare`; unrelated reference-bank entries do not consume the host's limit. A palette-only host result supplies swatches, not a spatial page proposal. Use local `region-flat` composition or obtain an eligible page proposal for `smooth-field`.
 
 `masks build` refuses to replace confirmed or manually added protection, even after an edit that only changed region labels. Use `masks revise` instead. Before protection review, you can remove false positives in untouched automatic protection by setting `allow_false_positive_removal: true` and giving a nonblank `--reason` or JSON `reason`. Keep the existing `r` labels for unchanged editable pixels.
 

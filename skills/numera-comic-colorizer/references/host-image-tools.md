@@ -2,9 +2,11 @@
 
 The host chooses an available image tool, or the user supplies a local proposal. The Rust CLI does not contact image tools or require network access. Discover the tool's capabilities from its actual schema and documented behavior. Record observed support and unknowns in `HostCapabilities`; never infer mask polarity, forwarded references, size limits, original retrieval, seed support, or job semantics from a tool's label.
 
+Before a palette is locked, `plan` is provisional capability planning with zero bound references. Once a palette is locked, `plan` and `prepare_jobs` use the same verified palette bindings. Unrelated or unapproved reference-bank records do not consume the host's reference limit. A missing, stale, or changed locked palette or required reference blocks planning without replacing the previous plan.
+
 In `colorizer-host`, `prepare_jobs` collects active references from the locked color bible and passes `references.len()` to `select_capability_route`. It selects `awaiting_host_render` if the count exceeds `HostCapabilities.max_references`, if the limit is absent for a nonempty set, or if `original_retrieval` is `Unsupported`. It keeps the full reference set. Do not drop references to make a request fit; wait for a capable host or prepare a local proposal. Verify forwarded inputs before treating them as evidence.
 
-If the route can proceed, use native-mask source editing when you can verify source and mask inputs. If the tool accepts the source but no verified native mask, request a source-conditioned proposal and enforce the mask during local composition. If source input is unavailable, use a palette-only route or local input.
+If the route can proceed, use native-mask source editing when you can verify source and mask inputs. If the tool accepts the source but no verified native mask, request a source-conditioned proposal and enforce the mask during local composition. If source input is unavailable, use a palette-only route or local input. A `palette_sheet` remains valid palette evidence, but it cannot be used as a spatial `smooth-field` proposal even if its image dimensions happen to match the page. Use reviewed swatches with local `region-flat` composition or obtain a source-bound page proposal.
 
 ## Dimensions and source art
 
@@ -18,7 +20,9 @@ For a known host preset, use `jobs prepare --target-size <WIDTHxHEIGHT>` to reco
 2. Confirm permission to send the actual inputs to the destination. Run `jobs begin-attempt --project <path> --job <id> --capabilities <path>` before any tool call. Keep its attempt ID, and reuse the same request key for that attempt if the host supports one. Respect the job budget and the one-pending default per coordinator.
 3. Track the external handle and status against that attempt if the host exposes them. On an unknown outcome, reconcile the original attempt before considering any new submission. The default job budget is three attempts. See [recovery](recovery.md).
 4. Save original returned bytes under the local work root. Previews, thumbnails, remote paths, and URLs are not local originals. Verify file type, decoded dimensions, page and crop identity, declared transform, and the artifact's role. Keep sanitized provenance and report values the tool did not expose as unknown.
-5. Run `jobs ingest --project <path> --result <path>`. `StateUpdated` records status only, `CandidateReady` allows the candidate into local composition, and `Quarantined` blocks the candidate. Partial results are not complete evidence; reconcile missing artifacts before proceeding.
+5. Run `jobs ingest --project <path> --result <path>`. `StateUpdated` records status only, `CandidateReady` records the validated artifact for its declared role, and `Quarantined` blocks the candidate. Composition additionally requires a successful attempt and an eligible spatial role; a stored partial result or palette sheet does not satisfy that requirement. Reconcile missing artifacts before proceeding.
+
+Keep the original candidate, immutable job, successful attempt history, capability snapshot, prompt pack, archived receipt, and bound reference files until publication is complete. QA, review, and export revalidate this provenance for a saved `smooth-field` render. New render evidence binds the exact job and attempt; legacy evidence requires one unambiguous matching receipt. Restore accidentally changed reference files from their exact verified bytes, or recompose and review from corrected inputs. Do not manufacture a receipt, change an artifact's declared role, or waive the gate to make an old render publishable.
 
 ## Prompt templates
 

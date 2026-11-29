@@ -40,24 +40,12 @@ pub fn prepare_jobs_with_target_size(
         return Ok(jobs);
     }
     style_lock.validate()?;
-    if color_bible.schema_version != SCHEMA_VERSION
-        || !color_bible.locked
-        || color_bible.revision == 0
-        || project.color_bible_rev != Some(color_bible.revision)
-        || project.style_lock_rev != Some(style_lock.revision)
-    {
+    if project.style_lock_rev != Some(style_lock.revision) {
         return Err(ColorizerError::Validation(
             "job requires the current locked palette and style".into(),
         ));
     }
-    let digest = Sha256Digest::from_bytes(&serde_json::to_vec(&(
-        color_bible.revision,
-        &color_bible.characters,
-    ))?);
-    if digest != color_bible.content_sha256 {
-        return Err(ColorizerError::DigestMismatch("color bible".into()));
-    }
-    let (references, region_mappings) = input_bindings(root, color_bible)?;
+    let (references, region_mappings) = input_bindings(project, root, color_bible)?;
     let route = select_capability_route(caps, mode, references.len())?;
     for page in pages {
         if Sha256Digest::from_file(root.resolve(&page.canonical_relpath)?)? != page.canonical_sha256
@@ -115,10 +103,40 @@ pub fn prepare_jobs_with_target_size(
     }
     Ok(jobs)
 }
+
+/// Select a route using the same verified palette bindings as job preparation.
+/// Callers must hold the workspace lock while loading inputs and publishing the plan.
+pub fn select_palette_route(
+    project: &Project,
+    root: &WorkRoot,
+    caps: &HostCapabilities,
+    color_bible: &ColorBible,
+    mode: ColorMode,
+) -> ColorizerResult<RouteSelection> {
+    project.validate()?;
+    let (references, _) = input_bindings(project, root, color_bible)?;
+    select_capability_route(caps, mode, references.len())
+}
+
 fn input_bindings(
+    project: &Project,
     root: &WorkRoot,
     bible: &ColorBible,
 ) -> ColorizerResult<(Vec<JobReferenceInput>, Vec<RegionColorMapping>)> {
+    if bible.schema_version != SCHEMA_VERSION
+        || !bible.locked
+        || bible.revision == 0
+        || project.color_bible_rev != Some(bible.revision)
+    {
+        return Err(ColorizerError::Validation(
+            "job requires the current locked palette".into(),
+        ));
+    }
+    let digest =
+        Sha256Digest::from_bytes(&serde_json::to_vec(&(bible.revision, &bible.characters))?);
+    if digest != bible.content_sha256 {
+        return Err(ColorizerError::DigestMismatch("color bible".into()));
+    }
     let mut required = BTreeSet::new();
     let mut mappings = BTreeMap::new();
     for character in &bible.characters {
