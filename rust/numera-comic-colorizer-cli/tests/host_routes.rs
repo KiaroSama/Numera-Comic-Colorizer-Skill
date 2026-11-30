@@ -4,9 +4,9 @@ mod flow;
 mod support;
 
 use colorizer_ir::{
-    ArtifactRole, ColorBible, ReferenceBankFile, ReferenceSourceType, ReferenceSubmission,
-    RegionAnchor, RegionId, RelativeWorkPath, RenderAttempt, RenderJobRequest, ReviewStatus,
-    Sha256Digest,
+    ArtifactRole, ColorBible, JobState, ReferenceBankFile, ReferenceSourceType,
+    ReferenceSubmission, RegionAnchor, RegionId, RelativeWorkPath, RenderAttempt, RenderJobRequest,
+    ReviewStatus, Sha256Digest,
 };
 use flow::{Flow, write};
 use serde_json::{Value, json};
@@ -144,7 +144,7 @@ fn plan_before_palette_lock_has_no_bound_references() {
 }
 
 #[test]
-fn temporarily_unreadable_cast_approval_does_not_close_the_attempt() {
+fn cast_attempt_stays_retryable_until_approval_is_replaced() {
     let f = Flow::new(1);
     f.lock_palette(1);
     f.build_masks(1);
@@ -160,22 +160,26 @@ fn temporarily_unreadable_cast_approval_does_not_close_the_attempt() {
         "--roster",
         "roster.json",
     ]);
-    let packet = f.ok(["cast", "approval-packet", "--project", f.project_arg()]);
-    write(
-        f.temp.path().join("approve.json"),
-        &json!({
-            "schema_version": 1, "packet_sha256": packet["packet_sha256"],
-            "human_id": "fixture-reader", "decision": "accept", "evidence": "Explicit fixture approval."
-        }),
-    );
-    f.ok([
-        "cast",
-        "human-approve",
-        "--project",
-        f.project_arg(),
-        "--receipt",
-        "approve.json",
-    ]);
+    let approve_current_cast = || {
+        let packet = f.ok(["cast", "approval-packet", "--project", f.project_arg()]);
+        write(
+            f.temp.path().join("approve.json"),
+            &json!({
+                "schema_version": 1, "packet_sha256": packet["packet_sha256"],
+                "human_id": "fixture-reader", "decision": "accept", "evidence": "Explicit fixture approval."
+            }),
+        );
+        f.ok([
+            "cast",
+            "human-approve",
+            "--project",
+            f.project_arg(),
+            "--receipt",
+            "approve.json",
+        ]);
+        packet["packet_sha256"].clone()
+    };
+    let initial_approval = approve_current_cast();
     capabilities(&f, "supported", Some(1));
     let job = prepare(&f).remove(0);
     let attempt = f.ok([
@@ -209,6 +213,29 @@ fn temporarily_unreadable_cast_approval_does_not_close_the_attempt() {
     assert_eq!(f.ok(command)["kind"], "quarantined");
     fs::write(&registry, bytes).unwrap();
     assert_eq!(f.ok(command)["kind"], "state_updated");
+
+    write(
+        f.temp.path().join("roster.json"),
+        &json!({
+            "schema_version": 1, "appearances": [],
+            "non_cast_props": [{"character_id": "lamp", "state_id": "lit"}]
+        }),
+    );
+    f.ok([
+        "cast",
+        "scope",
+        "--project",
+        f.project_arg(),
+        "--roster",
+        "roster.json",
+    ]);
+    assert_ne!(approve_current_cast(), initial_approval);
+    assert_eq!(f.ok(command)["kind"], "quarantined");
+    let history: Vec<RenderAttempt> = read(
+        f.work
+            .join(format!("jobs/{}.attempts.json", job.render_job_id)),
+    );
+    assert_eq!(history[0].state, JobState::Quarantined);
 }
 
 #[test]

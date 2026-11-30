@@ -378,9 +378,7 @@ pub(crate) fn validate_job_inputs(
     let approved_cast = colorizer_ir::cast::approved_cast_for_job(root, project)?;
     if approved_cast.as_ref().map(|cast| cast.packet_sha256()) != job.cast_approval_sha256.as_ref()
     {
-        return Err(ColorizerError::Conflict(
-            "current human cast approval required for this job".into(),
-        ));
+        return Err(ColorizerError::StaleCastApproval);
     }
     if let Some(cast) = &approved_cast {
         for mapping in &job.region_mappings {

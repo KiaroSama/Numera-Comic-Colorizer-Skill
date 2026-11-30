@@ -169,6 +169,34 @@ fn png_profile_chunks(mut bytes: &[u8]) -> (usize, bool) {
     (profiles, srgb)
 }
 
+fn valid_icc_tag_table(profile: &[u8]) -> bool {
+    let Some((count, payload)) = profile
+        .get(128..)
+        .and_then(|bytes| bytes.split_first_chunk::<4>())
+    else {
+        return false;
+    };
+    let count = u32::from_be_bytes(*count) as usize;
+    let Some(table_size) = count.checked_mul(12) else {
+        return false;
+    };
+    let Some(table) = payload.get(..table_size) else {
+        return false;
+    };
+    let table_end = 132 + table_size;
+    count != 0
+        && table.chunks_exact(12).all(|entry| {
+            let offset = u32::from_be_bytes([entry[4], entry[5], entry[6], entry[7]]) as usize;
+            let size = u32::from_be_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
+            offset >= table_end
+                && offset.is_multiple_of(4)
+                && size >= 8
+                && offset
+                    .checked_add(size)
+                    .is_some_and(|end| end <= profile.len())
+        })
+}
+
 pub(crate) fn embedded_rgb_icc(bytes: &[u8]) -> ColorizerResult<Option<Vec<u8>>> {
     let (format, mut decoder) = open_decoder(bytes, MAX_PIXELS)?;
     let profile = decoder.icc_profile().map_err(image_error)?;
@@ -195,6 +223,9 @@ pub(crate) fn embedded_rgb_icc(bytes: &[u8]) -> ColorizerResult<Option<Vec<u8>>>
         return Err(invalid(
             "embedded ICC profile is incompatible with PDF RGB samples",
         ));
+    }
+    if !valid_icc_tag_table(&profile) {
+        return Err(invalid("malformed ICC tag table"));
     }
     Ok(Some(profile))
 }

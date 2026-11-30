@@ -155,11 +155,33 @@ fn mixed_pdf_preserves_the_original_profile_only_for_unchanged_color() {
 
 #[test]
 fn incompatible_explicit_profile_blocks_pdf_publication() {
-    let temp = tempfile::tempdir().unwrap();
-    let input = temp.path().join("opening.png");
     let mut profile = ICC.to_vec();
     profile[16..20].copy_from_slice(b"CMYK");
-    write_opening(&input, Some(&profile));
+    let error = blocked_icc_publication(&profile);
+    assert!(error.contains("ICC profile is incompatible"), "{error}");
+}
+
+#[test]
+fn malformed_icc_tag_tables_block_pdf_publication() {
+    let mut missing_table = ICC[..132].to_vec();
+    missing_table[..4].copy_from_slice(&132u32.to_be_bytes());
+
+    let mut invalid_offset = ICC.to_vec();
+    invalid_offset[136..140].copy_from_slice(&u32::MAX.to_be_bytes());
+
+    let mut invalid_size = ICC.to_vec();
+    invalid_size[140..144].copy_from_slice(&u32::MAX.to_be_bytes());
+
+    for profile in [missing_table, invalid_offset, invalid_size] {
+        let error = blocked_icc_publication(&profile);
+        assert!(error.contains("malformed ICC tag table"), "{error}");
+    }
+}
+
+fn blocked_icc_publication(profile: &[u8]) -> String {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("opening.png");
+    write_opening(&input, Some(profile));
     let root = WorkRoot::create(temp.path().join("work")).unwrap();
     let project = import_project(
         &InputSpec::SingleImage(input),
@@ -174,9 +196,6 @@ fn incompatible_explicit_profile_blocks_pdf_publication() {
         &ExportSpec::new(ExportFormat::Pdf, &output),
     )
     .unwrap_err();
-    assert!(
-        error.to_string().contains("ICC profile is incompatible"),
-        "{error}"
-    );
     assert!(!output.exists());
+    error.to_string()
 }

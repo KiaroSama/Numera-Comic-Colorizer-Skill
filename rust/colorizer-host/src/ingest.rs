@@ -24,22 +24,24 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
     else {
         return Ok(quarantine("result does not match the active attempt"));
     };
-    if let Err(error) = validate_job_inputs(root, &project, &job) {
-        return Ok(quarantine(&error.to_string()));
-    }
     let attempt = &history[last];
     let finalized = attempt.state == JobState::Accepted
         || project
             .pages
             .iter()
             .any(|p| p.page_id == job.page_id && p.layer_rev.is_some() && p.review_rev.is_some());
-    let active_path = candidate_path(root, &job.render_job_id)?;
-    if let Some((reason, _)) = stale_job_context(&project, &job) {
+    let stale_reason = match validate_job_inputs(root, &project, &job) {
+        Ok(()) => stale_job_context(&project, &job).map(|(reason, _)| reason.to_owned()),
+        Err(error @ ColorizerError::StaleCastApproval) => Some(error.to_string()),
+        Err(error) => return Ok(quarantine(&error.to_string())),
+    };
+    if let Some(reason) = stale_reason {
         if !finalized && !attempt.state.is_closed_unaccepted() {
             close_attempt(root, &job, &mut history, JobState::Quarantined)?;
         }
-        return Ok(quarantine(reason));
+        return Ok(quarantine(&reason));
     }
+    let active_path = candidate_path(root, &job.render_job_id)?;
     let transform = match effective_transform(&job, result.declared_transform.as_ref()) {
         Ok(transform) => transform,
         Err(error) => return Ok(quarantine(&error.to_string())),
