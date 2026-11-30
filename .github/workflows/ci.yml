@@ -234,7 +234,7 @@ jobs:
           smoke_dir=$(mktemp -d .ci-smoke.XXXXXXXX)
           trap 'rm -rf -- "$smoke_dir"' EXIT
           cli="./bin/$MATRIX_BIN"
-          "$cli" import --input examples/host-exchange/work/originals/page.png --out "$smoke_dir" --json \
+          "$cli" import examples/host-exchange/work/originals/page.png --out "$smoke_dir" --json \
             | jq -e '(.pages | length) == 1' >/dev/null
           "$cli" cast status --project "$smoke_dir/work" --json \
             | jq -e '.status == "legacy" and .packet_sha256 == null' >/dev/null
