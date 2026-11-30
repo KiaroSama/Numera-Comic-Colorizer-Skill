@@ -120,7 +120,7 @@ pub(crate) fn inspect_page(
     }
     match EditInputs::load(project, root, page) {
         Ok(edit) => {
-            match edit.author(root, page) {
+            match edit.author(project, root, page) {
                 Ok(record) if record.verified_original => (),
                 Ok(_) => hard(
                     &mut qa,

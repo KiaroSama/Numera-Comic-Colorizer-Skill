@@ -253,14 +253,14 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
         Masks::Revise { project, page, .. }
         | Masks::Refine { project, page, .. }
         | Masks::ImportDetections { project, page, .. }
-        | Masks::Hints { project, page } => (project, Some(page.as_str())),
+        | Masks::Hints { project, page, .. } => (project, Some(page.as_str())),
     };
     let root = open(project_path)?;
     let lock = root.lock()?;
     let mut p = load_project_unlocked(&root)?;
     let selected_pages = pages(&p, selected)?;
-    if matches!(action, Masks::Hints { .. }) {
-        return crate::cmd_mask_tools::hints(&root, &p, selected_pages[0]);
+    if let Masks::Hints { spacing, .. } = &action {
+        return crate::cmd_mask_tools::hints(&root, &p, selected_pages[0], *spacing);
     }
     if matches!(action, Masks::Build { .. }) {
         for &page in &selected_pages {

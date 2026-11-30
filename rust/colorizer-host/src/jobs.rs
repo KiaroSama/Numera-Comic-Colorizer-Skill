@@ -36,35 +36,18 @@ pub fn prepare_jobs_with_target_size(
     }
     let _lock = root.lock()?;
     let mut jobs = Vec::new();
-    let mut pages = project
-        .pages
-        .iter()
-        .filter(|p| {
-            p.classification != PageClassification::Colored
-                && !(p.rendered_rev.is_some() && p.review_rev == p.rendered_rev)
-        })
-        .peekable();
+    let mut pages = pages_needing_jobs(project).peekable();
     if pages.peek().is_none() {
         return Ok(jobs);
     }
+    let cast_approval_sha256 = colorizer_ir::cast::require_approval(root, project)?;
     style_lock.validate()?;
-    if color_bible.schema_version != SCHEMA_VERSION
-        || !color_bible.locked
-        || color_bible.revision == 0
-        || project.color_bible_rev != Some(color_bible.revision)
-        || project.style_lock_rev != Some(style_lock.revision)
-    {
+    if project.style_lock_rev != Some(style_lock.revision) {
         return Err(ColorizerError::Validation(
             "job requires the current locked palette and style".into(),
         ));
     }
-    let digest = Sha256Digest::from_bytes(&serde_json::to_vec(&(
-        color_bible.revision,
-        &color_bible.characters,
-    ))?);
-    if digest != color_bible.content_sha256 {
-        return Err(ColorizerError::DigestMismatch("color bible".into()));
-    }
+    validate_locked_palette(project, color_bible)?;
     let mut evidence = EvidenceCache::default();
     for page in pages {
         let (references, mut region_mappings) =
@@ -100,6 +83,7 @@ pub fn prepare_jobs_with_target_size(
             palette_rev: color_bible.revision,
             style_rev: style_lock.revision,
             scene_rev: project.scene_context_rev.unwrap_or(0),
+            cast_approval_sha256: cast_approval_sha256.clone(),
             expected_role: if route == RouteSelection::PaletteOnlyFallback {
                 ArtifactRole::PaletteSheet
             } else {
@@ -132,6 +116,15 @@ pub fn prepare_jobs_with_target_size(
     }
     Ok(jobs)
 }
+
+fn pages_needing_jobs(project: &Project) -> impl Iterator<Item = &Page> {
+    project.pages.iter().filter(move |page| {
+        project.status != ProjectStatus::Completed
+            && page.classification != PageClassification::Colored
+            && !(page.rendered_rev.is_some() && page.rendered_rev == page.review_rev)
+    })
+}
+
 #[derive(Default)]
 struct EvidenceCache {
     bank: Option<BTreeMap<String, ReferenceRecord>>,
@@ -143,16 +136,46 @@ pub fn planned_attachment_count(
     project: &Project,
     bible: &ColorBible,
 ) -> ColorizerResult<usize> {
+    project.validate()?;
+    validate_locked_palette(project, bible)?;
     let mut cache = EvidenceCache::default();
     let mut max = 0;
-    for page in project.pages.iter().filter(|p| {
-        p.classification != PageClassification::Colored
-            && !(p.rendered_rev.is_some() && p.rendered_rev == p.review_rev)
-    }) {
+    for page in pages_needing_jobs(project) {
         let (references, _) = input_bindings(root, bible, page, &mut cache)?;
         max = max.max(attachment_count(&references));
     }
     Ok(max)
+}
+
+/// Select a route using the same verified palette bindings as job preparation.
+/// Callers must hold the workspace lock while loading inputs and publishing the plan.
+pub fn select_palette_route(
+    project: &Project,
+    root: &WorkRoot,
+    caps: &HostCapabilities,
+    color_bible: &ColorBible,
+    mode: ColorMode,
+) -> ColorizerResult<RouteSelection> {
+    let count = planned_attachment_count(root, project, color_bible)?;
+    select_capability_route(caps, mode, count)
+}
+
+fn validate_locked_palette(project: &Project, bible: &ColorBible) -> ColorizerResult<()> {
+    if bible.schema_version != SCHEMA_VERSION
+        || !bible.locked
+        || bible.revision == 0
+        || project.color_bible_rev != Some(bible.revision)
+    {
+        return Err(ColorizerError::Validation(
+            "job requires the current locked palette".into(),
+        ));
+    }
+    let digest =
+        Sha256Digest::from_bytes(&serde_json::to_vec(&(bible.revision, &bible.characters))?);
+    if digest != bible.content_sha256 {
+        return Err(ColorizerError::DigestMismatch("color bible".into()));
+    }
+    Ok(())
 }
 
 fn input_bindings(
@@ -416,9 +439,16 @@ pub(crate) fn validate_job_references(
 }
 
 pub(crate) fn stale_job_context(
+    root: &WorkRoot,
     project: &Project,
     job: &RenderJobRequest,
 ) -> Option<(&'static str, ColorizerError)> {
+    let reason = "current human cast approval required for this job";
+    match colorizer_ir::cast::require_approval(root, project) {
+        Ok(current) if current == job.cast_approval_sha256 => {}
+        Ok(_) => return Some((reason, ColorizerError::Conflict(reason.into()))),
+        Err(error) => return Some((reason, error)),
+    }
     let Some(page) = project.pages.iter().find(|p| p.page_id == job.page_id) else {
         let reason = "job page no longer exists";
         return Some((reason, ColorizerError::Conflict(reason.into())));
@@ -487,7 +517,7 @@ pub fn begin_attempt(
     let project = load_project_unlocked(root)?;
     let job = read_request(root, job_id)?;
     validate_job_inputs(root, &project, &job)?;
-    if let Some((_, error)) = stale_job_context(&project, &job) {
+    if let Some((_, error)) = stale_job_context(root, &project, &job) {
         return Err(error);
     }
     let mut history = read_history(root, &job)?;

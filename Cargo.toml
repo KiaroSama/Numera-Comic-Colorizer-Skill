@@ -14,7 +14,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.4"
+version = "1.0.5"
 edition = "2024"
 rust-version = "1.100.1"
 license = "GPL-3.0-or-later"
@@ -34,7 +34,7 @@ proptest = "1.12"
 rars = { version = "0.13", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip", "preserve_order"] }
-sha2 = "0.11"
+sha2 = "0.11.3"
 tempfile = "3.27"
 thiserror = "2.0"
 tiff = "0.11"

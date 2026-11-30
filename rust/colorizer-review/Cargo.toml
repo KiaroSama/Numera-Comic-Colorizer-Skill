@@ -8,6 +8,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+colorizer-host.workspace = true
 colorizer-ir.workspace = true
 colorcore-rs.workspace = true
 image.workspace = true

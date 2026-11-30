@@ -189,6 +189,7 @@ pub(crate) fn export(
     let root = open(project_path)?;
     let lock = root.lock()?;
     let p = load_project_unlocked(&root)?;
+    colorizer_ir::cast::require_approval(&root, &p)?;
     let format = format.map(ExportFormat::from).unwrap_or_else(|| {
         match out
             .extension()

@@ -1,7 +1,7 @@
 use colorcore_rs::{BitDepth, CanonicalImage};
-use colorizer_vision::{MaskBuffers, interior_points, refine_labels};
+use colorizer_vision::{MaskBuffers, interior_points, refine_labels, spaced_interior_points};
 use image::{DynamicImage, GrayImage, Luma};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, num::NonZeroU32};
 
 fn editable(w: u32, h: u32) -> MaskBuffers {
     let n = (w * h) as usize;
@@ -77,6 +77,49 @@ fn maximum_clearance_hints_ignore_zero_coverage_and_break_ties_in_reading_order(
     assert_eq!(points[&7].active_pixels, 24);
     mask.r[0] = 0;
     assert!(interior_points(&paper, &mask).is_err());
+}
+
+#[test]
+fn spaced_hints_keep_the_primary_and_exclude_ineligible_samples() {
+    let (width, height) = (96, 48);
+    let mut mask = editable(width, height);
+    let mut pixels = vec![255; (width * height * 4) as usize];
+    let region_pixel = |x, y| (y * width + x) as usize;
+    for y in 0..height {
+        let protected = region_pixel(20, y);
+        mask.p[protected] = 255;
+        mask.e[protected] = 0;
+        mask.a[protected] = 0;
+        mask.r[protected] = 0;
+        mask.a[region_pixel(40, y)] = 0;
+        let ink = region_pixel(60, y);
+        pixels[ink * 4..ink * 4 + 3].fill(0);
+    }
+    let source = CanonicalImage::new(width, height, BitDepth::Rgba8, pixels).unwrap();
+    let spacing = NonZeroU32::new(8).unwrap();
+    let regions = spaced_interior_points(&source, &mask, spacing).unwrap();
+    let hints = &regions[&7];
+    assert_eq!(hints.primary, interior_points(&source, &mask).unwrap()[&7]);
+    assert_eq!(hints.primary.active_pixels, u64::from((width - 3) * height));
+    assert!(!hints.additional.is_empty());
+    assert!(hints.additional.len() < 12);
+    for (i, hint) in hints.additional.iter().enumerate() {
+        let [x, y] = hint.xy;
+        assert!(x < width && y < height);
+        assert!(!matches!(x, 20 | 40 | 60));
+        assert!(hint.clearance >= 2);
+        for [other_x, other_y] in std::iter::once(hints.primary.xy)
+            .chain(hints.additional[..i].iter().map(|point| point.xy))
+        {
+            assert!(x.abs_diff(other_x).max(y.abs_diff(other_y)) >= spacing.get());
+        }
+    }
+    let out_of_reach = NonZeroU32::new(1000).unwrap();
+    assert!(
+        spaced_interior_points(&source, &mask, out_of_reach).unwrap()[&7]
+            .additional
+            .is_empty()
+    );
 }
 
 #[test]

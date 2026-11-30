@@ -1,7 +1,10 @@
 use crate::{cli::Masks, cmd_masks, files::*};
 use colorizer_ir::*;
 use colorizer_review::RegionEvidence;
-use colorizer_vision::{DetectionManifest, MaskBuffers, interior_points, refine_labels};
+use colorizer_vision::{
+    DetectionManifest, MaskBuffers, RegionInteriorPoints, interior_points, refine_labels,
+    spaced_interior_points,
+};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -36,7 +39,17 @@ pub(crate) fn transform(
     }
 }
 
-pub(crate) fn hints(root: &WorkRoot, project: &Project, page: &Page) -> ColorizerResult<Value> {
+pub(crate) fn hints(
+    root: &WorkRoot,
+    project: &Project,
+    page: &Page,
+    spacing: Option<u32>,
+) -> ColorizerResult<Value> {
+    let spacing = spacing
+        .map(|value| {
+            std::num::NonZeroU32::new(value).ok_or_else(|| invalid("spacing must be positive"))
+        })
+        .transpose()?;
     let source = canonical(source(root, page)?, page.bit_depth)?;
     let (current, masks, evidence) = cmd_masks::load(root, page)?;
     let bible: ColorBible = read(&path(root, "color-bible.json")?)?;
@@ -61,11 +74,27 @@ pub(crate) fn hints(root: &WorkRoot, project: &Project, page: &Page) -> Colorize
             }
         }
     }
-    let mut points = interior_points(&source, &masks)?;
+    let mut points = match spacing {
+        Some(spacing) => spaced_interior_points(&source, &masks, spacing)?,
+        None => interior_points(&source, &masks)?
+            .into_iter()
+            .map(|(label, primary)| {
+                let points = RegionInteriorPoints {
+                    primary,
+                    additional: Vec::new(),
+                };
+                (label, points)
+            })
+            .collect(),
+    };
     let geometry = colorizer_vision::region_census(&masks)?;
     let mut rows = checked_regions(&evidence, &geometry)?;
-    let available: u64 = points.values().map(|p| p.active_pixels).sum();
+    let available: u64 = points
+        .values()
+        .map(|region| region.primary.active_pixels)
+        .sum();
     let mut covered = 0u64;
+    let mut hinted_regions = 0usize;
     let mut hints = Vec::new();
     for region in geometry {
         let row = rows
@@ -87,20 +116,23 @@ pub(crate) fn hints(root: &WorkRoot, project: &Project, page: &Page) -> Colorize
                     && &s.key == binding.2
             })
             .ok_or_else(|| invalid("region swatch is missing, unapproved, or stale"))?;
-        if let Some(point) = points.remove(&row.label) {
-            covered += point.active_pixels;
-            hints.push(json!({
-                "region_id": row.label,
-                "xy": point.xy,
-                "clearance": point.clearance,
-                "region_pixels": region.pixel_count,
-                "active_pixels": point.active_pixels,
-                "character_id": binding.0,
-                "state_id": binding.1,
-                "swatch_key": binding.2,
-                "swatch_version": swatch.version,
-                "srgb": swatch.srgb,
-            }));
+        if let Some(points) = points.remove(&row.label) {
+            covered += points.primary.active_pixels;
+            hinted_regions += 1;
+            for point in std::iter::once(points.primary).chain(points.additional) {
+                hints.push(json!({
+                    "region_id": row.label,
+                    "xy": point.xy,
+                    "clearance": point.clearance,
+                    "region_pixels": region.pixel_count,
+                    "active_pixels": point.active_pixels,
+                    "character_id": binding.0,
+                    "state_id": binding.1,
+                    "swatch_key": binding.2,
+                    "swatch_version": swatch.version,
+                    "srgb": swatch.srgb,
+                }));
+            }
         }
     }
     Ok(json!({
@@ -116,7 +148,7 @@ pub(crate) fn hints(root: &WorkRoot, project: &Project, page: &Page) -> Colorize
         "hints": hints,
         "coverage": {
             "total_regions": evidence.regions.len(),
-            "hinted_regions": hints.len(),
+            "hinted_regions": hinted_regions,
             "active_pixels": available,
             "hinted_region_active_pixels": covered,
             "unhinted_active_pixels": available - covered,

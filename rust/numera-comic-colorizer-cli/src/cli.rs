@@ -34,6 +34,10 @@ pub enum Command {
         #[command(subcommand)]
         action: References,
     },
+    Cast {
+        #[command(subcommand)]
+        action: Cast,
+    },
     Palette {
         #[command(subcommand)]
         action: Palette,
@@ -181,6 +185,61 @@ pub enum References {
     },
 }
 #[derive(Subcommand)]
+pub enum Cast {
+    /// Declare the full roster of character appearances in the imported source.
+    Scope {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        roster: PathBuf,
+    },
+    /// Report which of the six views have measured source evidence.
+    Plan {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        manifest: PathBuf,
+    },
+    /// Retain the original color sheet and its source images.
+    Register {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        sheet: PathBuf,
+    },
+    /// Print the exact cast packet for human inspection.
+    ApprovalPacket {
+        #[arg(long)]
+        project: PathBuf,
+    },
+    /// Record the human's explicit decision on the current packet.
+    HumanApprove {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        receipt: PathBuf,
+    },
+    /// Report whether the current cast has been approved.
+    Status {
+        #[arg(long)]
+        project: PathBuf,
+    },
+}
+
+impl Cast {
+    pub(crate) fn project(&self) -> &std::path::Path {
+        match self {
+            Self::Scope { project, .. }
+            | Self::Plan { project, .. }
+            | Self::Register { project, .. }
+            | Self::ApprovalPacket { project }
+            | Self::HumanApprove { project, .. }
+            | Self::Status { project } => project,
+        }
+    }
+}
+
+#[derive(Subcommand)]
 pub enum Palette {
     /// Reconfirm only material region assignments across multiple character states.
     RebindMaterials {
@@ -242,6 +301,8 @@ pub enum Masks {
         project: PathBuf,
         #[arg(long)]
         page: String,
+        #[arg(long, value_name = "PIXELS", value_parser = clap::value_parser!(u32).range(1..))]
+        spacing: Option<u32>,
     },
     Build {
         #[arg(long)]

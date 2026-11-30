@@ -97,33 +97,41 @@ impl WorkRoot {
 
     pub(crate) fn lock_named(&self, name: &str) -> ColorizerResult<WorkspaceLock> {
         let path = self.named(name)?;
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
             .open(&path)?;
-        // Keep the inode after release. The OS drops the lock when the holder exits.
+        // Keep the inode after release so every holder coordinates on the same file.
         match file.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Err(ColorizerError::LockHeld(name.into())),
             Err(TryLockError::Error(e)) => return Err(e.into()),
         }
+        let mut guard = WorkspaceLock { _file: file, path };
         let utc = crate::document::now()?;
         let note = serde_json::to_vec(
             &serde_json::json!({"pid": std::process::id(), "acquired_utc": utc}),
         )?;
-        file.set_len(0)?;
-        file.rewind()?;
-        file.write_all(&note)?;
-        file.sync_data()?;
-        Ok(WorkspaceLock { _file: file, path })
+        guard._file.set_len(0)?;
+        guard._file.rewind()?;
+        guard._file.write_all(&note)?;
+        guard._file.sync_data()?;
+        Ok(guard)
     }
 }
 
 pub struct WorkspaceLock {
     _file: File,
     path: PathBuf,
+}
+
+impl Drop for WorkspaceLock {
+    fn drop(&mut self) {
+        // Release ownership even if duplicated or temporarily inherited handles remain open.
+        let _ = self._file.unlock();
+    }
 }
 
 pub fn verify_originals_immutable(root: &WorkRoot, project: &Project) -> ColorizerResult<()> {
@@ -151,4 +159,28 @@ pub fn verify_originals_immutable(root: &WorkRoot, project: &Project) -> Coloriz
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guard_drop_releases_lock_while_a_duplicated_handle_survives() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = WorkRoot::create(temp.path()).unwrap();
+        let guard = root.lock().unwrap();
+        // A duplicate shares the open-file description just as an inherited handle does.
+        let inherited = guard._file.try_clone().unwrap();
+        assert!(matches!(root.lock(), Err(ColorizerError::LockHeld(_))));
+        drop(guard);
+        assert!(root.path().join("project.lock").is_file());
+        let reacquired = root
+            .lock()
+            .expect("dropping the owning guard must release its lock before duplicates close");
+        assert!(matches!(root.lock(), Err(ColorizerError::LockHeld(_))));
+        drop(inherited);
+        drop(reacquired);
+        assert!(root.lock().is_ok());
+    }
 }

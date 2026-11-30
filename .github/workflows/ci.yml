@@ -1,17 +1,14 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.sha }}
+  cancel-in-progress: false
 
 jobs:
   hygiene:
@@ -185,12 +182,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           cargo build --release --locked -p numera-comic-colorizer-cli --target "$MATRIX_TARGET"
           mkdir -p bin
-          cp "target/${MATRIX_TARGET}/release/${MATRIX_BIN}" "bin/${MATRIX_BIN}"
+          mv "target/${MATRIX_TARGET}/release/${MATRIX_BIN}" "bin/${MATRIX_BIN}"
           "./bin/${MATRIX_BIN}" --help >/dev/null
           "./bin/${MATRIX_BIN}" doctor --json
           PKG_VERSION="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "xtask") | .version')"
+          REPORTED_VERSION=$("./bin/${MATRIX_BIN}" --version)
+          test "${REPORTED_VERSION%$'\r'}" = "numera-comic-colorizer $PKG_VERSION"
           cargo run --locked -p xtask -- package \
             --target "$MATRIX_PLATFORM" \
             --version "$PKG_VERSION" \
@@ -199,3 +199,9 @@ jobs:
           test -f "dist-smoke/numera-comic-colorizer-${PKG_VERSION}-${MATRIX_PLATFORM}.zip"
           test -f "dist-smoke/numera-comic-colorizer-${PKG_VERSION}-${MATRIX_PLATFORM}.zip.sha256"
           rm -rf dist-smoke
+      - name: Save verified release binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: colorizer-bin-${{ matrix.platform }}
+          path: bin/${{ matrix.bin }}
+          if-no-files-found: error

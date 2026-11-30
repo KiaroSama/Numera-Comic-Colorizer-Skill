@@ -19,6 +19,10 @@ pub(crate) const MARKET: &str = ".agents/plugins/marketplace.json";
 const CLAUDE_MARKET: &str = ".claude-plugin/marketplace.json";
 pub(crate) const INVENTORY: &str = "install/skill-files.txt";
 pub(crate) const LICENSE: &str = "GPL-3.0-or-later";
+pub(crate) const SKILL_FILES: [&str; 2] = [
+    "skills/numera-comic-colorizer/SKILL.md",
+    "skills/numera-comic-colorizer-character-sheets/SKILL.md",
+];
 const SCHEMAS: [&str; 10] = [
     "project",
     "references",
@@ -58,10 +62,10 @@ pub(crate) fn inventory(root: &Path) -> Result<Vec<String>> {
     }
     let mut expected: BTreeSet<String> = MANIFESTS
         .into_iter()
-        .chain([MARKET])
+        .chain([MARKET, CLAUDE_MARKET])
         .map(str::to_owned)
         .collect();
-    for base in ["commands", "skills/numera-comic-colorizer"] {
+    for base in ["commands", "skills"] {
         for file in files(&root.join(base))? {
             expected.insert(
                 file.strip_prefix(root)?
@@ -71,10 +75,11 @@ pub(crate) fn inventory(root: &Path) -> Result<Vec<String>> {
             );
         }
     }
+    if let Some(path) = SKILL_FILES.iter().find(|&&path| !expected.contains(path)) {
+        return Err(format!("missing required skill: {path}").into());
+    }
     if entries.iter().cloned().collect::<BTreeSet<_>>() != expected {
-        return Err(
-            "inventory does not match manifests, commands, and the canonical skill tree".into(),
-        );
+        return Err("inventory does not match manifests, commands, and skills".into());
     }
     for entry in &entries {
         if !local(root, entry)?.is_file() {
@@ -126,21 +131,31 @@ pub(crate) fn plugins(root: &Path) -> Result<()> {
         {
             return Err(format!("plugin identity, version, or license mismatch: {file}").into());
         }
-        for key in ["skills", "commands"] {
-            if let Some(paths) = doc.get(key) {
-                let paths = paths
-                    .as_array()
-                    .map_or_else(|| vec![paths], |entries| entries.iter().collect());
-                for p in paths {
-                    let p = p.as_str().ok_or("manifest path is not a string")?;
-                    let allowed = if key == "skills" {
-                        ["./skills/", "./skills/numera-comic-colorizer/"]
-                    } else {
-                        ["./commands/", "commands/"]
-                    };
-                    if !allowed.contains(&p) || !local(root, p)?.is_dir() {
-                        return Err(format!("unexpected plugin {key} path in {file}: {p}").into());
-                    }
+        let finds_both_skills = match file {
+            "plugin.json" => doc["extensions"]["com.openai"]["skills"] == "./skills/",
+            ".claude-plugin/plugin.json" => {
+                let expected =
+                    SKILL_FILES.map(|path| format!("./{}", path.trim_end_matches("SKILL.md")));
+                doc["skills"] == json!(expected)
+            }
+            ".codex-plugin/plugin.json" | ".cursor-plugin/plugin.json" => {
+                doc["skills"] == "./skills/"
+            }
+            // Antigravity discovers skills under the conventional directory.
+            ".antigravity-plugin/plugin.json" => doc.get("skills").is_none(),
+            _ => false,
+        };
+        if !finds_both_skills {
+            return Err(format!("plugin skill discovery mismatch: {file}").into());
+        }
+        if let Some(paths) = doc.get("commands") {
+            let paths = paths
+                .as_array()
+                .map_or_else(|| vec![paths], |entries| entries.iter().collect());
+            for path in paths {
+                let path = path.as_str().ok_or("manifest path is not a string")?;
+                if !["./commands/", "commands/"].contains(&path) || !local(root, path)?.is_dir() {
+                    return Err(format!("unexpected plugin commands path in {file}: {path}").into());
                 }
             }
         }
@@ -173,10 +188,7 @@ pub(crate) fn plugins(root: &Path) -> Result<()> {
     {
         return Err(format!("invalid Claude Code marketplace manifest: {CLAUDE_MARKET}").into());
     }
-    for name in inventory(root)?
-        .into_iter()
-        .chain([CLAUDE_MARKET.to_owned()])
-    {
+    for name in inventory(root)? {
         if name.ends_with("references/host-image-tools.md") {
             continue;
         }
@@ -277,42 +289,54 @@ pub(crate) fn signing(root: &Path) -> Result<()> {
 
 fn release_source(workflow: &str) -> Result<()> {
     let workflow = workflow.replace("\r\n", "\n");
-    let (_, resolve) = workflow
+    let (trigger, resolve) = workflow
         .split_once("\njobs:\n  resolve:\n")
         .ok_or("missing release resolve job")?;
     let (resolve, jobs) = resolve
-        .split_once("\n  build:\n")
-        .ok_or("missing release build job")?;
-    let (build, sign) = jobs
+        .split_once("\n  sign_windows:\n")
+        .ok_or("missing Windows signing job")?;
+    let (windows, publish) = jobs
         .split_once("\n  sign_and_publish:\n")
-        .ok_or("missing release signing job")?;
+        .ok_or("missing release publication job")?;
     let has_line = |job: &str, line: &str| job.lines().any(|actual| actual.trim() == line);
     let has_ref_override = |job: &str| job.lines().any(|actual| actual.trim().starts_with("ref:"));
-    let head_check = "if [[ \"$HEAD_SHA\" != \"$COMMIT_SHA\" ]]; then";
     let expected_sha = "EXPECTED_SHA: ${{ needs.resolve.outputs.commit_sha }}";
     let fetch = "git fetch --no-tags --force origin \"refs/tags/${TAG}:refs/tags/${TAG}\"";
     let peel = "git rev-parse --verify \"refs/tags/${TAG}^{commit}\"";
     let check_head = "test \"$(git rev-parse HEAD)\" = \"$EXPECTED_SHA\"";
-    if !has_line(resolve, fetch)
+    if !has_line(trigger, "workflow_dispatch:")
+        || has_line(trigger, "push:")
+        || !has_line(resolve, fetch)
         || !has_line(resolve, &format!("COMMIT_SHA=$({peel})"))
         || !has_line(resolve, "HEAD_SHA=$(git rev-parse HEAD)")
-        || !has_line(resolve, head_check)
+        || !has_line(resolve, "test \"$HEAD_SHA\" = \"$COMMIT_SHA\"")
         || !has_line(
             resolve,
             "commit_sha: ${{ steps.source.outputs.commit_sha }}",
         )
-        || !has_line(build, "needs: resolve")
-        || !has_line(sign, "needs: [resolve, build]")
-        || [resolve, build, sign].into_iter().any(has_ref_override)
-        || ![build, sign]
+        || !has_line(
+            resolve,
+            "CI_RUN_ID=$(require_run ci.yml workflow_dispatch main)",
+        )
+        || !has_line(
+            resolve,
+            "GITLEAKS_RUN_ID=$(require_run gitleaks.yml push \"$TAG\")",
+        )
+        || !has_line(windows, "needs: resolve")
+        || !has_line(publish, "needs: [resolve, sign_windows]")
+        || [resolve, windows, publish]
             .into_iter()
-            .all(|job| has_line(job, expected_sha) && has_line(job, check_head))
-        || !has_line(sign, fetch)
-        || !has_line(sign, &format!("test \"$({peel})\" = \"$EXPECTED_SHA\""))
+            .any(has_ref_override)
+        || ![windows, publish].into_iter().all(|job| {
+            has_line(job, "name: numera-signing")
+                && has_line(job, expected_sha)
+                && has_line(job, check_head)
+                && has_line(job, fetch)
+                && has_line(job, &format!("test \"$({peel})\" = \"$EXPECTED_SHA\""))
+        })
     {
         return Err(
-            "release workflow must bind HEAD to the resolved tag commit across resolve, build, and signing"
-                .into(),
+            "release workflow must verify CI and Gitleaks on the tag commit before protected signing".into(),
         );
     }
     Ok(())
@@ -323,8 +347,8 @@ fn release_source(workflow: &str) -> Result<()> {
 fn release_verification_rejects_a_branch_checkout_or_missing_tag_recheck() {
     let workflow = include_str!("../../.github/workflows/release.yml");
     release_source(workflow).unwrap();
-    let head_guard = "if [[ \"$HEAD_SHA\" != \"$COMMIT_SHA\" ]]; then";
-    assert!(release_source(&workflow.replace(head_guard, "if false; then")).is_err());
+    let head_guard = "test \"$HEAD_SHA\" = \"$COMMIT_SHA\"";
+    assert!(release_source(&workflow.replace(head_guard, "true")).is_err());
     assert!(
         release_source(&workflow.replacen(
             "persist-credentials: false",
@@ -336,6 +360,8 @@ fn release_verification_rejects_a_branch_checkout_or_missing_tag_recheck() {
     let signing_recheck =
         "test \"$(git rev-parse --verify \"refs/tags/${TAG}^{commit}\")\" = \"$EXPECTED_SHA\"";
     assert!(release_source(&workflow.replace(signing_recheck, "# tag check removed")).is_err());
+    let gitleaks = "GITLEAKS_RUN_ID=$(require_run gitleaks.yml push \"$TAG\")";
+    assert!(release_source(&workflow.replace(gitleaks, "# scan check removed")).is_err());
 }
 
 pub(crate) fn run(root: &Path, json_output: bool) -> Result<()> {

@@ -248,6 +248,8 @@ pub struct RenderJobRequest {
     pub palette_rev: u64,
     pub style_rev: u64,
     pub scene_rev: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cast_approval_sha256: Option<Sha256Digest>,
     pub expected_role: ArtifactRole,
     pub prompt_text: String,
     #[serde(default)]

@@ -34,6 +34,10 @@ Give `import --out` the project base directory; the CLI creates `work/` inside i
 
 Use `import --reading-direction ltr` or `--reading-direction rtl` to override the direction. Otherwise import reads `ComicInfo.xml` from a CBZ, CBR, or folder, and `<Manga>YesAndRightToLeft</Manga>` selects right-to-left.
 
+## Cast approval before coloring
+
+For a new chapter with a cast-driven palette or an explicit cast review, use `numera-comic-colorizer-character-sheets` after import. Register each appearance, show the actual current sheets to the human, and wait for acceptance of the packet before palette lock or page coloring. When resuming a project with a cast roster, check the current decision with `cast status`. [Character sheet workflow](../numera-comic-colorizer-character-sheets/SKILL.md)
+
 ## Six stages, seven roles
 
 | Stage | Role | Required handoff |

@@ -49,7 +49,7 @@ Download the signed ZIP for your platform from the [latest GitHub release](https
 | Cursor | [`.cursor-plugin/plugin.json`](.cursor-plugin/plugin.json) |
 | Antigravity | [`.antigravity-plugin/plugin.json`](.antigravity-plugin/plugin.json) |
 
-All five formats share one skill. Claude Code reads [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json). The [Agent Plugins marketplace](.agents/plugins/marketplace.json) points to the same repository.
+All five formats include both `numera-comic-colorizer` and `numera-comic-colorizer-character-sheets`. Claude Code reads [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json). The [Agent Plugins marketplace](.agents/plugins/marketplace.json) points to the same repository.
 
 To install the skill through the Claude Code marketplace, run:
 
@@ -58,7 +58,7 @@ claude plugin marketplace add KiaroSama/Numera-Comic-Colorizer-Skill
 claude plugin install numera-comic-colorizer@numera-comic-colorizer-skill
 ```
 
-The marketplace installs the skill. Download the signed ZIP separately for the CLI. If you use the CLI to install plugin files directly, pass the package directory as `--source` and the installation directory as `--target`:
+The marketplace installs both skills. Download the signed ZIP separately for the CLI. If you use the CLI to install plugin files directly, pass the package directory as `--source` and the installation directory as `--target`:
 
 ```text
 numera-comic-colorizer install --source <dir> --target <dir> --format <format> [--overwrite-modified] [--json]
@@ -68,7 +68,7 @@ numera-comic-colorizer uninstall --target <dir> [--json]
 
 Use `agent-plugins`, `claude-code`, `codex`, `cursor`, `antigravity`, or `portable-binary` for `<format>`. Pass `--overwrite-modified` only if you intend to replace modified owned files. Keep one canonical runtime executable under `bin/`.
 
-Installer operations recover an interrupted transaction before reading installed ownership. Uninstall needs only the installation directory, including after an interrupted update. Lock files use an absolute `LOCALAPPDATA` directory on Windows, or `XDG_STATE_HOME` / `HOME` on Linux. Empty or relative environment values are ignored, and symlinked selected paths are refused. If no valid state directory is available, the installer reports an error without changing an installation parent's permissions.
+Installer operations recover an interrupted transaction before reading installed ownership, including an interruption during commit or rollback cleanup. Uninstall needs only the installation directory, including after an interrupted update. Conflicting recovery records or unrecognized files are retained for diagnosis instead of being discarded. Lock files use an absolute `LOCALAPPDATA` directory on Windows, or `XDG_STATE_HOME` / `HOME` on Linux. Empty or relative environment values are ignored, and symlinked selected paths are refused. If no valid state directory is available, the installer reports an error without changing an installation parent's permissions.
 
 In PowerShell 7 (`pwsh`), extract the verified ZIP into `$BundleRoot`. Keep `$PluginRoot` outside the bundle. Run the executable directly from the bundle's `bin` directory.
 
@@ -101,6 +101,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Status failed.' }
 | --- | --- |
 | `doctor` | Check local prerequisites, codecs, and compute devices. |
 | `import` | Import images, folders, comic archives, or PDF. Use `--reading-direction ltr` or `--reading-direction rtl` to override chapter metadata. |
+| `cast scope`, `cast plan`, `cast register`, `cast approval-packet`, `cast human-approve`, `cast status` | Declare the cast, reuse measured angles, register the sheets and save the human's decision on the current packet. |
 | `references discover`, `references ingest` | Find local evidence and verify staged references. Use `--record-search-round <CHARACTER[:STATE]> --search-round-id <ID>` with `ingest` to record a completed search. |
 | `palette propose`, `palette lock`, `palette revise` | Manage versioned palettes and style decisions. |
 | `masks build`, `masks inspect`, `masks revise` | Set and review the regions where colors may change. |
@@ -120,11 +121,13 @@ if ($LASTEXITCODE -ne 0) { throw 'Status failed.' }
 | `update` | Update owned assets. |
 | `uninstall` | Remove owned assets. |
 
-All 19 subcommands accept `--json` for structured output on stdout. Diagnostics go to stderr. `compose --device auto` prefers a supported hardware GPU and reports any CPU fallback. `--device gpu` requires a GPU; `--device cpu` selects the CPU path.
+Use `--json` for structured output on stdout. Diagnostics go to stderr. `compose --device auto` prefers a supported hardware GPU and reports any CPU fallback. `--device gpu` requires a GPU; `--device cpu` selects the CPU path.
 
 CBZ import and export support ten `ComicInfo.xml` fields: `Title`, `Series`, `Number`, `Volume`, `Summary`, `Writer`, `Penciller`, `Colorist`, `LanguageISO`, and `Manga`. When exporting `ComicInfo.xml`, the CLI sets `PageCount` to the delivered page count and sets `BlackAndWhite=No`. It drops unsupported fields such as `Publisher` and XML comments. CBZ, CBR, and folder imports use `<Manga>YesAndRightToLeft</Manga>` to select right-to-left unless you pass `--reading-direction`. CBZ export writes `Manga` to reflect the chosen direction.
 
 `references ingest` does not spend external search rounds on local cover crops or user-locked references. To count a completed external search, pass both `--record-search-round` and `--search-round-id`.
+
+Before a palette is locked, `plan` provides a provisional capability route with no bound references. After locking, it verifies and counts the same palette-bound references as `jobs prepare`; unrelated reference-bank entries do not consume the host's limit. A palette-only host result supplies swatches, not a spatial page proposal. Use local `region-flat` composition or obtain an eligible page proposal for `smooth-field`.
 
 `masks build` refuses to replace confirmed or manually added protection, even after an edit that only changed region labels. Use `masks revise` instead. Before protection review, you can remove false positives in untouched automatic protection by setting `allow_false_positive_removal: true` and giving a nonblank `--reason` or JSON `reason`. Keep the existing `r` labels for unchanged editable pixels.
 
@@ -151,6 +154,12 @@ The four JPEG levels use a pure Rust encoder and affect only the delivery files:
 
 Run `qa package` on the exact output. It detects the encoding and reopens the delivery. A lossless pass verifies exact pixel equality and reports `lossless_verified: true`. A JPEG pass checks page count, natural order, exact dimensions, valid decoding, and bounded RGB fidelity. It reports `lossless_verified: false`.
 
+### Character sheets and approval
+
+In your host, invoke `numera-comic-colorizer-character-sheets` to prepare six-view color references for each look in the chapter. Reuse verified views and request only missing angles. Show the actual registered PNGs before asking the human to approve the packet. Once a workspace has a cast roster, the CLI requires current acceptance for page coloring. The packet belongs to that imported workspace, so an approval from another edition does not carry over. [Character sheet workflow](skills/numera-comic-colorizer-character-sheets/SKILL.md)
+
+To color a character from supplied artwork, use `references character-import` with explicit character, outfit, part, crop and page-region assignments. The reference workflow covers native color application and material-guided host jobs. [Reference workflow](skills/numera-comic-colorizer/references/reference-research.md#supplied-character-artwork) · [Sample manifest](examples/character-references/materials.json) · [JSON Schema](schemas/character-references.schema.json)
+
 ## Architecture
 
 The host and local renderer exchange files. The CLI checks the canonical source before recording a submission intent or accepting a host result. Host ingestion verification checks the successful attempt's saved capability snapshot in `jobs/<job_id>.attempts.json`, regardless of later changes to `work/host-capabilities.json`. `compose-v2` applies approved colors in linear-light sRGB, retains local source shading, and restores protected pixels after color processing. `ComposeBudget` limits CPU strip scratch only. See [architecture](docs/architecture.md) for the data flow and [performance](docs/performance.md) for buffer sizes.
@@ -162,6 +171,7 @@ The host and local renderer exchange files. The CLI checks the canonical source 
 | `rust/` | Rust crates for project state, I/O, masks, local host exchange, composition, QA, installation, and the CLI. |
 | `xtask/` | Project checks, evaluation, and release packaging. |
 | [`skills/numera-comic-colorizer/`](skills/numera-comic-colorizer/) | Canonical skill and workflow references. |
+| [`skills/numera-comic-colorizer-character-sheets/`](skills/numera-comic-colorizer-character-sheets/) | Six-view references and human cast approval. |
 | [`commands/`](commands/) | Host command entry points. |
 | [`install/skill-files.txt`](install/skill-files.txt) | Installer asset inventory. |
 | [`docs/`](docs/) | Specification, architecture, provenance, and signing metadata. |
@@ -189,7 +199,7 @@ Offline evaluation uses local fixtures. It does not test a live host route or pr
 
 ## Releases and tags
 
-[Tags](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags) identify source revisions. Starting with `v1.0.1`, the [release workflow](.github/workflows/release.yml) builds from the tag's exact commit and includes its SHA in `PROVENANCE.json`. The signed `SHA256SUMS` covers both the provenance file and the ZIPs. Existing release assets can only be replaced by a manual release run with `allow_overwrite` enabled.
+[Tags](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags) identify source revisions. For `v1.0.5` and later, dispatch the [release workflow](.github/workflows/release.yml) from the selected version tag after manual CI on the exact commit in `main` and a successful Gitleaks run on the tag push. The workflow reuses the four CI binaries, Authenticode-signs both Windows binaries in `numera-signing`, and publishes provenance attestations for the finished ZIPs. The signed `SHA256SUMS` covers the ZIPs and `PROVENANCE.json`. Replacing assets on an existing release requires `allow_overwrite`.
 
 Use the trusted source copy of [`docs/signing/publisher.json`](docs/signing/publisher.json) to obtain the public key. Do not trust a replacement key solely because it came with the ZIP. In PowerShell 7, change to the download directory. The following commands require OpenSSL on `PATH` and a trusted source checkout at the example path. Replace the ZIP name with the asset you downloaded. Verify the signatures and checksum before extracting the ZIP.
 
@@ -198,7 +208,7 @@ $ColorizerPublisher = Get-Content -Raw -Encoding utf8 'G:\Program Files\Numera C
 Set-Content -Encoding ascii -NoNewline -LiteralPath 'publisher-key.pem' -Value $ColorizerPublisher.public_key_pem
 openssl dgst -sha256 -verify publisher-key.pem -signature SHA256SUMS.sig SHA256SUMS
 if ($LASTEXITCODE -ne 0) { throw 'Checksum signature verification failed.' }
-$ColorizerArchive = 'numera-comic-colorizer-1.0.4-windows-x64.zip'
+$ColorizerArchive = 'numera-comic-colorizer-1.0.5-windows-x64.zip'
 openssl dgst -sha256 -verify publisher-key.pem -signature "$ColorizerArchive.sig" $ColorizerArchive
 if ($LASTEXITCODE -ne 0) { throw 'Archive signature verification failed.' }
 $ColorizerExpected = @(Get-Content -Encoding utf8 -LiteralPath 'SHA256SUMS' | Where-Object { ($_ -split '  ', 2)[1] -ceq $ColorizerArchive })
@@ -238,5 +248,3 @@ Copyright (c) Kiaro Sama. Released under the [GNU General Public License v3.0 or
 | Litecoin (LTC) | LTC | `ltc1qntqnnrunadurnw4cshv3qgspywrueyyeyngwuy` |
 | Solana (SOL) | Solana | `7B2wkczUjmkDhETwQuknBL8sUsbuV7nErxc317TmQuwR` |
 | Polygon (POL) | Polygon | `0x0Bd0BA443a8B9cf15922bf7f0Bb0a4b495fD06Ef` |
-
-To color a character from supplied artwork, use `references character-import` with explicit character, outfit, part, crop and page-region assignments. The [reference workflow](skills/numera-comic-colorizer/references/reference-research.md#supplied-character-artwork) covers native color application and material-guided host jobs. A [sample manifest](examples/character-references/materials.json) and [JSON Schema](schemas/character-references.schema.json) are included.

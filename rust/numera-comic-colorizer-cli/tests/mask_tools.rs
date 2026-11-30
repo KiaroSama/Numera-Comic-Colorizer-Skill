@@ -9,6 +9,59 @@ use serde_json::{Value, json};
 use support::{read, run};
 
 #[test]
+fn spaced_approved_hints_count_coverage_once_per_label() {
+    let f = Flow::new(1);
+    f.lock_palette(1);
+    f.build_masks(1);
+    let project = f.project();
+    let page = project.pages[0].page_id.as_str();
+    let single = f.ok([
+        "masks",
+        "hints",
+        "--project",
+        f.project_arg(),
+        "--page",
+        page,
+    ]);
+    let spaced = f.ok([
+        "masks",
+        "hints",
+        "--project",
+        f.project_arg(),
+        "--page",
+        page,
+        "--spacing",
+        "5",
+    ]);
+    let hints = spaced["hints"].as_array().unwrap();
+    assert_eq!(single["hints"].as_array().unwrap().len(), 1);
+    assert!(hints.len() > 1);
+    assert_eq!(hints[0], single["hints"][0]);
+    assert_eq!(spaced["coverage"], single["coverage"]);
+    for hint in hints {
+        assert_eq!(hint["region_id"], single["hints"][0]["region_id"]);
+        assert_eq!(hint["srgb"], single["hints"][0]["srgb"]);
+    }
+    assert!(
+        !run(
+            f.temp.path(),
+            [
+                "masks",
+                "hints",
+                "--project",
+                f.project_arg(),
+                "--page",
+                page,
+                "--spacing",
+                "0",
+            ]
+        )
+        .status
+        .success()
+    );
+}
+
+#[test]
 fn detector_geometry_is_reviewable_and_invalidates_only_affected_region_bindings() {
     let f = Flow::new(1);
     f.lock_palette(1);

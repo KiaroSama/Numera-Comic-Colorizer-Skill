@@ -4,6 +4,7 @@
 pub mod artifacts;
 pub mod assignments;
 pub mod batch;
+pub mod cast;
 pub mod context;
 pub mod digest;
 pub mod document;

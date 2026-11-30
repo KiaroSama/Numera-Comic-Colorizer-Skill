@@ -4,7 +4,10 @@ use colorcore_rs::{CanonicalImage, ComposeOptions, relative_luminance};
 use colorizer_ir::{ColorizerError, ColorizerResult};
 use image::{DynamicImage, GenericImageView};
 use serde::Serialize;
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    num::NonZeroU32,
+};
 
 pub(crate) fn validate_labels(masks: &MaskBuffers) -> ColorizerResult<usize> {
     let n = masks
@@ -73,12 +76,13 @@ pub struct InteriorPoint {
     pub active_pixels: u64,
 }
 
-/// Selects positive-coverage points above the native compositor's ink floor,
-/// breaking equal-distance ties by (y, x).
-pub fn interior_points(
-    source: &CanonicalImage,
-    masks: &MaskBuffers,
-) -> ColorizerResult<BTreeMap<u16, InteriorPoint>> {
+#[derive(Debug, PartialEq, Eq)]
+pub struct RegionInteriorPoints {
+    pub primary: InteriorPoint,
+    pub additional: Vec<InteriorPoint>,
+}
+
+fn hint_clearance(source: &CanonicalImage, masks: &MaskBuffers) -> ColorizerResult<Vec<u16>> {
     validate_labels(masks)?;
     if source.dimensions() != (masks.width, masks.height) {
         return Err(ColorizerError::Validation(
@@ -86,14 +90,15 @@ pub fn interior_points(
         ));
     }
     let ink_floor = ComposeOptions::default().preserve_black_ink_threshold;
+    Ok(clearance(masks, |i| {
+        masks.a[i] != 0 && relative_luminance(source.linear_rgb(i)) > ink_floor
+    }))
+}
+
+fn primary_points(masks: &MaskBuffers, distances: &[u16]) -> BTreeMap<u16, InteriorPoint> {
     let mut points = BTreeMap::new();
     let width = masks.width as usize;
-    for (i, distance) in clearance(masks, |i| {
-        masks.a[i] != 0 && relative_luminance(source.linear_rgb(i)) > ink_floor
-    })
-    .into_iter()
-    .enumerate()
-    {
+    for (i, &distance) in distances.iter().enumerate() {
         if distance == 0 {
             continue;
         }
@@ -106,6 +111,69 @@ pub fn interior_points(
         if distance > point.clearance {
             point.xy = [(i % width) as u32, (i / width) as u32];
             point.clearance = distance;
+        }
+    }
+    points
+}
+
+/// Selects positive-coverage points above the native compositor's ink floor,
+/// breaking equal-distance ties by (y, x).
+pub fn interior_points(
+    source: &CanonicalImage,
+    masks: &MaskBuffers,
+) -> ColorizerResult<BTreeMap<u16, InteriorPoint>> {
+    Ok(primary_points(masks, &hint_clearance(source, masks)?))
+}
+
+/// Keeps the primary hint and samples a grid of at most 12 points per region.
+/// Each grid stride is at least `spacing` pixels in source coordinates.
+pub fn spaced_interior_points(
+    source: &CanonicalImage,
+    masks: &MaskBuffers,
+    spacing: NonZeroU32,
+) -> ColorizerResult<BTreeMap<u16, RegionInteriorPoints>> {
+    let distances = hint_clearance(source, masks)?;
+    let mut points: BTreeMap<_, _> = primary_points(masks, &distances)
+        .into_iter()
+        .map(|(label, primary)| {
+            let points = RegionInteriorPoints {
+                primary,
+                additional: Vec::new(),
+            };
+            (label, points)
+        })
+        .collect();
+    // A grid anchored to the primary point stays within four columns and three rows.
+    let strides: BTreeMap<_, _> = crate::regions::census(masks)?
+        .into_iter()
+        .map(|region| {
+            let [_, _, width, height] = region.bounds;
+            let step_x = spacing.get().max(width.div_ceil(4));
+            let step_y = spacing.get().max(height.div_ceil(3));
+            (region.id, [step_x, step_y])
+        })
+        .collect();
+    let width = masks.width as usize;
+    for (i, &distance) in distances.iter().enumerate() {
+        if distance < 2 {
+            continue;
+        }
+        let label = masks.r[i];
+        let (Some(region), Some(&[step_x, step_y])) = (points.get_mut(&label), strides.get(&label))
+        else {
+            continue;
+        };
+        let xy = [(i % width) as u32, (i / width) as u32];
+        let [primary_x, primary_y] = region.primary.xy;
+        if xy != region.primary.xy
+            && xy[0].abs_diff(primary_x).is_multiple_of(step_x)
+            && xy[1].abs_diff(primary_y).is_multiple_of(step_y)
+        {
+            region.additional.push(InteriorPoint {
+                xy,
+                clearance: distance,
+                active_pixels: region.primary.active_pixels,
+            });
         }
     }
     Ok(points)

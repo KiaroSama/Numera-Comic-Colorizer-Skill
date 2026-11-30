@@ -140,13 +140,16 @@ fn host_input(
     masks: &MaskSet,
     requests: &[RenderJobRequest],
     revisions: [u64; 3],
+    cast_approval: Option<&Sha256Digest>,
 ) -> ColorizerResult<(CanonicalImage, ValidatedCandidate)> {
     let selected = requests.iter().filter(|job| {
         job.page_id == page.page_id
             && job.source_sha256 == page.canonical_sha256
             && job.mask_rev == masks.revision
             && [job.palette_rev, job.style_rev, job.scene_rev] == revisions
+            && job.cast_approval_sha256.as_ref() == cast_approval
             && job.mode == ColorMode::SmoothField
+            && job.expected_role != ArtifactRole::PaletteSheet
             && job.crop_rect == [0, 0, page.width, page.height]
     });
     let mut matched = None;
@@ -165,6 +168,7 @@ fn host_input(
     })?;
     let path = root.resolve(&candidate.artifact.relpath)?;
     if candidate.render_job_id != request.render_job_id
+        || candidate.artifact.role != request.expected_role
         || !candidate.artifact.is_original
         || Sha256Digest::from_file(&path)? != candidate.sha256
     {
@@ -213,6 +217,7 @@ pub(crate) fn run(
     let root = open(project_path)?;
     let lock = root.lock()?;
     let mut p = load_project_unlocked(&root)?;
+    let cast_approval = colorizer_ir::cast::require_approval(&root, &p)?;
     let revision = |n: Option<u64>| {
         n.ok_or_else(|| {
             ColorizerError::MissingArtifact("locked palette, style and scene revisions".into())
@@ -304,8 +309,14 @@ pub(crate) fn run(
             let (field, candidate) = match mode {
                 Mode::RegionFlat => (core(build_region_flat_field(&buffers, &plan))?, None),
                 Mode::SmoothField => {
-                    let (aligned, candidate) =
-                        host_input(&root, page, &masks, &requests, revisions)?;
+                    let (aligned, candidate) = host_input(
+                        &root,
+                        page,
+                        &masks,
+                        &requests,
+                        revisions,
+                        cast_approval.as_ref(),
+                    )?;
                     if has_material_targets {
                         let geometry = core(colorcore_rs::check_spatial_correspondence(
                             &src,
@@ -445,7 +456,19 @@ mod tests {
         let revisions = [request.palette_rev, request.style_rev, request.scene_rev];
         let jobs = std::slice::from_ref(&request);
         colorizer_host::ingest_result(&root, &result).unwrap();
-        assert!(host_input(&root, page, &masks, jobs, revisions).is_ok());
+        assert!(host_input(&root, page, &masks, jobs, revisions, None).is_ok());
+        let changed_approval = Sha256Digest::from_bytes(b"new cast approval");
+        assert!(
+            host_input(
+                &root,
+                page,
+                &masks,
+                jobs,
+                revisions,
+                Some(&changed_approval)
+            )
+            .is_err()
+        );
         let history_file = path(
             &root,
             format!("jobs/{}.attempts.json", request.render_job_id),
@@ -459,7 +482,7 @@ mod tests {
             attempt.events.last_mut().unwrap().state = state;
             bytes(&history_file, &serde_json::to_vec(&history).unwrap()).unwrap();
             assert!(
-                host_input(&root, page, &masks, jobs, revisions).is_err(),
+                host_input(&root, page, &masks, jobs, revisions, None).is_err(),
                 "{state:?}"
             );
         }

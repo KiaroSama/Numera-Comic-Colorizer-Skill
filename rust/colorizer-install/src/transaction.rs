@@ -18,7 +18,7 @@ const PENDING: &str = "pending.json";
 const COMMITTED: &str = "committed.json";
 const ROLLED_BACK: &str = "rolled-back.json";
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Swap {
     pub relpath: String,
@@ -26,7 +26,7 @@ pub(crate) struct Swap {
     pub after: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Journal {
     pub ownership: String,
@@ -275,6 +275,16 @@ impl<'a> Transaction<'a> {
             }
         }
         let directory = self.dir();
+        for entry in fs::read_dir(&directory)? {
+            if entry?.file_name() != marker {
+                return Err(InstallError::Cleanup(io::Error::new(
+                    io::ErrorKind::DirectoryNotEmpty,
+                    "unrecognized transaction files remain; final marker was retained",
+                )));
+            }
+        }
+        // Keep a durable terminal decision until all preceding removals are durable.
+        sync_dir(&directory)?;
         remove_local_file(&directory.join(marker))?;
         fs::remove_dir(&directory).map_err(InstallError::Cleanup)?;
         sync_dir(self.root)
@@ -366,21 +376,42 @@ pub(crate) fn recover(root: &Path) -> InstallResult<()> {
     let Some(dir) = checked(root, TRANSACTION_DIR, true)? else {
         return Ok(());
     };
-    for (marker, committed) in [(COMMITTED, true), (ROLLED_BACK, true), (PENDING, false)] {
+    let mut journals = Vec::new();
+    for marker in [COMMITTED, ROLLED_BACK, PENDING] {
         if let Some(path) = checked(&dir, marker, false)? {
             let journal: Journal = serde_json::from_slice(&read_metadata(&path)?)?;
             journal.validate()?;
-            let transaction = Transaction { root, journal };
-            return if committed {
-                transaction.clean(marker)
-            } else {
-                transaction.rollback()
-            };
+            journals.push((marker, journal));
         }
     }
-    Err(InstallError::Invalid(
-        "unrecognized transaction directory; files were left untouched",
-    ))
+    if journals.is_empty() {
+        // Cleanup can stop after unlinking its final marker but before removing the directory.
+        if fs::read_dir(&dir)?.next().transpose()?.is_none() {
+            fs::remove_dir(&dir).map_err(InstallError::Cleanup)?;
+            return sync_dir(root);
+        }
+        return Err(InstallError::Invalid(
+            "unrecognized transaction directory; files were left untouched",
+        ));
+    }
+    if journals.len() > 1 {
+        if journals.len() != 2 || journals[1].0 != PENDING || journals[0].1 != journals[1].1 {
+            return Err(InstallError::Invalid(
+                "conflicting installer journals; files were left untouched",
+            ));
+        }
+        // A completed link/unlink transition may leave both names for the same journal.
+        // Persist the terminal decision before discarding any rollback copies.
+        remove_local_file(&dir.join(PENDING))?;
+        sync_dir(&dir)?;
+    }
+    let (marker, journal) = journals.remove(0);
+    let transaction = Transaction { root, journal };
+    if marker == PENDING {
+        transaction.rollback()
+    } else {
+        transaction.clean(marker)
+    }
 }
 
 #[cfg(test)]
@@ -449,5 +480,174 @@ mod tests {
         assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"v2");
         recover(&root).unwrap();
         assert_restored(&root);
+    }
+
+    fn terminal_marker_with_pending_alias(marker: &str) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let tx = interrupted_fixture(&root);
+        fs::write(root.join("user-notes.md"), b"preserve these notes").unwrap();
+        let expected: [&[u8]; 3] = if marker == COMMITTED {
+            fs::write(tx.stage(1), b"new").unwrap();
+            for (index, swap) in tx.journal.swaps.iter().enumerate() {
+                tx.publish_one(index, swap).unwrap();
+            }
+            [b"v2", b"new", b"manifest v2"]
+        } else {
+            [b"v1", b"original", b"manifest v1"]
+        };
+        // Reproduce interruption between the link and unlink in persist_noclobber.
+        fs::hard_link(tx.dir().join(PENDING), tx.dir().join(marker)).unwrap();
+        for _ in 0..2 {
+            recover(&root).unwrap();
+            for (name, bytes) in ["a.txt", "b.txt", OWNERSHIP_MANIFEST]
+                .into_iter()
+                .zip(expected)
+            {
+                assert_eq!(fs::read(root.join(name)).unwrap(), bytes);
+            }
+            assert!(!root.join(TRANSACTION_DIR).exists());
+            assert_eq!(
+                fs::read(root.join("user-notes.md")).unwrap(),
+                b"preserve these notes"
+            );
+        }
+
+        let retry = Transaction::begin(
+            &root,
+            Journal {
+                ownership: OWNERSHIP_MARKER.into(),
+                swaps: vec![
+                    Swap {
+                        relpath: "a.txt".into(),
+                        before: Some(digest(expected[0])),
+                        after: Some(digest(b"retry succeeded")),
+                    },
+                    Swap {
+                        relpath: OWNERSHIP_MANIFEST.into(),
+                        before: Some(digest(expected[2])),
+                        after: Some(digest(b"retry manifest")),
+                    },
+                ],
+                create_dirs: vec![],
+                retire_dirs: vec![],
+            },
+        )
+        .unwrap();
+        fs::write(retry.stage(0), b"retry succeeded").unwrap();
+        fs::write(retry.stage(1), b"retry manifest").unwrap();
+        retry.publish().unwrap();
+        recover(&root).unwrap();
+        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"retry succeeded");
+        assert_eq!(
+            fs::read(root.join(OWNERSHIP_MANIFEST)).unwrap(),
+            b"retry manifest"
+        );
+        assert_eq!(fs::read(root.join("b.txt")).unwrap(), expected[1]);
+        assert!(!root.join(TRANSACTION_DIR).exists());
+    }
+
+    #[test]
+    fn recovery_finishes_a_commit_with_both_terminal_and_pending_markers() {
+        terminal_marker_with_pending_alias(COMMITTED);
+    }
+
+    #[test]
+    fn recovery_finishes_a_rollback_with_both_terminal_and_pending_markers() {
+        terminal_marker_with_pending_alias(ROLLED_BACK);
+    }
+
+    #[test]
+    fn recovery_finishes_cleanup_after_the_last_marker_was_removed() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let tx = interrupted_fixture(&root);
+        fs::write(tx.stage(1), b"new").unwrap();
+        tx.publish().unwrap();
+        // clean removes its last marker immediately before removing this directory.
+        fs::create_dir(root.join(TRANSACTION_DIR)).unwrap();
+        for _ in 0..2 {
+            recover(&root).unwrap();
+            assert!(!root.join(TRANSACTION_DIR).exists());
+            assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"v2");
+            assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"new");
+            assert_eq!(
+                fs::read(root.join(OWNERSHIP_MANIFEST)).unwrap(),
+                b"manifest v2"
+            );
+        }
+    }
+
+    #[test]
+    fn recovery_preserves_conflicting_terminal_and_pending_journals() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let tx = interrupted_fixture(&root);
+        let mut conflicting = serde_json::to_value(&tx.journal).unwrap();
+        conflicting["swaps"][0]["after"] = serde_json::json!(digest(b"another update"));
+        let conflicting = serde_json::to_vec(&conflicting).unwrap();
+        fs::write(tx.dir().join(COMMITTED), &conflicting).unwrap();
+        let pending = fs::read(tx.dir().join(PENDING)).unwrap();
+        assert!(recover(&root).is_err());
+        assert_eq!(fs::read(tx.dir().join(COMMITTED)).unwrap(), conflicting);
+        assert_eq!(fs::read(tx.dir().join(PENDING)).unwrap(), pending);
+        assert_eq!(fs::read(tx.stage(0)).unwrap(), b"v2");
+        assert_eq!(fs::read(tx.stage(1)).unwrap(), b"corrupted");
+        assert_eq!(fs::read(tx.stage(2)).unwrap(), b"manifest v2");
+        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"v1");
+    }
+
+    #[test]
+    fn recovery_preserves_unrecognized_files_without_a_journal() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let directory = root.join(TRANSACTION_DIR);
+        fs::create_dir(&directory).unwrap();
+        fs::write(directory.join("user-notes.md"), b"preserve these notes").unwrap();
+        assert!(recover(&root).is_err());
+        assert_eq!(
+            fs::read(directory.join("user-notes.md")).unwrap(),
+            b"preserve these notes"
+        );
+    }
+
+    #[test]
+    fn cleanup_keeps_its_terminal_marker_until_unrecognized_files_are_resolved() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let tx = interrupted_fixture(&root);
+        fs::write(tx.stage(1), b"new").unwrap();
+        let directory = tx.dir();
+        fs::write(directory.join("user-notes.md"), b"preserve these notes").unwrap();
+        assert!(tx.publish().is_err());
+        assert!(directory.join(COMMITTED).is_file());
+        assert_eq!(
+            fs::read(directory.join("user-notes.md")).unwrap(),
+            b"preserve these notes"
+        );
+        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"v2");
+        assert!(recover(&root).is_err());
+        assert!(directory.join(COMMITTED).is_file());
+        fs::remove_file(directory.join("user-notes.md")).unwrap();
+        recover(&root).unwrap();
+        assert!(!directory.exists());
+        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"v2");
+    }
+
+    #[test]
+    fn recovery_rejects_conflicting_terminal_decisions_with_identical_journals() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let tx = interrupted_fixture(&root);
+        fs::rename(tx.dir().join(PENDING), tx.dir().join(COMMITTED)).unwrap();
+        fs::hard_link(tx.dir().join(COMMITTED), tx.dir().join(ROLLED_BACK)).unwrap();
+        for _ in 0..2 {
+            assert!(recover(&root).is_err());
+            assert!(tx.dir().join(COMMITTED).is_file());
+            assert!(tx.dir().join(ROLLED_BACK).is_file());
+            assert_eq!(fs::read(tx.stage(0)).unwrap(), b"v2");
+            assert_eq!(fs::read(tx.stage(1)).unwrap(), b"corrupted");
+            assert_eq!(fs::read(tx.stage(2)).unwrap(), b"manifest v2");
+        }
     }
 }

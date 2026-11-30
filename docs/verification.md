@@ -1,5 +1,29 @@
 # Verification
 
+## Audit round 06: terminal recovery and saved-render provenance
+
+The round-06 baseline is published `v1.0.3`, commit `cb0da41ddd76bf3ab4d4dccc1991e42ea0bfa588`. The clean Linux baseline passed 185 tests with zero failures and one opt-in timing benchmark ignored. The previous audit PR was already merged before this review; its findings were not reopened without a fresh failing reproduction.
+
+This repair adds 21 tests and strengthens the existing A22 live-evaluation assertions. After integrating the concurrent `v1.0.4` main update at `09a28718cbf49a1c9e35ac564536857231194905`, the Linux workspace run passed **213 tests, zero failures, and one ignored timing benchmark** using Rust `1.100.1` and the locked dependencies. The original 20 audit tests include regressions first run against the prior implementation and positive compatibility controls. One additional parameterized test verifies both prepared and result-declared UniformScalePad routes through QA, accepted review, and CBZ publication; the latter also preserves legacy evidence without identity fields. The owner's seven new tests remain enabled.
+
+| Area | Reproduction and acceptance coverage |
+| --- | --- |
+| Installer terminal cleanup | Matching pending/committed and pending/rolled-back hard links, empty markerless cleanup residue, conflicting journal contents and terminal decisions, unknown-file preservation, terminal-marker retention, idempotent recovery, and a successful next transaction |
+| Capability planning | Same bound reference set as job preparation; unrelated provisional records; limits of one, zero, and unknown; provisional planning before palette lock; missing/tampered active palette and changed/missing references preserve the previous plan |
+| Spatial composition | Exact-page-sized PaletteSheet ingestion remains valid but cannot supply SmoothField; candidate bytes and project state are retained on rejection; RegionFlat and actual ColorProposal composition still work |
+| Saved-render publication | Changed/missing/non-file host references, exact-byte restoration without recomposition, legacy palette-only rejection, unique legacy archived receipts, ambiguous legacy identities, explicit identity despite identical candidate bytes, scoped palette compatibility, and prepared/result-declared scale-and-pad transforms |
+| Lock ownership | A deterministic duplicated-descriptor regression proves that guard drop must explicitly release the OS lock while another handle remains open; live-owner exclusion, retained lock-file identity, and later reuse remain required |
+
+The updated A22 fixture rejects local publication for non-original receipts, partial attempts, and mismatched source/page requests. A supplied live bundle that fails validation is reported as `fail`; absent optional live evidence remains `pending_live_host`. Archived-only successful ingestion and starting an unrelated host job remain accepted. The legacy render evidence fields are omitted when absent so existing review hashes remain compatible; see [host render provenance](architecture.md#host-render-provenance).
+
+An initial integrated build exhausted this audit runner's 20 GiB disk after multiple debug variants accumulated. Removing only the generated `target/` directory and rebuilding with `CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`, and `CARGO_PROFILE_TEST_DEBUG=0` resolved that environment failure. These environment settings omit debug-symbol/incremental storage; they do not disable assertions or change repository build profiles. Native GitHub Actions uses the normal checked-in workflow configuration.
+
+All new tests run in the existing unfiltered PR CI matrix on Linux x64/arm64 and Windows x64/arm64. Require all eight main CI jobs and the security/dependency workflows on the final PR head, then on the resulting default-branch commit after merge. The audit handoff records the exact PR head and check links without adding a new documentation-only commit after those checks.
+
+At the 2026-11-29 dependency check, all 22 direct external locked crates matched the latest stable [crates.io](https://crates.io) metadata and none was yanked. The only lockfile change for this repair is the existing `colorizer-host` sibling dependency added to `colorizer-review`. Existing weekly Cargo/Actions Dependabot coverage and dynamic tag/release badges remain in place.
+
+The hardware and live-provider evidence boundaries below still apply: hosted CPU fallback and synthetic host exchange tests do not establish physical GPU parity or a fresh external provider run.
+
 ## Audit round 05: workspace integrity and edge cases
 
 The round-05 audit starts from commit `46159d2429954bc42c0ecbf148a34385f44ae95a`. Its clean Linux baseline passed 150 tests, with zero failures and one opt-in timing benchmark ignored. The changes add 30 regression tests across host admission, installer recovery, PDF geometry, workspace transactions, review locking, and the actual CLI. The current audit uses Rust `1.100.1` and the locked dependency graph, including `zip 9.9.0`.

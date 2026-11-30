@@ -2,9 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use colorcore_rs::{CanonicalImage, MaskBuffers};
 use colorizer_ir::{
-    ColorBible, ColorLayer, ColorizerError, ColorizerResult, DefectFinding, MaskSet, Page,
-    PageClassification, PageId, Project, RelativeWorkPath, SceneContext, SceneLightingOverride,
-    Sha256Digest, StyleLock, ValidatedCandidate, WorkRoot,
+    ArtifactRole, ColorBible, ColorLayer, ColorMode, ColorizerError, ColorizerResult,
+    DefectFinding, MaskSet, Page, PageClassification, PageId, Project, RelativeWorkPath,
+    RenderJobRequest, SceneContext, SceneLightingOverride, Sha256Digest, StyleLock,
+    ValidatedCandidate, WorkRoot,
 };
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +57,10 @@ pub struct RenderEvidence {
     pub rendered_sha256: Sha256Digest,
     pub source_candidate_relpath: Option<RelativeWorkPath>,
     pub source_candidate_sha256: Option<Sha256Digest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_render_job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_attempt_id: Option<String>,
     pub mask_sha256: Sha256Digest,
     pub layer_sha256: Sha256Digest,
     pub palette_sha256: Sha256Digest,
@@ -128,6 +133,8 @@ pub fn build_render_evidence(
         rendered_relpath: RelativeWorkPath::new(format!("rendered/{page_id}.png"))?,
         source_candidate_relpath: candidate_path,
         source_candidate_sha256: candidate_digest,
+        source_render_job_id: candidate.map(|item| item.render_job_id.clone()),
+        source_attempt_id: candidate.map(|item| item.attempt_id.clone()),
         rendered_sha256: inputs.rendered_sha256,
         mask_sha256: inputs.mask_sha256,
         layer_sha256: inputs.layer_sha256,
@@ -143,6 +150,7 @@ pub fn build_render_evidence(
 }
 
 pub(crate) struct EditInputs {
+    mode: ColorMode,
     pub masks: MaskBuffers,
     pub regions: RegionEvidence,
     pub palette: ColorBible,
@@ -185,7 +193,7 @@ impl Current {
             });
         }
         let edit = EditInputs::load(project, root, page)?;
-        let author = edit.author(root, page)?;
+        let author = edit.author(project, root, page)?;
         let output = files::canonical(&rendered_path(root, &page.page_id)?, page)?;
         Ok(Self {
             source,
@@ -371,6 +379,7 @@ impl EditInputs {
         // The review pack must show the same character states that its digest binds.
         let (palette, palette_sha256) = scope_palette(palette, &regions)?;
         Ok(Self {
+            mode: layer.mode,
             masks,
             regions,
             palette,
@@ -388,7 +397,12 @@ impl EditInputs {
         })
     }
 
-    pub(crate) fn author(&self, root: &WorkRoot, page: &Page) -> ColorizerResult<RenderEvidence> {
+    pub(crate) fn author(
+        &self,
+        project: &Project,
+        root: &WorkRoot,
+        page: &Page,
+    ) -> ColorizerResult<RenderEvidence> {
         let evidence: RenderEvidence = json(&path(
             root,
             format!("rendered/{}.evidence.json", page.page_id),
@@ -419,12 +433,18 @@ impl EditInputs {
             return Err(ColorizerError::DigestMismatch("render evidence".into()));
         }
         match (
+            self.mode,
             &evidence.source_candidate_relpath,
             &evidence.source_candidate_sha256,
         ) {
-            (Some(rel), Some(digest))
-                if Sha256Digest::from_file(root.resolve(rel)?)? == *digest => {}
-            (None, None) => (),
+            (ColorMode::SmoothField, Some(rel), Some(digest))
+                if Sha256Digest::from_file(root.resolve(rel)?)? == *digest =>
+            {
+                self.verify_host_source(project, root, page, &evidence, rel, digest)?;
+            }
+            (ColorMode::RegionFlat, None, None)
+                if evidence.source_render_job_id.is_none()
+                    && evidence.source_attempt_id.is_none() => {}
             _ => return Err(ColorizerError::DigestMismatch("original candidate".into())),
         }
         if timestamp(&evidence.authored_utc)? > time::OffsetDateTime::now_utc() {
@@ -432,6 +452,119 @@ impl EditInputs {
         }
         Ok(evidence)
     }
+
+    fn matches_layer_context(&self, page: &Page, job: &RenderJobRequest) -> bool {
+        job.page_id == page.page_id
+            && job.source_sha256 == page.canonical_sha256
+            && Some(job.mask_rev) == page.mask_rev
+            && job.palette_rev == self.layer_palette_rev
+            && job.style_rev == self.style.revision
+            && job.scene_rev == self.scene_rev
+    }
+
+    fn verify_host_source(
+        &self,
+        project: &Project,
+        root: &WorkRoot,
+        page: &Page,
+        evidence: &RenderEvidence,
+        rel: &RelativeWorkPath,
+        digest: &Sha256Digest,
+    ) -> ColorizerResult<()> {
+        let (job, attempt_id) = match (&evidence.source_render_job_id, &evidence.source_attempt_id)
+        {
+            (Some(job_id), Some(attempt_id)) => {
+                PageId::new(attempt_id)?;
+                (source_job(root, job_id)?, attempt_id.clone())
+            }
+            (None, None) => self.legacy_host_source(root, page, rel, digest)?,
+            _ => return Err(invalid("incomplete render job and attempt binding")),
+        };
+        if !self.matches_layer_context(page, &job)
+            || job.mode != ColorMode::SmoothField
+            || job.expected_role == ArtifactRole::PaletteSheet
+            || job.crop_rect != [0, 0, page.width, page.height]
+            || job.source_dims != [page.width, page.height]
+        {
+            return Err(invalid(
+                "host original is not bound to this full-page color layer",
+            ));
+        }
+        // The current scoped palette digest was already matched to the saved render.
+        // Unrelated palette edits may advance the project without changing this layer.
+        let mut context = project.clone();
+        context.color_bible_rev = Some(self.layer_palette_rev);
+        let candidate = colorizer_host::verify_render_ingestion(root, &context, &job)?;
+        if candidate.attempt_id != attempt_id
+            || candidate.artifact.relpath != *rel
+            || candidate.sha256 != *digest
+        {
+            return Err(ColorizerError::DigestMismatch(
+                "render host original".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn legacy_host_source(
+        &self,
+        root: &WorkRoot,
+        page: &Page,
+        rel: &RelativeWorkPath,
+        digest: &Sha256Digest,
+    ) -> ColorizerResult<(RenderJobRequest, String)> {
+        let mut matches = BTreeMap::new();
+        for entry in std::fs::read_dir(path(root, "jobs")?)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name
+                .to_str()
+                .filter(|name| name.ends_with(".candidate.json"))
+            else {
+                continue;
+            };
+            let Ok(candidate) = json::<ValidatedCandidate>(&path(root, format!("jobs/{name}"))?)
+            else {
+                continue;
+            };
+            if candidate.artifact.relpath != *rel || candidate.sha256 != *digest {
+                continue;
+            }
+            let job_id = &candidate.render_job_id;
+            if name != format!("{job_id}.candidate.json")
+                && name != format!("{job_id}.{}.candidate.json", candidate.attempt_id)
+            {
+                continue;
+            }
+            let Ok(job) = source_job(root, job_id) else {
+                continue;
+            };
+            if self.matches_layer_context(page, &job) {
+                // Count matching identities before role or reference validation so a
+                // second receipt cannot hide stale or non-spatial original provenance.
+                matches.insert((candidate.render_job_id, candidate.attempt_id), job);
+            }
+        }
+        if matches.len() != 1 {
+            return Err(invalid(
+                "legacy render requires one unambiguous host original receipt; recompose the page",
+            ));
+        }
+        let ((_, attempt_id), job) = matches.into_iter().next().expect("one checked match");
+        Ok((job, attempt_id))
+    }
+}
+
+fn source_job(root: &WorkRoot, job_id: &str) -> ColorizerResult<RenderJobRequest> {
+    PageId::new(job_id)?;
+    let job: RenderJobRequest = json(&path(root, format!("jobs/{job_id}.json"))?)?;
+    job.validate()?;
+    if job.render_job_id != job_id {
+        return Err(invalid(
+            "render job ID does not match its persisted request",
+        ));
+    }
+    Ok(job)
 }
 
 fn context_file<T: serde::de::DeserializeOwned>(

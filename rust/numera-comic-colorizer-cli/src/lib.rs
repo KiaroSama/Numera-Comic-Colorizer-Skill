@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 mod character_import;
 pub mod cli;
+mod cmd_cast;
 mod cmd_compose;
 mod cmd_core;
 mod cmd_export;
@@ -21,6 +22,7 @@ use std::path::Path;
 
 fn workspace(command: &Command) -> Option<&Path> {
     match command {
+        Command::Cast { action } => Some(action.project()),
         Command::Plan { project, .. }
         | Command::Compose { project, .. }
         | Command::Recolor { project, .. }
@@ -106,6 +108,7 @@ fn execute(command: Command) -> ColorizerResult<Value> {
             reading_direction,
         } => cmd_core::import(input, &out, pdf_dpi, max_pixels, reading_direction),
         Command::References { action } => cmd_core::references(action),
+        Command::Cast { action } => cmd_cast::run(action),
         Command::Palette { action } => cmd_palette::run(action),
         Command::Masks { action } => cmd_masks::run(action),
         Command::Plan {

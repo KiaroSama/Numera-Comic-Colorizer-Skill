@@ -1,13 +1,10 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing release tag (for example, v1.0.1)'
+        description: 'Existing release tag (for example, v1.0.4)'
         required: true
         type: string
       allow_overwrite:
@@ -20,41 +17,46 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+  group: release-${{ inputs.tag }}
   cancel-in-progress: false
 
 jobs:
   resolve:
-    name: Resolve release source
+    name: Verify the release tag and hosted checks
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     outputs:
       tag: ${{ steps.source.outputs.tag }}
       version: ${{ steps.source.outputs.version }}
       commit_sha: ${{ steps.source.outputs.commit_sha }}
+      ci_run_id: ${{ steps.source.outputs.ci_run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - name: Validate tag and source versions
+      - name: Validate tag, versions, and exact-commit check results
         id: source
         env:
-          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           export LC_ALL=C
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            printf 'Invalid release tag: %q\n' "$TAG" >&2
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ || "$GITHUB_REF" != "refs/tags/$TAG" ]]; then
+            printf 'Dispatch this workflow from the requested version tag, got %q and %q.\n' "$TAG" "$GITHUB_REF" >&2
             exit 1
           fi
           git fetch --no-tags --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
           COMMIT_SHA=$(git rev-parse --verify "refs/tags/${TAG}^{commit}")
           HEAD_SHA=$(git rev-parse HEAD)
-          if [[ "$HEAD_SHA" != "$COMMIT_SHA" ]]; then
-            printf 'Checked-out commit %s does not match release tag %s (%s). Dispatch this workflow from the tag ref.\n' "$HEAD_SHA" "$TAG" "$COMMIT_SHA" >&2
-            exit 1
-          fi
+          test "$HEAD_SHA" = "$COMMIT_SHA"
+          test "$GITHUB_SHA" = "$COMMIT_SHA"
+          git merge-base --is-ancestor "$COMMIT_SHA" origin/main
           VERSION="${TAG#v}"
           WORKSPACE_VERSION=$(awk '
             /^[[:space:]]*\[/ { workspace = ($0 ~ /^[[:space:]]*\[workspace\.package\][[:space:]]*$/) }
@@ -77,130 +79,219 @@ jobs:
             printf 'Release version %s does not match .claude-plugin/marketplace.json.\n' "$VERSION" >&2
             exit 1
           fi
-          printf 'tag=%s\nversion=%s\ncommit_sha=%s\n' "$TAG" "$VERSION" "$COMMIT_SHA" >> "$GITHUB_OUTPUT"
-
-  build:
-    name: Build portable archive (${{ matrix.platform }})
-    needs: resolve
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux-x64
-            os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            bin: numera-comic-colorizer
-          - platform: linux-arm64
-            os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            bin: numera-comic-colorizer
-          - platform: windows-x64
-            os: windows-2025
-            target: x86_64-pc-windows-msvc
-            bin: numera-comic-colorizer.exe
-          - platform: windows-arm64
-            os: windows-11-arm
-            target: aarch64-pc-windows-msvc
-            bin: numera-comic-colorizer.exe
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install Rust 1.100.1
-        env:
-          MATRIX_TARGET: ${{ matrix.target }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target "$MATRIX_TARGET"
-          rustup default 1.100.1
-      - name: Verify, test, and build release binary
-        env:
-          EXPECTED_SHA: ${{ needs.resolve.outputs.commit_sha }}
-          VERSION: ${{ needs.resolve.outputs.version }}
-          MATRIX_TARGET: ${{ matrix.target }}
-          MATRIX_PLATFORM: ${{ matrix.platform }}
-          MATRIX_BIN: ${{ matrix.bin }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-          cargo test --workspace --locked
-          cargo build --release --locked -p numera-comic-colorizer-cli --target "$MATRIX_TARGET"
-          mkdir -p bin
-          mv "target/${MATRIX_TARGET}/release/${MATRIX_BIN}" "bin/${MATRIX_BIN}"
-          REPORTED_VERSION=$("./bin/${MATRIX_BIN}" --version)
-          if [[ "${REPORTED_VERSION%$'\r'}" != "numera-comic-colorizer $VERSION" ]]; then
-            printf 'Expected binary version %s; got %s.\n' "$VERSION" "$REPORTED_VERSION" >&2
+          require_run() {
+            local workflow=$1 event=$2 ref=$3 runs
+            runs=$(gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs" \
+              -f head_sha="$COMMIT_SHA" -f event="$event" -f branch="$ref" -F per_page=20)
+            jq -er --arg sha "$COMMIT_SHA" --arg event "$event" --arg ref "$ref" '
+              .workflow_runs
+              | map(select(.head_sha == $sha and .event == $event and .head_branch == $ref))
+              | .[0] | select(.status == "completed" and .conclusion == "success") | .id
+            ' <<< "$runs" || {
+              printf 'The latest %s %s run on %s at %s must finish successfully.\n' "$workflow" "$event" "$ref" "$COMMIT_SHA" >&2
+              return 1
+            }
+          }
+          CI_RUN_ID=$(require_run ci.yml workflow_dispatch main)
+          GITLEAKS_RUN_ID=$(require_run gitleaks.yml push "$TAG")
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${CI_RUN_ID}/jobs?filter=latest&per_page=100" \
+            | jq -e '.total_count == 8 and all(.jobs[]; .status == "completed" and .conclusion == "success")' >/dev/null
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITLEAKS_RUN_ID}/jobs?filter=latest&per_page=100" \
+            | jq -e '.total_count == 1 and (.jobs[0] | .name == "Gitleaks secret scan" and .status == "completed" and .conclusion == "success")' >/dev/null
+          protection=$(gh api "repos/${GITHUB_REPOSITORY}/environments/numera-signing")
+          if ! jq -e '(.protection_rules | length) > 0 or .deployment_branch_policy != null' <<< "$protection" >/dev/null; then
+            echo 'Configure deployment protection on the numera-signing environment before releasing.' >&2
             exit 1
           fi
-          cargo run --locked -p xtask -- package \
-            --target "$MATRIX_PLATFORM" \
-            --version "$VERSION" \
-            --source-sha "$EXPECTED_SHA" \
-            --binary "bin/${MATRIX_BIN}" \
-            --out-dir dist
-      - name: Upload unsigned staging package
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: colorizer-unsigned-${{ matrix.platform }}
-          path: dist/*
-          if-no-files-found: error
+          printf 'tag=%s\nversion=%s\ncommit_sha=%s\nci_run_id=%s\n' "$TAG" "$VERSION" "$COMMIT_SHA" "$CI_RUN_ID" >> "$GITHUB_OUTPUT"
 
-  sign_and_publish:
-    name: Sign and publish 4-target release
-    needs: [resolve, build]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
+  sign_windows:
+    name: Authenticode sign (${{ matrix.platform }})
+    needs: resolve
+    runs-on: windows-2025
+    timeout-minutes: 15
     environment:
       name: numera-signing
     permissions:
-      contents: write
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [windows-x64, windows-arm64]
     env:
       TAG: ${{ needs.resolve.outputs.tag }}
-      VERSION: ${{ needs.resolve.outputs.version }}
       EXPECTED_SHA: ${{ needs.resolve.outputs.commit_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Download all 4 platform archives
+      - name: Download the verified CI binary
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: colorizer-unsigned-*
-          path: dist
-          merge-multiple: true
-      - name: Recheck tag before signing
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.resolve.outputs.ci_run_id }}
+          name: colorizer-bin-${{ matrix.platform }}
+          path: bin
+      - name: Recheck the tag and environment before signing
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           git fetch --no-tags --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
           test "$(git rev-parse --verify "refs/tags/${TAG}^{commit}")" = "$EXPECTED_SHA"
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-      - name: Sign archives and checksums via numera-signing
+          gh api "repos/${GITHUB_REPOSITORY}/environments/numera-signing" \
+            | jq -e '(.protection_rules | length) > 0 or .deployment_branch_policy != null' >/dev/null
+      - name: Sign and verify the Windows executable
         env:
-          NUMERA_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.NUMERA_SIGNING_PRIVATE_KEY_PEM }}
           NUMERA_SIGNING_PFX_BASE64: ${{ secrets.NUMERA_SIGNING_PFX_BASE64 }}
           NUMERA_SIGNING_PASSWORD: ${{ secrets.NUMERA_SIGNING_PASSWORD }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:NUMERA_SIGNING_PFX_BASE64) -or
+              [string]::IsNullOrWhiteSpace($env:NUMERA_SIGNING_PASSWORD)) {
+            throw 'The signing environment needs a publisher PFX and password.'
+          }
+          $publisher = Get-Content docs/signing/publisher.json -Raw -Encoding utf8 | ConvertFrom-Json
+          $expected = [System.Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPem($publisher.certificate_pem)
+          $expectedSha256 = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($expected.RawData))
+          if ($expected.Thumbprint -ne $publisher.certificate_thumbprint -or
+              $expectedSha256 -ne $publisher.certificate_sha256) {
+            throw 'The publisher certificate does not match the pinned fingerprint.'
+          }
+          $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $tool = Get-ChildItem (Join-Path $sdk '*\x64\signtool.exe') -File |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
+          if ($null -eq $tool) { throw 'Windows SDK SignTool was not found.' }
+          $binary = (Resolve-Path bin/numera-comic-colorizer.exe).Path
+          $scratch = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
+          $null = New-Item -ItemType Directory -Path $scratch
+          $pfx = Join-Path $scratch 'publisher.pfx'
+          $publicCert = Join-Path $scratch 'publisher.cer'
+          $trusted = $false
+          $certs = @()
+          try {
+            [System.IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:NUMERA_SIGNING_PFX_BASE64))
+            $password = ConvertTo-SecureString $env:NUMERA_SIGNING_PASSWORD -AsPlainText -Force
+            Remove-Item Env:NUMERA_SIGNING_PFX_BASE64, Env:NUMERA_SIGNING_PASSWORD
+            $certs = @(Import-PfxCertificate -FilePath $pfx -Password $password -CertStoreLocation Cert:\CurrentUser\My)
+            $certificate = $certs | Where-Object { $_.HasPrivateKey -and $_.Thumbprint -eq $expected.Thumbprint }
+            if (@($certificate).Count -ne 1) { throw 'PFX does not contain the pinned publisher key.' }
+            [System.IO.File]::WriteAllBytes($publicCert, $expected.RawData)
+            if (-not (Test-Path "Cert:\CurrentUser\Root\$($expected.Thumbprint)")) {
+              $null = Import-Certificate -FilePath $publicCert -CertStoreLocation Cert:\CurrentUser\Root
+              $trusted = $true
+            }
+            & $tool.FullName sign /sha1 $expected.Thumbprint /s My /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $binary
+            if ($LASTEXITCODE -ne 0) { throw 'Authenticode signing failed.' }
+            & $tool.FullName verify /pa /all /tw $binary
+            if ($LASTEXITCODE -ne 0) { throw 'Authenticode signature or timestamp verification failed.' }
+            $signature = Get-AuthenticodeSignature -FilePath $binary
+            if ($signature.Status -ne 'Valid' -or
+                $signature.SignerCertificate.Thumbprint -ne $expected.Thumbprint -or
+                $null -eq $signature.TimeStamperCertificate) {
+              throw 'The signature is missing the pinned publisher certificate or a timestamp.'
+            }
+          } finally {
+            if ($trusted) { Remove-Item "Cert:\CurrentUser\Root\$($expected.Thumbprint)" -Force }
+            foreach ($cert in $certs) {
+              Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey -Force
+            }
+            Remove-Item -LiteralPath $scratch -Recurse -Force
+          }
+      - name: Upload the signed Windows executable
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: colorizer-signed-${{ matrix.platform }}
+          path: bin/numera-comic-colorizer.exe
+          if-no-files-found: error
+
+  sign_and_publish:
+    name: Package, attest, and publish the signed release
+    needs: [resolve, sign_windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment:
+      name: numera-signing
+    permissions:
+      actions: read
+      attestations: write
+      contents: write
+      id-token: write
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+      VERSION: ${{ needs.resolve.outputs.version }}
+      EXPECTED_SHA: ${{ needs.resolve.outputs.commit_sha }}
+      CI_RUN_ID: ${{ needs.resolve.outputs.ci_run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download both Linux binaries from verified CI
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.resolve.outputs.ci_run_id }}
+          pattern: colorizer-bin-linux-*
+          path: release-input
+      - name: Download both Authenticode-signed Windows binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: colorizer-signed-windows-*
+          path: release-input
+      - name: Recheck the tag and environment before signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          test "$(git rev-parse --verify "refs/tags/${TAG}^{commit}")" = "$EXPECTED_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          gh api "repos/${GITHUB_REPOSITORY}/environments/numera-signing" \
+            | jq -e '(.protection_rules | length) > 0 or .deployment_branch_policy != null' >/dev/null
+      - name: Package verified binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal
+          for target in linux-x64 linux-arm64 windows-x64 windows-arm64; do
+            if [[ "$target" == linux-* ]]; then
+              bin="release-input/colorizer-bin-${target}/numera-comic-colorizer"
+            else
+              bin="release-input/colorizer-signed-${target}/numera-comic-colorizer.exe"
+            fi
+            cargo +1.100.1 run --locked -p xtask -- package \
+              --target "$target" --version "$VERSION" --source-sha "$EXPECTED_SHA" \
+              --binary "$bin" --out-dir dist
+          done
+      - name: Sign and verify archives and checksums
+        env:
+          NUMERA_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.NUMERA_SIGNING_PRIVATE_KEY_PEM }}
         shell: bash
         run: |
           set -euo pipefail
           WORK="$(mktemp -d)"
           trap 'rm -rf "$WORK"' EXIT
           test -n "$NUMERA_SIGNING_PRIVATE_KEY_PEM"
-          test -n "$NUMERA_SIGNING_PFX_BASE64"
-          test -n "$NUMERA_SIGNING_PASSWORD"
           KEY="$WORK/signing.key.pem"
           PUB="$WORK/publisher-key.pem"
           CERT="$WORK/publisher-cert.pem"
           umask 077
           printf '%s\n' "$NUMERA_SIGNING_PRIVATE_KEY_PEM" > "$KEY"
-          unset NUMERA_SIGNING_PRIVATE_KEY_PEM NUMERA_SIGNING_PFX_BASE64 NUMERA_SIGNING_PASSWORD
-          jq -r '.public_key_pem' docs/signing/publisher.json > "$PUB"
-          jq -r '.certificate_pem' docs/signing/publisher.json > "$CERT"
-          openssl pkey -pubin -in "$PUB" -pubcheck -noout
+          unset NUMERA_SIGNING_PRIVATE_KEY_PEM
+          jq -er '.public_key_pem' docs/signing/publisher.json > "$PUB"
+          jq -er '.certificate_pem' docs/signing/publisher.json > "$CERT"
+          expected_key=$(jq -er '.public_key_sha256' docs/signing/publisher.json)
+          expected_cert=$(jq -er '.certificate_sha256' docs/signing/publisher.json)
+          test "$(openssl pkey -pubin -in "$PUB" -outform DER | sha256sum | cut -d ' ' -f1)" = "$expected_key"
+          test "$(openssl pkey -in "$KEY" -pubout -outform DER | sha256sum | cut -d ' ' -f1)" = "$expected_key"
+          test "$(openssl x509 -in "$CERT" -outform DER | sha256sum | cut -d ' ' -f1)" = "$expected_cert"
+          test "$(openssl x509 -in "$CERT" -noout -pubkey | openssl pkey -pubin -outform DER | sha256sum | cut -d ' ' -f1)" = "$expected_key"
+          openssl x509 -in "$CERT" -noout -checkend 0
           cp "$PUB" dist/publisher-key.pem
           cp "$CERT" dist/publisher-cert.pem
           cp docs/signing/publisher.json dist/publisher.json
@@ -214,23 +305,33 @@ jobs:
               test -f "$zip_file"
               expected=$(printf 'version=%s\nsource_sha=%s\n' "$VERSION" "$EXPECTED_SHA")
               test "$(unzip -p "$zip_file" PROVENANCE.txt)" = "$expected"
+              unzip -tq "$zip_file"
+              sha256sum --check "${zip_file}.sha256"
               archives+=("$zip_file")
-              sha256sum "$zip_file" > "${zip_file}.sha256"
               openssl dgst -sha256 -sign "$KEY" -out "${zip_file}.sig" "$zip_file"
               openssl dgst -sha256 -verify "$PUB" -signature "${zip_file}.sig" "$zip_file"
             done
             jq -n --arg repository "$GITHUB_REPOSITORY" --arg tag "$TAG" --arg version "$VERSION" \
               --arg source_sha "$EXPECTED_SHA" --arg workflow_run_id "$GITHUB_RUN_ID" \
+              --arg ci_run_id "$CI_RUN_ID" \
               '$ARGS.named + {targets: $ARGS.positional}' --args "${targets[@]}" > PROVENANCE.json
-            sha256sum "${archives[@]}" PROVENANCE.json > SHA256SUMS
+            sha256sum "${archives[@]}" PROVENANCE.json publisher.json publisher-key.pem publisher-cert.pem > SHA256SUMS
             openssl dgst -sha256 -sign "$KEY" -out SHA256SUMS.sig SHA256SUMS
             openssl dgst -sha256 -verify "$PUB" -signature SHA256SUMS.sig SHA256SUMS
-            printf 'tamper-check' > "$WORK/tampered"
-            if openssl dgst -sha256 -verify "$PUB" -signature SHA256SUMS.sig "$WORK/tampered" >/dev/null 2>&1; then
-              printf 'Tampered verification unexpectedly passed.\n' >&2
-              exit 1
-            fi
+            sha256sum --check SHA256SUMS
+            for signed in "${archives[0]}" SHA256SUMS; do
+              cp "$signed" "$WORK/tampered"
+              printf '\0' | dd of="$WORK/tampered" bs=1 count=1 conv=notrunc status=none
+              if openssl dgst -sha256 -verify "$PUB" -signature "${signed}.sig" "$WORK/tampered" >/dev/null 2>&1; then
+                printf 'A one-byte change to %s passed verification.\n' "$signed" >&2
+                exit 1
+              fi
+            done
           )
+      - name: Attest the four signed release archives
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/numera-comic-colorizer-*.zip
       - name: Publish signed artifacts
         env:
           GH_TOKEN: ${{ github.token }}

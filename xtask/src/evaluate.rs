@@ -238,6 +238,10 @@ fn raster_case(device: Device) -> Result<(String, bool)> {
 fn install_case(root: &Path) -> Result<String> {
     use colorizer_install::{InstallMode, PluginFormat, apply_install, plan_install};
     let temp = tempfile::tempdir()?;
+    let skills = verify::SKILL_FILES
+        .map(|path| fs::read(root.join(path)))
+        .into_iter()
+        .collect::<std::io::Result<Vec<_>>>()?;
     for (index, format) in [
         PluginFormat::AgentPlugins,
         PluginFormat::ClaudeCode,
@@ -254,13 +258,19 @@ fn install_case(root: &Path) -> Result<String> {
         fs::write(&marker, b"separately owned")?;
         let plan = plan_install(root, &target, format, InstallMode::Install, None, false)?;
         apply_install(&plan)?;
+        for (path, expected) in verify::SKILL_FILES.into_iter().zip(&skills) {
+            require(
+                &fs::read(target.join(path))? == expected,
+                "installed skill differs from the packaged skill",
+            )?;
+        }
         require(
             fs::read(&marker)? == b"separately owned",
             "installer changed unrelated plugin",
         )?;
     }
     Ok(
-        "Applied all five install formats in Unicode paths and verified unrelated plugin bytes."
+        "Installed both skills through all five formats in Unicode paths and verified unrelated plugin bytes."
             .into(),
     )
 }
@@ -497,7 +507,11 @@ fn live_case(mut detail: String, live: Option<&Result<LiveEvidence>>) -> (&'stat
             detail.push_str(&report.evidence);
             (report.status, detail)
         }
-        _ => {
+        Some(Err(error)) => {
+            detail.push_str(&format!("Live validation failed: {error}"));
+            ("fail", detail)
+        }
+        None => {
             detail.push_str(
                 "Offline thumbnail quarantine passed; host ingestion evidence is pending.",
             );
@@ -685,6 +699,16 @@ mod tests {
         Ok(())
     }
 
+    fn assert_publication_rejected(base: &Path) {
+        let result = live(&base.join("live.json"));
+        let error = result
+            .as_ref()
+            .err()
+            .expect("invalid host provenance must block publication");
+        assert!(error.to_string().contains("blocked publication"), "{error}");
+        assert_eq!(live_case(String::new(), Some(&result)).0, "fail");
+    }
+
     #[test]
     fn local_export_without_host_jobs_does_not_pass_a22() -> Result<()> {
         let temp = tempfile::tempdir()?;
@@ -732,7 +756,7 @@ mod tests {
         let mut thumbnail = candidate.clone();
         thumbnail.artifact.is_original = false;
         save(&receipt, &thumbnail)?;
-        assert_live(temp.path(), "pending_live_host")?;
+        assert_publication_rejected(temp.path());
         save(&receipt, &candidate)?;
 
         let history: Vec<colorizer_ir::RenderAttempt> = read_json(&attempt)?;
@@ -740,7 +764,7 @@ mod tests {
         partial[0].events.pop();
         partial[0].state = JobState::ArtifactReceived;
         save(&attempt, &partial)?;
-        assert_live(temp.path(), "pending_live_host")?;
+        assert_publication_rejected(temp.path());
         save(&attempt, &history)?;
 
         let bad = [
@@ -754,7 +778,7 @@ mod tests {
             let mut invalid = serde_json::to_value(&job)?;
             invalid[key] = value;
             save(&request, &invalid)?;
-            assert_live(temp.path(), "pending_live_host")?;
+            assert_publication_rejected(temp.path());
         }
         Ok(())
     }
