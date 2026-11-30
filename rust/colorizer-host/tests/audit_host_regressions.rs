@@ -568,9 +568,6 @@ fn later_host_intents_do_not_invalidate_a_reviewed_original() {
         let mut tool_b = ex.first.capabilities.clone();
         tool_b.tool_identity = "tool B".into();
         tool_b.native_mask = CapabilitySupport::Supported;
-        if !same_page {
-            tool_b.original_retrieval = CapabilitySupport::Unsupported;
-        }
         let target = &project.pages[if same_page { 0 } else { 1 }].page_id;
         let later_job = prepare_jobs(
             &project,

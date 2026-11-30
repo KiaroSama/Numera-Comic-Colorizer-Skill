@@ -74,6 +74,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust 1.100.1
+        id: toolchain
         shell: bash
         run: |
           set -euo pipefail
@@ -83,9 +84,11 @@ jobs:
         shell: bash
         run: cargo fmt --all --check
       - name: Lint workspace with warnings denied
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         shell: bash
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Build workspace documentation with warnings denied
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         env:
           RUSTDOCFLAGS: "-D warnings"
         shell: bash
@@ -166,6 +169,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust 1.100.1
+        id: toolchain
         env:
           MATRIX_TARGET: ${{ matrix.target }}
         shell: bash
@@ -178,17 +182,24 @@ jobs:
         shell: bash
         run: cargo fmt --all --check
       - name: Lint workspace
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         shell: bash
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test workspace
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         env:
           MATRIX_TARGET: ${{ matrix.target }}
         shell: bash
-        run: |
-          cargo test --workspace --all-targets --all-features --locked \
-            --target "$MATRIX_TARGET" --no-fail-fast
-          cargo test --workspace --doc --all-features --locked --target "$MATRIX_TARGET" --no-fail-fast
+        run: cargo test --workspace --all-targets --all-features --locked --target "$MATRIX_TARGET" --no-fail-fast
+      - name: Test workspace documentation
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
+        shell: bash
+        run: cargo test --workspace --doc --all-features --locked --target "$MATRIX_TARGET" --no-fail-fast
       - name: Build, package, and smoke-test release binary
+        id: build
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         env:
           MATRIX_TARGET: ${{ matrix.target }}
           MATRIX_PLATFORM: ${{ matrix.platform }}
@@ -214,6 +225,7 @@ jobs:
           test -f "dist-smoke/numera-comic-colorizer-${PKG_VERSION}-${MATRIX_PLATFORM}.zip.sha256"
           rm -rf dist-smoke
       - name: Verify offline import with the staged CLI
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           MATRIX_BIN: ${{ matrix.bin }}
         shell: bash

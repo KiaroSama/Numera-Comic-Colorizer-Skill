@@ -17,6 +17,7 @@
 *.tif binary
 *.tiff binary
 *.pdf binary
+*.icc binary
 *.zip binary
 *.cbz binary
 *.cbr binary
