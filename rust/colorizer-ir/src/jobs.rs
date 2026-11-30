@@ -258,6 +258,13 @@ pub struct RenderJobRequest {
     pub attempt_budget: u32,
 }
 impl RenderJobRequest {
+    pub fn managed_request_digest(&self) -> ColorizerResult<Option<Sha256Digest>> {
+        if self.cast_approval_sha256.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Sha256Digest::from_bytes(&serde_json::to_vec(self)?)))
+    }
+
     pub fn validate(&self) -> ColorizerResult<()> {
         crate::document::check_schema(self.schema_version)?;
         crate::digest::validate_id(&self.render_job_id)?;
@@ -355,6 +362,8 @@ pub struct RenderAttempt {
     pub attempt_id: String,
     pub render_job_id: String,
     pub job_revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_sha256: Option<Sha256Digest>,
     pub capabilities: HostCapabilities,
     pub state: JobState,
     pub created_utc: String,
@@ -374,10 +383,12 @@ impl RenderAttempt {
         request.validate()?;
         crate::document::check_schema(capabilities.schema_version)?;
         crate::digest::validate_id(&attempt_id)?;
-        if prior
-            .iter()
-            .any(|p| p.attempt_id == attempt_id || p.render_job_id != request.render_job_id)
-        {
+        let request_sha256 = request.managed_request_digest()?;
+        if prior.iter().any(|p| {
+            p.attempt_id == attempt_id
+                || p.render_job_id != request.render_job_id
+                || p.request_sha256 != request_sha256
+        }) {
             return Err(ColorizerError::Conflict(
                 "attempt history belongs to another job or contains this ID".into(),
             ));
@@ -391,6 +402,7 @@ impl RenderAttempt {
             attempt_id,
             render_job_id: request.render_job_id.clone(),
             job_revision,
+            request_sha256,
             capabilities,
             state,
             created_utc: created_utc.clone(),
@@ -465,6 +477,7 @@ impl RenderJobResult {
         if self.render_job_id != request.render_job_id
             || self.render_job_id != attempt.render_job_id
             || self.attempt_id != attempt.attempt_id
+            || request.managed_request_digest()? != attempt.request_sha256
         {
             return Err(ColorizerError::Conflict(
                 "result does not bind to the current job and attempt".into(),

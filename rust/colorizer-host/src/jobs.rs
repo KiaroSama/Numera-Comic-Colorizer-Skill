@@ -40,7 +40,7 @@ pub fn prepare_jobs_with_target_size(
     if pages.peek().is_none() {
         return Ok(jobs);
     }
-    let cast_approval_sha256 = colorizer_ir::cast::require_approval(root, project)?;
+    let approved_cast = colorizer_ir::cast::approved_cast(root, project)?;
     style_lock.validate()?;
     if project.style_lock_rev != Some(style_lock.revision) {
         return Err(ColorizerError::Validation(
@@ -48,6 +48,9 @@ pub fn prepare_jobs_with_target_size(
         ));
     }
     validate_locked_palette(project, color_bible)?;
+    if let Some(cast) = &approved_cast {
+        cast.validate_palette(color_bible)?;
+    }
     let mut evidence = EvidenceCache::default();
     for page in pages {
         let (references, mut region_mappings) =
@@ -83,7 +86,9 @@ pub fn prepare_jobs_with_target_size(
             palette_rev: color_bible.revision,
             style_rev: style_lock.revision,
             scene_rev: project.scene_context_rev.unwrap_or(0),
-            cast_approval_sha256: cast_approval_sha256.clone(),
+            cast_approval_sha256: approved_cast
+                .as_ref()
+                .map(|cast| cast.packet_sha256().clone()),
             expected_role: if route == RouteSelection::PaletteOnlyFallback {
                 ArtifactRole::PaletteSheet
             } else {
@@ -346,11 +351,13 @@ pub(crate) fn read_history(
 ) -> ColorizerResult<Vec<RenderAttempt>> {
     let history: Vec<RenderAttempt> =
         optional_json(&history_path(root, &job.render_job_id)?)?.unwrap_or_default();
+    let request_sha256 = job.managed_request_digest()?;
     if history.len() > job.attempt_budget as usize
         || history.iter().enumerate().any(|(i, a)| {
             a.render_job_id != job.render_job_id
                 || a.attempt_id != format!("attempt-{:04}", i + 1)
                 || a.job_revision != 1
+                || a.request_sha256 != request_sha256
                 || a.events
                     .first()
                     .is_none_or(|e| e.kind != AttemptEventKind::SubmissionIntent)
@@ -368,6 +375,24 @@ pub(crate) fn validate_job_inputs(
     project: &Project,
     job: &RenderJobRequest,
 ) -> ColorizerResult<()> {
+    let approved_cast = colorizer_ir::cast::approved_cast_for_job(root, project)?;
+    if approved_cast.as_ref().map(|cast| cast.packet_sha256()) != job.cast_approval_sha256.as_ref()
+    {
+        return Err(ColorizerError::Conflict(
+            "current human cast approval required for this job".into(),
+        ));
+    }
+    if let Some(cast) = &approved_cast {
+        for mapping in &job.region_mappings {
+            for material in &mapping.materials {
+                cast.material_source(
+                    mapping.character_id.as_deref().unwrap_or(""),
+                    mapping.state_id.as_deref().unwrap_or(""),
+                    material,
+                )?;
+            }
+        }
+    }
     let page = project
         .pages
         .iter()
@@ -439,16 +464,9 @@ pub(crate) fn validate_job_references(
 }
 
 pub(crate) fn stale_job_context(
-    root: &WorkRoot,
     project: &Project,
     job: &RenderJobRequest,
 ) -> Option<(&'static str, ColorizerError)> {
-    let reason = "current human cast approval required for this job";
-    match colorizer_ir::cast::require_approval(root, project) {
-        Ok(current) if current == job.cast_approval_sha256 => {}
-        Ok(_) => return Some((reason, ColorizerError::Conflict(reason.into()))),
-        Err(error) => return Some((reason, error)),
-    }
     let Some(page) = project.pages.iter().find(|p| p.page_id == job.page_id) else {
         let reason = "job page no longer exists";
         return Some((reason, ColorizerError::Conflict(reason.into())));
@@ -517,8 +535,13 @@ pub fn begin_attempt(
     let project = load_project_unlocked(root)?;
     let job = read_request(root, job_id)?;
     validate_job_inputs(root, &project, &job)?;
-    if let Some((_, error)) = stale_job_context(root, &project, &job) {
+    if let Some((_, error)) = stale_job_context(&project, &job) {
         return Err(error);
+    }
+    if caps.original_retrieval != CapabilitySupport::Supported {
+        return Err(ColorizerError::Conflict(
+            "prove original artifact retrieval before beginning a host attempt".into(),
+        ));
     }
     let mut history = read_history(root, &job)?;
     validate_attempt_route(root, &job, caps)?;

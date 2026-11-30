@@ -1,6 +1,8 @@
 use crate::{
     archive::ZipPages,
-    export::{ExportFormat, PREVIEW, entry_name, page_buffer, pdf_channels, white_rgb},
+    export::{
+        ExportFormat, PREVIEW, entry_name, page_buffer, pdf_channels, pdf_page_buffer, white_rgb,
+    },
     images::{self, MAX_INPUT, MAX_PAGE_BYTES, MAX_PIXELS, read_file, read_limited},
     invalid, metadata, pdf,
 };
@@ -241,14 +243,7 @@ fn dictionary_stream<'a>(
     pdf_get(pdf.get_object(id).and_then(Object::as_stream))
 }
 
-fn check_stream(
-    s: &Stream,
-    w: u32,
-    h: u32,
-    depth: u8,
-    color: &[u8],
-    expected: &[u8],
-) -> ColorizerResult<()> {
+fn check_stream(s: &Stream, w: u32, h: u32, depth: u8, expected: &[u8]) -> ColorizerResult<()> {
     exact_keys(
         &s.dict,
         &[
@@ -266,7 +261,6 @@ fn check_stream(
     if pdf_get(s.dict.get(b"Type").and_then(Object::as_name))? != b"XObject"
         || pdf_get(s.dict.get(b"Subtype").and_then(Object::as_name))? != b"Image"
         || pdf_get(s.dict.get(b"Filter").and_then(Object::as_name))? != b"FlateDecode"
-        || pdf_get(s.dict.get(b"ColorSpace").and_then(Object::as_name))? != color
     {
         return Err(invalid("PDF image is not the expected Flate image"));
     }
@@ -281,6 +275,42 @@ fn check_stream(
     let actual = read_limited(&mut decoder, expected.len() as u64)?;
     if actual != expected || decoder.total_in() != s.content.len() as u64 {
         return Err(invalid("PDF decompressed pixels or stream length differ"));
+    }
+    Ok(())
+}
+
+fn check_pdf_color_space(
+    doc: &Document,
+    stream: &Stream,
+    device: &[u8],
+    expected_profile: Option<&[u8]>,
+) -> ColorizerResult<()> {
+    let space = pdf_get(stream.dict.get(b"ColorSpace"))?;
+    let Some(expected) = expected_profile else {
+        if space.as_name().ok() == Some(device) {
+            return Ok(());
+        }
+        return Err(invalid("unexpected PDF image color space"));
+    };
+    let Ok(items) = space.as_array() else {
+        return Err(invalid("missing source ICC profile in PDF image"));
+    };
+    let [Object::Name(name), Object::Reference(id)] = items.as_slice() else {
+        return Err(invalid("invalid PDF ICC color space"));
+    };
+    if name.as_slice() != b"ICCBased" {
+        return Err(invalid("invalid PDF ICC color space"));
+    }
+    let profile = pdf_get(doc.get_object(*id).and_then(Object::as_stream))?;
+    exact_keys(&profile.dict, &[b"N", b"Alternate", b"Length"])?;
+    if pdf_get(profile.dict.get(b"N").and_then(Object::as_i64))? != 3
+        || pdf_get(profile.dict.get(b"Alternate").and_then(Object::as_name))? != device
+        || pdf_get(profile.dict.get(b"Length").and_then(Object::as_i64))? != expected.len() as i64
+        || profile.content.as_slice() != expected
+    {
+        return Err(invalid(
+            "PDF ICC profile differs from the original RGB profile",
+        ));
     }
     Ok(())
 }
@@ -328,7 +358,7 @@ fn verify_pdf(project: &Project, root: &WorkRoot, path: &Path) -> ColorizerResul
     for (i, id) in ids.into_iter().enumerate() {
         let page = &project.pages[i];
         let geometry = pdf::export_transform(root, page)?;
-        let (expected, _, _) = page_buffer(page, root, ExportFormat::Pdf, false)?;
+        let (expected, profile) = pdf_page_buffer(page, root)?;
         let d = pdf_get(doc.get_dictionary(id))?;
         exact_keys(
             d,
@@ -394,6 +424,7 @@ fn verify_pdf(project: &Project, root: &WorkRoot, path: &Path) -> ColorizerResul
         let objects = pdf_get(resources.get(b"XObject").and_then(Object::as_dict))?;
         exact_keys(objects, &[b"Scan"])?;
         let scan = dictionary_stream(&doc, objects, b"Scan")?;
+        check_pdf_color_space(&doc, scan, b"DeviceRGB", profile.as_deref())?;
         if scan.dict.get(b"Filter").and_then(Object::as_name).ok() == Some(b"DCTDecode") {
             exact_keys(
                 &scan.dict,
@@ -412,7 +443,6 @@ fn verify_pdf(project: &Project, root: &WorkRoot, path: &Path) -> ColorizerResul
             let number = |key: &[u8]| pdf_get(scan.dict.get(key).and_then(Object::as_i64));
             if name(b"Type")? != b"XObject"
                 || name(b"Subtype")? != b"Image"
-                || name(b"ColorSpace")? != b"DeviceRGB"
                 || number(b"Width")? != i64::from(w)
                 || number(b"Height")? != i64::from(h)
                 || number(b"BitsPerComponent")? != 8
@@ -424,13 +454,14 @@ fn verify_pdf(project: &Project, root: &WorkRoot, path: &Path) -> ColorizerResul
             continue;
         }
         let (rgb, alpha) = pdf_channels(&expected);
-        check_stream(scan, w, h, page.bit_depth, b"DeviceRGB", &rgb)?;
+        check_stream(scan, w, h, page.bit_depth, &rgb)?;
         if page.has_alpha {
             let mask = dictionary_stream(&doc, &scan.dict, b"SMask")?;
             if mask.dict.has(b"SMask") {
                 return Err(invalid("unexpected nested PDF alpha mask"));
             }
-            check_stream(mask, w, h, page.bit_depth, b"DeviceGray", &alpha)?;
+            check_pdf_color_space(&doc, mask, b"DeviceGray", None)?;
+            check_stream(mask, w, h, page.bit_depth, &alpha)?;
         } else if scan.dict.has(b"SMask") {
             return Err(invalid("unexpected PDF alpha mask"));
         }

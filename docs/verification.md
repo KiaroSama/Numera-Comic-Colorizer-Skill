@@ -18,7 +18,7 @@ The updated A22 fixture rejects local publication for non-original receipts, par
 
 An initial integrated build exhausted this audit runner's 20 GiB disk after multiple debug variants accumulated. Removing only the generated `target/` directory and rebuilding with `CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`, and `CARGO_PROFILE_TEST_DEBUG=0` resolved that environment failure. These environment settings omit debug-symbol/incremental storage; they do not disable assertions or change repository build profiles. Native GitHub Actions uses the normal checked-in workflow configuration.
 
-All new tests run in the existing unfiltered PR CI matrix on Linux x64/arm64 and Windows x64/arm64. Require all eight main CI jobs and the security/dependency workflows on the final PR head, then on the resulting default-branch commit after merge. The audit handoff records the exact PR head and check links without adding a new documentation-only commit after those checks.
+The primary CI workflow runs all workspace test targets and doctests on Linux x64/arm64 and Windows x64/arm64. Each runner also imports a bundled sample and checks cast status with the staged binary. Dispatch CI manually on the final PR head and the resulting default-branch commit after merge. Verify all eight CI jobs and the security and dependency workflows on those exact commits. The audit handoff records the exact PR head and check links.
 
 At the 2026-11-29 dependency check, all 22 direct external locked crates matched the latest stable [crates.io](https://crates.io) metadata and none was yanked. The only lockfile change for this repair is the existing `colorizer-host` sibling dependency added to `colorizer-review`. Existing weekly Cargo/Actions Dependabot coverage and dynamic tag/release badges remain in place.
 
@@ -38,7 +38,7 @@ The integrated Linux audit run passed 180 tests with zero failures and the same 
 | IO and CLI | Folder aliases, explicit PDF/CBZ export with unconventional filenames, and format-aware package verification |
 | Installer | Missing/relative/symlinked state directories cannot chmod unrelated paths; uninstall recovers an interrupted update without the original source bundle and preserves user notes |
 
-The existing CI runs the new tests without changed-path filters on Linux x64/arm64 and Windows x64/arm64. Its latest PR-head jobs must also pass formatting, Clippy with warnings denied, Rustdoc with warnings denied, `xtask verify`, dependency/license reports, offline acceptance, release packaging, and the security/dependency workflows. A successful check on an earlier commit is not approval of a later head.
+The primary CI matrix runs the tests without changed-path filters on Linux x64/arm64 and Windows x64/arm64. For the latest PR head, verify formatting, Clippy and Rustdoc with warnings denied, `xtask verify`, dependency and license reports, offline acceptance, test packaging, and the security and dependency workflows.
 
 The audit Linux runner's `doctor --json` reported CPU fallback because no hardware DX12/Vulkan GPU was available. Offline acceptance had 37 passing cases, one `pending_hardware` case (`A27`), and one `pending_live_host` case (`A22`). Hosted CPU CI and synthetic host fixtures do not verify physical GPU execution or a live host route. The Windows, GPU, and live-host results below are historical; the procedures in the next two sections do not record new runs.
 
@@ -132,7 +132,7 @@ Local verification downloaded the `windows-x64` release archive and signatures i
 
 ## Release source checks for `v1.0.1` and later
 
-The release workflow expects an existing `vMAJOR.MINOR.PATCH` tag, with an optional prerelease suffix. It checks the workspace, five plugin manifests, and Agent Plugins marketplace version at the tag's commit. From `v1.0.4`, the source `xtask verify` also checks the Claude Code marketplace manifest. To verify host discovery, run `claude plugin validate .` and follow the [marketplace install instructions](../README.md#install); the source check does not install the plugin. Build jobs check out the resolved SHA and confirm the executable reports the expected version. The `numera-signing` job re-fetches the tag, checks the archives' embedded provenance, and signs `SHA256SUMS`, which includes the digest of `PROVENANCE.json`. Replacing existing release assets requires an explicit manual choice. Only Windows and Linux x64 and arm64 packages ship; the README is English only. The older `v1.0` results above do not verify these new workflow checks.
+Dispatch the release workflow from an existing `vMAJOR.MINOR.PATCH` tag on `main`. Prerelease suffixes are allowed. The workflow checks the workspace and plugin versions at that commit, requires the tag's Gitleaks push job to pass, and reuses binaries from a successful eight-job manual CI run on the exact SHA. It prefers the latest matching `main` run and accepts a matching tag run only when no `main` run exists. The protected `numera-signing` jobs re-fetch the tag, sign the Windows executables and all four release archives, verify checksums and signatures, and create GitHub provenance attestations. Replacing assets requires an explicit manual choice. The `v1.0` results above predate this workflow. [Release workflow](../.github/workflows/release.yml)
 
 ## Canonical binary and T12 end-to-end verification
 

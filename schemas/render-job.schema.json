@@ -148,6 +148,32 @@
       "default": 3
     }
   },
+  "if": {
+    "required": ["expected_role"],
+    "properties": {
+      "expected_role": { "enum": ["color_layer", "color_proposal"] }
+    }
+  },
+  "then": {
+    "properties": {
+      "region_mappings": {
+        "items": {
+          "if": {
+            "required": ["materials"],
+            "properties": {
+              "materials": { "minItems": 1 }
+            }
+          },
+          "then": {
+            "required": ["target"],
+            "properties": {
+              "target": { "$ref": "#/$defs/region_target" }
+            }
+          }
+        }
+      }
+    }
+  },
   "$defs": {
     "id": {
       "type": "string",
@@ -446,7 +472,8 @@
           "maxItems": 4,
           "items": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 4294967295
           }
         },
         "interior": {
@@ -455,7 +482,8 @@
           "maxItems": 2,
           "items": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 4294967295
           }
         },
         "labels_relpath": {

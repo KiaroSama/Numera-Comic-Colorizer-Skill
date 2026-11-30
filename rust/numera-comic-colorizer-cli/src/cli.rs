@@ -393,6 +393,12 @@ pub enum Repair {
         #[arg(long)]
         project: PathBuf,
     },
+    Reopen {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        page: String,
+    },
 }
 #[derive(Subcommand)]
 pub enum Batch {

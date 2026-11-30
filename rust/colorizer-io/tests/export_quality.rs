@@ -7,6 +7,39 @@ use image::{Rgba, RgbaImage};
 use std::fs;
 
 #[test]
+fn preview_ignores_a_render_left_after_invalidation() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("page.png");
+    RgbaImage::from_pixel(8, 8, Rgba([90, 90, 90, 255]))
+        .save(&input)
+        .unwrap();
+    let root = WorkRoot::create(temp.path().join("work")).unwrap();
+    let project = import_project(
+        &InputSpec::SingleImage(input),
+        &ImportOptions::default(),
+        &root,
+    )
+    .unwrap();
+    let page = &project.pages[0];
+    let rendered = root.path().join("rendered");
+    fs::create_dir_all(&rendered).unwrap();
+    RgbaImage::from_pixel(8, 8, Rgba([200, 80, 120, 255]))
+        .save(rendered.join(format!("{}.png", page.page_id)))
+        .unwrap();
+    let preview = temp.path().join("preview");
+    export_preview(
+        &project,
+        &root,
+        &ExportSpec::new(ExportFormat::PngDir, &preview),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(preview.join("page-00001.png")).unwrap(),
+        fs::read(root.resolve(&page.canonical_relpath).unwrap()).unwrap()
+    );
+}
+
+#[test]
 fn verifies_every_quality_and_preserves_originals() {
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("color.png");

@@ -73,6 +73,12 @@ fn verified(bytes: Vec<u8>, digest: &Sha256Digest) -> ColorizerResult<Vec<u8>> {
     Ok(bytes)
 }
 
+fn is_color_passthrough(page: &Page) -> bool {
+    page.classification == PageClassification::Colored
+        && page.layer_rev.is_none()
+        && page.rendered_rev.is_none()
+}
+
 pub(crate) fn page_buffer(
     page: &Page,
     root: &WorkRoot,
@@ -83,13 +89,10 @@ pub(crate) fn page_buffer(
         "rendered/{}.png",
         page.page_id.as_str()
     ))?)?;
-    let passthrough = page.classification == PageClassification::Colored
-        && page.layer_rev.is_none()
-        && page.rendered_rev.is_none();
     let mut ext = "png";
-    let bytes = if preview && rendered.is_file() {
+    let bytes = if preview && page.rendered_rev.is_some() && rendered.is_file() {
         read_file(&rendered, MAX_PAGE_BYTES)?
-    } else if preview || passthrough {
+    } else if preview || is_color_passthrough(page) {
         let canonical = verified(
             read_file(&root.resolve(&page.canonical_relpath)?, MAX_PAGE_BYTES)?,
             &page.canonical_sha256,
@@ -141,6 +144,23 @@ pub(crate) fn page_buffer(
         )));
     }
     Ok((image, bytes, ext))
+}
+
+pub(crate) fn pdf_page_buffer(
+    page: &Page,
+    root: &WorkRoot,
+) -> ColorizerResult<(DynamicImage, Option<Vec<u8>>)> {
+    let (image, _, _) = page_buffer(page, root, ExportFormat::Pdf, false)?;
+    let profile = if is_color_passthrough(page) && page.pdf_transform.is_none() {
+        let original = verified(
+            read_file(&root.resolve(&page.original_relpath)?, MAX_PAGE_BYTES)?,
+            &page.original_sha256,
+        )?;
+        images::embedded_rgb_icc(&original)?
+    } else {
+        None
+    };
+    Ok((image, profile))
 }
 
 pub(crate) fn entry_name(index: usize, ext: &str) -> String {
@@ -262,7 +282,7 @@ fn write_pdf(project: &Project, root: &WorkRoot, quality: Option<u8>) -> Coloriz
         .producer(TextStr("Numera Comic Colorizer"));
     for (page, page_ref) in project.pages.iter().zip(pages) {
         let geometry = export_transform(root, page)?;
-        let (image, _, _) = page_buffer(page, root, ExportFormat::Pdf, false)?;
+        let (image, profile) = pdf_page_buffer(page, root)?;
         let (w, h) = (image.width(), image.height());
         let image_ref = refs.bump();
         let content_ref = refs.bump();
@@ -307,13 +327,22 @@ fn write_pdf(project: &Project, root: &WorkRoot, quality: Option<u8>) -> Coloriz
             )
         };
         let alpha_ref = (quality.is_none() && image.color().has_alpha()).then(|| refs.bump());
+        let profile_ref = profile.as_deref().map(|bytes| {
+            let id = refs.bump();
+            pdf.icc_profile(id, bytes).n(3).alternate().device_rgb();
+            id
+        });
         let mut stream = pdf.image_xobject(image_ref, &rgb);
         stream
             .width(w as i32)
             .height(h as i32)
             .bits_per_component(depth)
             .filter(filter);
-        stream.color_space().device_rgb();
+        if let Some(id) = profile_ref {
+            stream.color_space().icc_based(id);
+        } else {
+            stream.color_space().device_rgb();
+        }
         if let Some(id) = alpha_ref {
             stream.s_mask(id);
         }

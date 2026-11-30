@@ -68,6 +68,8 @@ New render evidence records `source_render_job_id` and `source_attempt_id` along
 
 Legacy schema-1 evidence omits these optional IDs. It remains valid only when persisted receipts identify one unique matching job and attempt. Matching active and archived copies count once; multiple identities require recomposition instead of selecting whichever currently looks valid. Inferred IDs stay in memory and are never added to the legacy evidence, preserving its review-context hash. Optional IDs are omitted when serializing `None`.
 
+If a previously reviewed page fails provenance checks, target it with `repair reopen --project <PATH> --page <ID>`. This clears its current render and review revisions while retaining the source, masks and palette. Compose a new render, check it and record a new review before export.
+
 Scoped palette validation runs before host validation. An unrelated palette edit may advance the global revision while leaving the page's scoped palette digest and layer unchanged; the host check uses that already-validated layer revision. Changes to a bound reference still block publication. Restoring the exact reference bytes restores eligibility without recomposition or rewriting the accepted render evidence. These checks establish persisted host attestation, not authenticated provider identity.
 
 ## Installer recovery

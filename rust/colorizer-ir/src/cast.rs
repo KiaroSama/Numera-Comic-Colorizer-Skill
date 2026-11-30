@@ -17,8 +17,10 @@ use std::{
     io::{self, Read},
 };
 
+mod approval;
 mod model;
 
+pub use approval::ApprovedCast;
 use model::PacketBody;
 pub use model::{
     Appearance, ApprovalPacket, Decision, HumanReceipt, Image, PlanInput, PlannedView, Raster,
@@ -225,12 +227,15 @@ fn managed_registry(root: &WorkRoot, project: &Project) -> ColorizerResult<Regis
         .ok_or_else(|| ColorizerError::MissingArtifact("cast roster; run cast scope".into()))
 }
 
+type NewAssets<'a> = BTreeMap<RelativeWorkPath, &'a [u8]>;
+
 fn save(
     root: &WorkRoot,
     lock: &WorkspaceLock,
     mut project: Project,
     registry: &Registry,
     invalidate: bool,
+    new_assets: NewAssets<'_>,
 ) -> ColorizerResult<Project> {
     let bytes = serde_json::to_vec(registry)?;
     if bytes.len() > MAX_REGISTRY_BYTES {
@@ -240,7 +245,13 @@ fn save(
     }
     let path = RelativeWorkPath::new(REGISTRY)?;
     let target = root.resolve(&path)?;
-    with_artifact_transaction(root, lock, &[path], || {
+    let paths = std::iter::once(path)
+        .chain(new_assets.keys().cloned())
+        .collect::<Vec<_>>();
+    with_artifact_transaction(root, lock, &paths, || {
+        for (path, data) in new_assets {
+            journal::atomic_write(&root.resolve(&path)?, data)?;
+        }
         journal::atomic_write(&target, &bytes)?;
         let activate = !project.cast_scope_active;
         project.cast_scope_active = true;
@@ -288,7 +299,14 @@ pub fn set_scope(
         },
     };
     fs::create_dir_all(root.named("references/cast")?)?;
-    save(root, lock, project.clone(), &registry, true)
+    save(
+        root,
+        lock,
+        project.clone(),
+        &registry,
+        true,
+        BTreeMap::new(),
+    )
 }
 
 fn increment(n: u64) -> ColorizerResult<u64> {
@@ -318,17 +336,19 @@ fn asset_path(hash: &Sha256Digest, extension: &str) -> ColorizerResult<RelativeW
     RelativeWorkPath::new(format!("references/cast/{hash}.{extension}"))
 }
 
-fn stage_asset(
+fn collect_new_asset<'a>(
     root: &WorkRoot,
+    assets: &mut NewAssets<'a>,
     path: &RelativeWorkPath,
     expected: &Sha256Digest,
-    bytes: &[u8],
+    bytes: &'a [u8],
 ) -> ColorizerResult<()> {
     let target = root.resolve(path)?;
     if target.try_exists()? {
         verify_asset(root, path, expected)
     } else {
-        journal::atomic_write(&target, bytes)
+        assets.entry(path.clone()).or_insert(bytes);
+        Ok(())
     }
 }
 
@@ -419,17 +439,28 @@ pub fn register(
             "cast revision must increase when a sheet changes".into(),
         ));
     }
-    stage_asset(
+    let mut assets = BTreeMap::new();
+    collect_new_asset(
         root,
+        &mut assets,
         &entry.sheet.image.path,
         &entry.sheet.image.sha256,
         &image.bytes,
     )?;
     for (source, raster) in entry.sheet.sources.iter().zip(sources) {
-        stage_asset(root, &source.path, &source.sha256, &raster.bytes)?;
+        collect_new_asset(
+            root,
+            &mut assets,
+            &source.path,
+            &source.sha256,
+            &raster.bytes,
+        )?;
     }
     if let Some(index) = existing {
         if registry.sheets[index] == entry {
+            if !assets.is_empty() {
+                save(root, lock, project.clone(), &registry, false, assets)?;
+            }
             return Ok(entry);
         }
         registry.sheets[index] = entry.clone();
@@ -437,7 +468,7 @@ pub fn register(
         registry.sheets.push(entry.clone());
     }
     registry.current_decision = None;
-    save(root, lock, project.clone(), &registry, true)?;
+    save(root, lock, project.clone(), &registry, true, assets)?;
     Ok(entry)
 }
 
@@ -488,6 +519,7 @@ impl Registry {
             scope_revision: self.scope_revision,
             review_round: self.review_round,
             appearances: self.roster.appearances.clone(),
+            non_cast_props: self.roster.non_cast_props.clone(),
             sheets,
         };
         Ok(ApprovalPacket {
@@ -544,7 +576,14 @@ pub fn record_decision(
     };
     registry.current_decision = Some(registry.decisions.len());
     registry.decisions.push(recorded.clone());
-    save(root, lock, project.clone(), &registry, rejects)?;
+    save(
+        root,
+        lock,
+        project.clone(),
+        &registry,
+        rejects,
+        BTreeMap::new(),
+    )?;
     Ok(recorded)
 }
 
@@ -589,6 +628,27 @@ pub fn require_approval(
     root: &WorkRoot,
     project: &Project,
 ) -> ColorizerResult<Option<Sha256Digest>> {
+    Ok(approved_cast(root, project)?.map(|cast| cast.0.packet_sha256))
+}
+
+/// Read the current human-approved appearances while holding the project lock.
+pub fn approved_cast(root: &WorkRoot, project: &Project) -> ColorizerResult<Option<ApprovedCast>> {
+    verified_approval(root, project, true)
+}
+
+/// Read approval for one existing job whose caller checks that job's canonical source.
+pub fn approved_cast_for_job(
+    root: &WorkRoot,
+    project: &Project,
+) -> ColorizerResult<Option<ApprovedCast>> {
+    verified_approval(root, project, false)
+}
+
+fn verified_approval(
+    root: &WorkRoot,
+    project: &Project,
+    verify_canonical: bool,
+) -> ColorizerResult<Option<ApprovedCast>> {
     let Some(registry) = read_registry(root, project)? else {
         return Ok(None);
     };
@@ -600,12 +660,14 @@ pub fn require_approval(
                 "human cast approval is pending or rejected; run cast status".into(),
             )
         })?;
-    verify_source_bytes(root, project)?;
+    if verify_canonical {
+        verify_source_bytes(root, project)?;
+    }
     let packet = registry.packet(root, project)?;
     if packet.packet_sha256 != accepted.receipt.packet_sha256 {
         return Err(ColorizerError::DigestMismatch(
             "current cast approval packet".into(),
         ));
     }
-    Ok(Some(packet.packet_sha256))
+    Ok(Some(ApprovedCast(packet)))
 }

@@ -34,7 +34,7 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
             .iter()
             .any(|p| p.page_id == job.page_id && p.layer_rev.is_some() && p.review_rev.is_some());
     let active_path = candidate_path(root, &job.render_job_id)?;
-    if let Some((reason, _)) = stale_job_context(root, &project, &job) {
+    if let Some((reason, _)) = stale_job_context(&project, &job) {
         if !finalized && !attempt.state.is_closed_unaccepted() {
             close_attempt(root, &job, &mut history, JobState::Quarantined)?;
         }
@@ -264,7 +264,7 @@ pub fn verify_render_ingestion(
     job.validate()?;
     let job_id = &job.render_job_id;
     validate_job_inputs(root, project, job)?;
-    if let Some((_, error)) = stale_job_context(root, project, job) {
+    if let Some((_, error)) = stale_job_context(project, job) {
         return Err(error);
     }
     let history = read_history(root, job)?;

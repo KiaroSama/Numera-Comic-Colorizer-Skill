@@ -67,7 +67,7 @@ fn workspace(command: &Command) -> Option<&Path> {
                 | Qa::Package { project, .. },
         } => Some(project),
         Command::Repair {
-            action: Repair::Plan { project },
+            action: Repair::Plan { project } | Repair::Reopen { project, .. },
         } => Some(project),
         Command::Batch {
             action:
@@ -127,6 +127,9 @@ fn execute(command: Command) -> ColorizerResult<Value> {
         Command::Repair {
             action: Repair::Plan { project },
         } => cmd_export::repair(&project),
+        Command::Repair {
+            action: Repair::Reopen { project, page },
+        } => cmd_export::reopen(&project, &page),
         Command::Recolor {
             project,
             character,

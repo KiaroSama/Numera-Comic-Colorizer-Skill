@@ -127,4 +127,7 @@ fn outcome_unknown_is_reconciled_by_same_attempt_only() {
         result.validate_binding(&req, &attempt).unwrap(),
         JobState::Pending
     );
+    let mut rewritten = req;
+    rewritten.cast_approval_sha256 = Some(Sha256Digest::from_bytes(b"new cast packet"));
+    assert!(result.validate_binding(&rewritten, &attempt).is_err());
 }

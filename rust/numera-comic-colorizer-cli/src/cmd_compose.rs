@@ -217,7 +217,7 @@ pub(crate) fn run(
     let root = open(project_path)?;
     let lock = root.lock()?;
     let mut p = load_project_unlocked(&root)?;
-    let cast_approval = colorizer_ir::cast::require_approval(&root, &p)?;
+    let approved_cast = colorizer_ir::cast::approved_cast(&root, &p)?;
     let revision = |n: Option<u64>| {
         n.ok_or_else(|| {
             ColorizerError::MissingArtifact("locked palette, style and scene revisions".into())
@@ -231,6 +231,9 @@ pub(crate) fn run(
     let bible: ColorBible = read(&path(&root, "color-bible.json")?)?;
     if !bible.locked || bible.revision != revisions[0] {
         return Err(invalid("locked palette is stale"));
+    }
+    if let Some(cast) = &approved_cast {
+        cast.validate_palette(&bible)?;
     }
     let scene: SceneContext = read(&path(&root, "scene-context.json")?)?;
     if scene.revision != revisions[2] {
@@ -315,7 +318,7 @@ pub(crate) fn run(
                         &masks,
                         &requests,
                         revisions,
-                        cast_approval.as_ref(),
+                        approved_cast.as_ref().map(|cast| cast.packet_sha256()),
                     )?;
                     if has_material_targets {
                         let geometry = core(colorcore_rs::check_spatial_correspondence(

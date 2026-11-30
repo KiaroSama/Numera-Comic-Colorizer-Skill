@@ -58,7 +58,11 @@ impl Patches {
         part: &Part,
         source: &Source,
     ) -> ColorizerResult<MaterialSample> {
-        let file = dir.join(source.path.as_str());
+        let file = source
+            .path
+            .as_str()
+            .split('/')
+            .fold(dir.to_path_buf(), |current, part| current.join(part));
         if file.canonicalize()? != file || !file.is_file() {
             return Err(ColorizerError::InvalidPath(source.path.to_string()));
         }
@@ -211,11 +215,6 @@ fn add_part(
 ) -> ColorizerResult<()> {
     let sample = &swatch.materials[0];
     let mut seen = BTreeSet::new();
-    if part.replace_targets {
-        state
-            .anchors
-            .retain(|a| a.scope.is_none() || a.swatch_key != part.part);
-    }
     // Refresh the evidence on existing assignments when replacing a profile.
     for anchor in state
         .anchors
@@ -300,7 +299,7 @@ pub(crate) fn import(
         || manifest
             .parts
             .iter()
-            .any(|p| p.images.is_empty() || p.targets.is_empty())
+            .any(|p| p.images.is_empty() || (p.targets.is_empty() && !p.replace_targets))
         || manifest.parts.iter().map(|p| p.images.len()).sum::<usize>() > 64
         || manifest
             .parts
@@ -310,9 +309,10 @@ pub(crate) fn import(
             > 256
     {
         return Err(invalid(
-            "expected schema v1, 1..64 patches and 1..256 page/region targets",
+            "expected schema v1, 1..64 patches and up to 256 targets; only replacements may clear targets",
         ));
     }
+    let cast = cast::approved_cast(root, project)?;
     let base = project.color_bible_rev.unwrap_or_default();
     let mut proposal: ColorBible =
         match optional::<ColorBible>(&path(root, PROPOSAL)?)?.filter(|p| p.revision == base) {
@@ -333,6 +333,16 @@ pub(crate) fn import(
     manifest.parts.sort_by(|a, b| {
         (&a.character_id, &a.state_id, &a.part).cmp(&(&b.character_id, &b.state_id, &b.part))
     });
+    // Drop every replaced target list before allocating labels, including swaps within one state.
+    for part in manifest.parts.iter().filter(|part| part.replace_targets) {
+        if let Some(state) = proposal.characters.iter_mut().find(|state| {
+            state.character_id == part.character_id && state.state_id == part.state_id
+        }) {
+            state
+                .anchors
+                .retain(|a| a.scope.is_none() || a.swatch_key != part.part);
+        }
+    }
     for part in &manifest.parts {
         for key in [&part.character_id, &part.state_id, &part.part] {
             PageId::new(key.as_str())?;
@@ -345,6 +355,11 @@ pub(crate) fn import(
             .iter()
             .map(|s| patches.sample(dir, part, s))
             .collect::<ColorizerResult<Vec<_>>>()?;
+        if let Some(cast) = &cast {
+            for material in &materials {
+                cast.material_source(&part.character_id, &part.state_id, material)?;
+            }
+        }
         let index = proposal
             .characters
             .iter()
@@ -400,7 +415,7 @@ pub(crate) fn import(
         let mut approved = proposal.clone();
         crate::material_bindings::approve(&mut approved);
         let locked = lock_palette(project, &approved, bank)?;
-        crate::material_bindings::assignments(root, project, &locked)?;
+        crate::material_bindings::assignments(root, project, &locked, None, None)?;
         if !added.is_empty() {
             crate::files::json(root, "references/bank.json", bank)?;
         }

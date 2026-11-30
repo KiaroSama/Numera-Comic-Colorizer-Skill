@@ -79,21 +79,32 @@ jobs:
             printf 'Release version %s does not match .claude-plugin/marketplace.json.\n' "$VERSION" >&2
             exit 1
           fi
-          require_run() {
+          find_run() {
             local workflow=$1 event=$2 ref=$3 runs
             runs=$(gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs" \
-              -f head_sha="$COMMIT_SHA" -f event="$event" -f branch="$ref" -F per_page=20)
-            jq -er --arg sha "$COMMIT_SHA" --arg event "$event" --arg ref "$ref" '
+              -f head_sha="$COMMIT_SHA" -f event="$event" -f branch="$ref" -F per_page=20) || return
+            jq -c --arg sha "$COMMIT_SHA" --arg event "$event" --arg ref "$ref" '
               .workflow_runs
               | map(select(.head_sha == $sha and .event == $event and .head_branch == $ref))
-              | .[0] | select(.status == "completed" and .conclusion == "success") | .id
-            ' <<< "$runs" || {
-              printf 'The latest %s %s run on %s at %s must finish successfully.\n' "$workflow" "$event" "$ref" "$COMMIT_SHA" >&2
+              | .[0]
+            ' <<< "$runs"
+          }
+          require_success() {
+            local run=$1 workflow=$2 ref=$3
+            jq -er 'select(.status == "completed" and .conclusion == "success") | .id' <<< "$run" || {
+              printf 'The latest %s run on %s at %s must finish successfully.\n' "$workflow" "$ref" "$COMMIT_SHA" >&2
               return 1
             }
           }
-          CI_RUN_ID=$(require_run ci.yml workflow_dispatch main)
-          GITLEAKS_RUN_ID=$(require_run gitleaks.yml push "$TAG")
+          CI_REF=main
+          CI_RUN=$(find_run ci.yml workflow_dispatch main)
+          if [[ "$CI_RUN" == null ]]; then
+            CI_REF="$TAG"
+            CI_RUN=$(find_run ci.yml workflow_dispatch "$TAG")
+          fi
+          CI_RUN_ID=$(require_success "$CI_RUN" CI "$CI_REF")
+          GITLEAKS_RUN=$(find_run gitleaks.yml push "$TAG")
+          GITLEAKS_RUN_ID=$(require_success "$GITLEAKS_RUN" 'Gitleaks push' "$TAG")
           gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${CI_RUN_ID}/jobs?filter=latest&per_page=100" \
             | jq -e '.total_count == 8 and all(.jobs[]; .status == "completed" and .conclusion == "success")' >/dev/null
           gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITLEAKS_RUN_ID}/jobs?filter=latest&per_page=100" \

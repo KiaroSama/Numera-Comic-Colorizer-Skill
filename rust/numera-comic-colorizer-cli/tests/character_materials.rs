@@ -143,8 +143,33 @@ fn invalid_paths_bounds_digests_conflicts_and_assignments_leave_no_files() {
             .save(f.temp.path().join(name))
             .unwrap();
     }
+    let manifest = "manifests/refs.json";
+    std::fs::create_dir(f.temp.path().join("manifests")).unwrap();
+    write(
+        f.temp.path().join(manifest),
+        &single(&f, json!([{"path":"../red.png"}])),
+    );
+    let output = support::run(
+        f.temp.path(),
+        [
+            "references",
+            "character-import",
+            "--project",
+            f.project_arg(),
+            "--manifest",
+            manifest,
+        ],
+    );
+    assert!(!output.status.success());
+    let diagnostic: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(diagnostic["code"], "VALIDATION");
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .contains("invalid work path: expected portable UTF-8 components")
+    );
     for images in [
-        json!([{"path":"../red.png"}]),
         json!([{"path":"red.png","crop":[3,0,2,1]}]),
         json!([{"path":"red.png","crop":[4294967295u32,0,2,1]}]),
         json!([{"path":"red.png","sha256":"a".repeat(64)}]),

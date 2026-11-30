@@ -395,6 +395,27 @@ fn saved_legacy_palette_sheet_render_is_not_spatial_provenance() {
     hide_job(&f, &spatial_job);
     restore_job(palette_files);
     assert_publication(&f, &palette_job, false, "legacy-palette.cbz");
+    let reopen = f.ok([
+        "repair",
+        "reopen",
+        "--project",
+        f.project_arg(),
+        "--page",
+        palette_job.page_id.as_str(),
+    ]);
+    assert_eq!(reopen["reopened"], true);
+    assert!(f.project().pages[0].rendered_rev.is_none());
+    f.ok([
+        "compose",
+        "--project",
+        f.project_arg(),
+        "--device",
+        "cpu",
+        "--mode",
+        "region-flat",
+    ]);
+    f.review();
+    assert_publication(&f, &palette_job, true, "reopened.cbz");
 }
 
 #[test]

@@ -3,6 +3,7 @@
 use super::MAX_APPEARANCES;
 use crate::{ColorizerError, ColorizerResult, RelativeWorkPath, Sha256Digest, document};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
@@ -76,20 +77,45 @@ impl Appearance {
 pub struct Roster {
     pub schema_version: u32,
     pub appearances: Vec<Appearance>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub non_cast_props: Vec<Appearance>,
 }
 
 impl Roster {
     pub(super) fn normalize(&mut self) -> ColorizerResult<()> {
         document::check_schema(self.schema_version)?;
-        if self.appearances.len() > MAX_APPEARANCES {
+        if self
+            .appearances
+            .len()
+            .saturating_add(self.non_cast_props.len())
+            > MAX_APPEARANCES
+        {
             return Err(ColorizerError::BudgetExhausted("cast appearances".into()));
         }
-        for appearance in &self.appearances {
-            appearance.validate()?;
+        for rows in [&mut self.appearances, &mut self.non_cast_props] {
+            for entry in rows.iter() {
+                entry.validate()?;
+            }
+            rows.sort_unstable();
+            if rows.windows(2).any(|pair| pair[0] == pair[1]) {
+                return Err(ColorizerError::DuplicateKey(
+                    "cast appearance or prop".into(),
+                ));
+            }
         }
-        self.appearances.sort_unstable();
-        if self.appearances.windows(2).any(|pair| pair[0] == pair[1]) {
-            return Err(ColorizerError::DuplicateKey("cast appearance".into()));
+        let characters: BTreeSet<_> = self
+            .appearances
+            .iter()
+            .map(|row| &row.character_id)
+            .collect();
+        if self
+            .non_cast_props
+            .iter()
+            .any(|prop| characters.contains(&prop.character_id))
+        {
+            return Err(ColorizerError::Conflict(
+                "a cast identity cannot also be declared as a prop".into(),
+            ));
         }
         Ok(())
     }
@@ -187,6 +213,8 @@ pub(super) struct PacketBody {
     pub(super) scope_revision: u64,
     pub(super) review_round: u64,
     pub(super) appearances: Vec<Appearance>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) non_cast_props: Vec<Appearance>,
     pub(super) sheets: Vec<RegisteredSheet>,
 }
 

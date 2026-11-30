@@ -110,7 +110,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Status failed.' }
 | `jobs prepare`, `jobs begin-attempt`, `jobs ingest` | Prepare requests, record submission intent, and ingest local results. |
 | `compose` | Apply approved color layers to the source. |
 | `qa check`, `qa review-pack`, `qa verify-review`, `qa package` | Check pixels and review receipts, or reopen an export for verification. |
-| `qa repair`, `repair plan` | Plan repairs for failed regions. `qa check` records a round after validating the new render. |
+| `qa repair`, `repair plan`, `repair reopen --page <ID>` | Plan repairs for failed regions or explicitly reopen a reviewed page for fresh composition. `qa check` records a round after validating the new render. |
 | `recolor` | Update only the work affected by a character-state palette revision. |
 | `preview` | Save an explicitly unfinished preview. |
 | `export` | Write a page folder, CBZ, or raster PDF after QA passes. Select compression with `--quality`. |
@@ -184,7 +184,7 @@ The logger redacts credentials, authorization headers, credentialed URLs, and ra
 
 ## Testing and verification
 
-Use the toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml). Run heavy and release builds in [GitHub Actions](.github/workflows/ci.yml). These are the project verification commands:
+Use the toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml). Dispatch the primary CI workflow manually for the exact pull request head and the final `main` commit. Gitleaks runs automatically on each push. The hosted CI jobs use these verification commands. [CI workflow](.github/workflows/ci.yml)
 
 ```powershell
 cargo fmt --all --check
@@ -199,7 +199,7 @@ Offline evaluation uses local fixtures. It does not test a live host route or pr
 
 ## Releases and tags
 
-[Tags](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags) identify source revisions. For `v1.0.5` and later, dispatch the [release workflow](.github/workflows/release.yml) from the selected version tag after manual CI on the exact commit in `main` and a successful Gitleaks run on the tag push. The workflow reuses the four CI binaries, Authenticode-signs both Windows binaries in `numera-signing`, and publishes provenance attestations for the finished ZIPs. The signed `SHA256SUMS` covers the ZIPs and `PROVENANCE.json`. Replacing assets on an existing release requires `allow_overwrite`.
+For `v1.0.5` and later, dispatch the release workflow from the selected version tag after a successful Gitleaks run on the tag push. The tag must point to a commit on `main`. Release uses the latest manual CI run on `main` for that exact commit. If no such run exists, dispatch CI from the version tag. Release reuses the four CI binaries, Authenticode-signs both Windows binaries in the protected `numera-signing` environment, and publishes provenance attestations for the finished ZIPs. The signed `SHA256SUMS` covers the ZIPs and `PROVENANCE.json`. Replacing assets on an existing release requires `allow_overwrite`. [Version tags](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags) · [Release workflow](.github/workflows/release.yml)
 
 Use the trusted source copy of [`docs/signing/publisher.json`](docs/signing/publisher.json) to obtain the public key. Do not trust a replacement key solely because it came with the ZIP. In PowerShell 7, change to the download directory. The following commands require OpenSSL on `PATH` and a trusted source checkout at the example path. Replace the ZIP name with the asset you downloaded. Verify the signatures and checksum before extracting the ZIP.
 

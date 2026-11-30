@@ -14,6 +14,54 @@ struct CheckedImage {
     chromatic: bool,
 }
 
+fn open_image(path: &Path) -> ColorizerResult<File> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Linux open(2) flags on the supported x86_64 and AArch64 targets.
+        const O_NOFOLLOW: i32 = if cfg!(target_arch = "aarch64") {
+            1 << 15
+        } else {
+            1 << 17
+        };
+        const O_NONBLOCK: i32 = 0o4000;
+        options.custom_flags(O_NOFOLLOW | O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    Ok(options.open(path)?)
+}
+
+fn opened_image_matches(file: &File, path: &Path) -> ColorizerResult<bool> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Ok(false);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Ok(false);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    let resolved = {
+        use std::os::fd::AsRawFd;
+        std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?
+    };
+    // On Windows, ancestor containment uses pathname checks around the open.
+    #[cfg(not(target_os = "linux"))]
+    let resolved = path.canonicalize()?;
+    Ok(resolved == path)
+}
+
 fn image(
     dir: &Path,
     path: &RelativeWorkPath,
@@ -21,17 +69,19 @@ fn image(
     must_be_sheet: bool,
     limit: usize,
 ) -> ColorizerResult<CheckedImage> {
-    let file = path
+    let expected_path = path
         .as_str()
         .split('/')
         .fold(dir.to_path_buf(), |current, part| current.join(part));
-    if file.canonicalize()? != file || !file.is_file() {
+    if expected_path.canonicalize()? != expected_path {
+        return Err(ColorizerError::InvalidPath(path.to_string()));
+    }
+    let file = open_image(&expected_path)?;
+    if !opened_image_matches(&file, &expected_path)? {
         return Err(ColorizerError::InvalidPath(path.to_string()));
     }
     let mut bytes = Vec::new();
-    File::open(&file)?
-        .take(limit as u64 + 1)
-        .read_to_end(&mut bytes)?;
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > limit {
         return Err(ColorizerError::BudgetExhausted("cast image bytes".into()));
     }
@@ -52,10 +102,7 @@ fn image(
     if must_be_sheet && extension != "png" {
         return Err(invalid("the registered cast sheet must be an original PNG"));
     }
-    let (decoded, digest) = colorizer_io::read_character_image(&file)?;
-    if digest != *expected {
-        return Err(ColorizerError::DigestMismatch(path.to_string()));
-    }
+    let decoded = colorizer_io::decode_character_image(&bytes)?;
     let mut chromatic = false;
     if must_be_sheet {
         if !matches!(

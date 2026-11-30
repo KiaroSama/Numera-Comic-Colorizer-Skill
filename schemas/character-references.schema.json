@@ -14,6 +14,7 @@
     },
     "parts": {
       "type": "array",
+      "description": "The importer accepts up to 64 images and 256 targets in total across all parts.",
       "items": {
         "$ref": "#/$defs/part"
       },
@@ -35,7 +36,7 @@
     "relative_path": {
       "type": "string",
       "pattern": "^(?!.*?/(?![\\s\\S]))(?:(?!(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Nn][Ii][Nn]\\$|[Cc][Oo][Nn][Oo][Uu][Tt]\\$|[Cc][Oo][Mm][0-9¹²³]|[Ll][Pp][Tt][0-9¹²³]) *(?:[./]|$))[^/\\\\:<>\"|?*\\u0000-\\u001f\\u007f-\\u009f]*[^/\\\\:<>\"|?*\\u0000-\\u001f\\u007f-\\u009f .](?:/|$))+(?![\\s\\S])",
-      "description": "A portable UTF-8 path relative to the work root, with forward slashes and no parent segments."
+      "description": "A portable UTF-8 path relative to the directory containing the manifest, with forward slashes and no parent segments."
     },
     "sha256": {
       "type": "string",
@@ -79,7 +80,6 @@
           "items": {
             "$ref": "#/$defs/target"
           },
-          "minItems": 1,
           "maxItems": 256
         },
         "replace_existing": {
@@ -87,6 +87,17 @@
         },
         "replace_targets": {
           "type": "boolean"
+        }
+      },
+      "if": {
+        "required": ["replace_targets"],
+        "properties": {
+          "replace_targets": { "const": true }
+        }
+      },
+      "else": {
+        "properties": {
+          "targets": { "minItems": 1 }
         }
       }
     },

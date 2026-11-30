@@ -316,11 +316,25 @@ fn release_source(workflow: &str) -> Result<()> {
         )
         || !has_line(
             resolve,
-            "CI_RUN_ID=$(require_run ci.yml workflow_dispatch main)",
+            "git merge-base --is-ancestor \"$COMMIT_SHA\" origin/main",
+        )
+        || !has_line(resolve, "CI_RUN=$(find_run ci.yml workflow_dispatch main)")
+        || !has_line(resolve, "if [[ \"$CI_RUN\" == null ]]; then")
+        || !has_line(
+            resolve,
+            "CI_RUN=$(find_run ci.yml workflow_dispatch \"$TAG\")",
         )
         || !has_line(
             resolve,
-            "GITLEAKS_RUN_ID=$(require_run gitleaks.yml push \"$TAG\")",
+            "CI_RUN_ID=$(require_success \"$CI_RUN\" CI \"$CI_REF\")",
+        )
+        || !has_line(
+            resolve,
+            "GITLEAKS_RUN=$(find_run gitleaks.yml push \"$TAG\")",
+        )
+        || !has_line(
+            resolve,
+            "GITLEAKS_RUN_ID=$(require_success \"$GITLEAKS_RUN\" 'Gitleaks push' \"$TAG\")",
         )
         || !has_line(windows, "needs: resolve")
         || !has_line(publish, "needs: [resolve, sign_windows]")
@@ -360,8 +374,10 @@ fn release_verification_rejects_a_branch_checkout_or_missing_tag_recheck() {
     let signing_recheck =
         "test \"$(git rev-parse --verify \"refs/tags/${TAG}^{commit}\")\" = \"$EXPECTED_SHA\"";
     assert!(release_source(&workflow.replace(signing_recheck, "# tag check removed")).is_err());
-    let gitleaks = "GITLEAKS_RUN_ID=$(require_run gitleaks.yml push \"$TAG\")";
+    let gitleaks = "GITLEAKS_RUN=$(find_run gitleaks.yml push \"$TAG\")";
     assert!(release_source(&workflow.replace(gitleaks, "# scan check removed")).is_err());
+    let ci_fallback = "if [[ \"$CI_RUN\" == null ]]; then";
+    assert!(release_source(&workflow.replace(ci_fallback, "if true; then")).is_err());
 }
 
 pub(crate) fn run(root: &Path, json_output: bool) -> Result<()> {

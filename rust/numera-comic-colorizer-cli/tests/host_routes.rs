@@ -144,6 +144,74 @@ fn plan_before_palette_lock_has_no_bound_references() {
 }
 
 #[test]
+fn temporarily_unreadable_cast_approval_does_not_close_the_attempt() {
+    let f = Flow::new(1);
+    f.lock_palette(1);
+    f.build_masks(1);
+    write(
+        f.temp.path().join("roster.json"),
+        &json!({"schema_version": 1, "appearances": []}),
+    );
+    f.ok([
+        "cast",
+        "scope",
+        "--project",
+        f.project_arg(),
+        "--roster",
+        "roster.json",
+    ]);
+    let packet = f.ok(["cast", "approval-packet", "--project", f.project_arg()]);
+    write(
+        f.temp.path().join("approve.json"),
+        &json!({
+            "schema_version": 1, "packet_sha256": packet["packet_sha256"],
+            "human_id": "fixture-reader", "decision": "accept", "evidence": "Explicit fixture approval."
+        }),
+    );
+    f.ok([
+        "cast",
+        "human-approve",
+        "--project",
+        f.project_arg(),
+        "--receipt",
+        "approve.json",
+    ]);
+    capabilities(&f, "supported", Some(1));
+    let job = prepare(&f).remove(0);
+    let attempt = f.ok([
+        "jobs",
+        "begin-attempt",
+        "--project",
+        f.project_arg(),
+        "--job",
+        &job.render_job_id,
+        "--capabilities",
+        "capabilities.json",
+    ]);
+    write(
+        f.temp.path().join("pending.json"),
+        &json!({
+            "schema_version": 1, "render_job_id": job.render_job_id,
+            "attempt_id": attempt["attempt_id"], "outcome": "pending"
+        }),
+    );
+    let registry = f.work.join("references/cast/registry.json");
+    let bytes = fs::read(&registry).unwrap();
+    fs::remove_file(&registry).unwrap();
+    let command = [
+        "jobs",
+        "ingest",
+        "--project",
+        f.project_arg(),
+        "--result",
+        "pending.json",
+    ];
+    assert_eq!(f.ok(command)["kind"], "quarantined");
+    fs::write(&registry, bytes).unwrap();
+    assert_eq!(f.ok(command)["kind"], "state_updated");
+}
+
+#[test]
 fn bad_locked_palette_inputs_do_not_replace_the_previous_plan() {
     let f = Flow::new(1);
     f.lock_palette(1);
@@ -203,7 +271,7 @@ fn palette_sheets_cannot_be_used_as_spatial_color_proposals() {
         capabilities(&f, source_edit, Some(1));
         let job = prepare(&f).remove(0);
         assert_eq!(job.expected_role, expected_role);
-        let attempt: RenderAttempt = serde_json::from_value(f.ok([
+        let begin = [
             "jobs",
             "begin-attempt",
             "--project",
@@ -212,8 +280,20 @@ fn palette_sheets_cannot_be_used_as_spatial_color_proposals() {
             &job.render_job_id,
             "--capabilities",
             "capabilities.json",
-        ]))
-        .unwrap();
+        ];
+        let capability_path = f.temp.path().join("capabilities.json");
+        let mut unproven: Value = read(&capability_path);
+        unproven["original_retrieval"] = json!("unknown");
+        write(&capability_path, &unproven);
+        let result = run(f.temp.path(), begin);
+        assert!(!result.status.success());
+        assert!(
+            !f.work
+                .join(format!("jobs/{}.attempts.json", job.render_job_id))
+                .exists()
+        );
+        capabilities(&f, source_edit, Some(1));
+        let attempt: RenderAttempt = serde_json::from_value(f.ok(begin)).unwrap();
         let project = f.project();
         let page = &project.pages[0];
         let original = "candidates/host-original.png";

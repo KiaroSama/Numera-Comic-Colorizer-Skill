@@ -131,7 +131,7 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
         return value(proposed);
     }
     let mut affected = std::collections::BTreeMap::new();
-    let bible = match action {
+    let (bible, appearance) = match action {
         Palette::Lock { file, .. } => {
             if p.color_bible_rev.is_some() {
                 return Err(invalid("use palette revise for an existing locked palette"));
@@ -143,7 +143,7 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
             crate::material_bindings::approve(&mut proposal);
             let locked = lock_palette(&p, &proposal, &bank)?;
             p.color_bible_rev = Some(locked.revision);
-            locked
+            (locked, None)
         }
         Palette::RebindMaterials { file, .. } => {
             let old: ColorBible = read(&path(&root, PALETTE)?)?;
@@ -154,7 +154,7 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
             let deps: Vec<PaletteDependency> =
                 optional(&path(&root, DEPENDENCIES)?)?.unwrap_or_default();
             affected = rebind_material_anchors(&mut p, &old, &revised, &deps)?;
-            revised
+            (revised, None)
         }
         Palette::Revise {
             file,
@@ -176,11 +176,12 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
             let deps: Vec<PaletteDependency> =
                 optional(&path(&root, DEPENDENCIES)?)?.unwrap_or_default();
             affected = revise_character_palette(&mut p, &old, &revised, &character, &state, &deps)?;
-            revised
+            (revised, Some((character, state)))
         }
         Palette::Propose { .. } => return Err(invalid("unexpected palette action")),
     };
-    let (paths, assignments) = palette_paths(&root, &p, &bible)?;
+    let selected = appearance.as_ref().map(|(c, s)| (c.as_str(), s.as_str()));
+    let (paths, assignments) = palette_paths(&root, &p, &bible, selected)?;
     with_artifact_transaction(&root, &lock, &paths, || {
         for regions in assignments.values() {
             colorizer_review::write_region_evidence(&root, regions)?;
@@ -197,8 +198,22 @@ fn palette_paths(
     root: &WorkRoot,
     project: &Project,
     bible: &ColorBible,
+    appearance: Option<(&str, &str)>,
 ) -> ColorizerResult<(Vec<RelativeWorkPath>, Assignments)> {
-    let assignments = crate::material_bindings::assignments(root, project, bible)?;
+    let has_materials = bible.characters.iter().any(|state| {
+        appearance.is_none_or(|(c, s)| c == state.character_id && s == state.state_id)
+            && state
+                .swatches
+                .values()
+                .any(|swatch| !swatch.materials.is_empty())
+    });
+    let approval = if has_materials {
+        cast::approved_cast(root, project)?
+    } else {
+        None
+    };
+    let assignments =
+        crate::material_bindings::assignments(root, project, bible, approval.as_ref(), appearance)?;
     let revision = bible.revision;
     let paths = [
         PALETTE.to_owned(),
@@ -231,7 +246,7 @@ pub(crate) fn recolor(
     let new: ColorBible = read(&path(&root, format!("references/palette-{revision}.json"))?)?;
     let deps: Vec<PaletteDependency> = optional(&path(&root, DEPENDENCIES)?)?.unwrap_or_default();
     let affected = revise_character_palette(&mut p, &old, &new, character, state, &deps)?;
-    let (paths, assignments) = palette_paths(&root, &p, &new)?;
+    let (paths, assignments) = palette_paths(&root, &p, &new, Some((character, state)))?;
     with_artifact_transaction(&root, &lock, &paths, || {
         for regions in assignments.values() {
             colorizer_review::write_region_evidence(&root, regions)?;

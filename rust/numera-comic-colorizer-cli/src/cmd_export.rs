@@ -224,6 +224,27 @@ pub(crate) fn export(
     value(export_project(&p, &root, &spec)?)
 }
 
+pub(crate) fn reopen(project_path: &Path, page: &str) -> ColorizerResult<Value> {
+    let root = open(project_path)?;
+    let lock = root.lock()?;
+    let mut project = load_project_unlocked(&root)?;
+    let page_id = PageId::new(page)?;
+    let selected = project
+        .pages
+        .iter_mut()
+        .find(|candidate| candidate.page_id == page_id)
+        .ok_or_else(|| invalid("repair page does not exist"))?;
+    let reopened = selected.layer_rev.is_some()
+        || selected.rendered_rev.is_some()
+        || selected.review_rev.is_some();
+    if reopened {
+        selected.invalidate_color();
+        project.status = ProjectStatus::InProgress;
+        commit_project_with_lock(&root, &project, &lock)?;
+    }
+    Ok(json!({"page_id": page_id, "reopened": reopened}))
+}
+
 pub(crate) fn repair(project_path: &Path) -> ColorizerResult<Value> {
     let root = open(project_path)?;
     let lock = root.lock()?;
