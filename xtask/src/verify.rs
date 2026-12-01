@@ -337,6 +337,7 @@ fn release_source(workflow: &str) -> Result<()> {
             "GITLEAKS_RUN_ID=$(require_success \"$GITLEAKS_RUN\" 'Gitleaks push' \"$TAG\")",
         )
         || !has_line(windows, "needs: resolve")
+        || !has_line(windows, "run: ./.github/scripts/windows-authenticode.ps1")
         || !has_line(publish, "needs: [resolve, sign_windows]")
         || [resolve, windows, publish]
             .into_iter()
