@@ -403,7 +403,7 @@ checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 
 [[package]]
 name = "colorcore-rs"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "proptest",
  "thiserror",
@@ -411,7 +411,7 @@ dependencies = [
 
 [[package]]
 name = "colorizer-gpu"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "bytemuck",
  "colorcore-rs",
@@ -422,7 +422,7 @@ dependencies = [
 
 [[package]]
 name = "colorizer-host"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "colorizer-ir",
  "image",
@@ -433,7 +433,7 @@ dependencies = [
 
 [[package]]
 name = "colorizer-install"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -445,7 +445,7 @@ dependencies = [
 
 [[package]]
 name = "colorizer-io"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "colorizer-ir",
  "flate2",
@@ -462,7 +462,7 @@ dependencies = [
 
 [[package]]
 name = "colorizer-ir"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -474,7 +474,7 @@ dependencies = [
 
 [[package]]
 name = "colorizer-review"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "colorcore-rs",
  "colorizer-host",
@@ -488,7 +488,7 @@ dependencies = [
 
 [[package]]
 name = "colorizer-vision"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "colorcore-rs",
  "colorizer-ir",
@@ -1393,7 +1393,7 @@ dependencies = [
 
 [[package]]
 name = "numera-comic-colorizer-cli"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "clap",
  "colorcore-rs",
@@ -2751,7 +2751,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "clap",
  "colorcore-rs",
