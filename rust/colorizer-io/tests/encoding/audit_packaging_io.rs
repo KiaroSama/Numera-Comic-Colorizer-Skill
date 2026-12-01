@@ -1,7 +1,4 @@
-#[path = "../support/rar.rs"]
-mod rar;
-
-use super::encode_fixture;
+use super::{encode_fixture, rar};
 use crate::{ExportFormat, ExportSpec, ImportOptions, InputSpec, import_project, verify_package};
 use colorizer_ir::{ColorizerError, Project, WorkRoot, load_project};
 use image::{DynamicImage, ImageFormat};

@@ -11,8 +11,8 @@ use colorizer_io::{
     verify_package,
 };
 use colorizer_ir::{
-    ColorLayer, ColorMode, IngestOutcome, JobState, Project, RelativeWorkPath, RenderJobRequest,
-    RenderJobResult, Sha256Digest, WorkRoot, load_project, load_project_unlocked,
+    ColorLayer, ColorMode, IngestOutcome, JobState, Project, RenderJobRequest, RenderJobResult,
+    Sha256Digest, WorkRoot, load_project, load_project_unlocked,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -51,16 +51,22 @@ fn require(condition: bool, message: &str) -> Result<()> {
     Ok(())
 }
 
+mod fixture;
+
 fn io_case() -> Result<String> {
     let temp = tempfile::tempdir()?;
     let dir = temp.path().join("comic café");
     fs::create_dir(&dir)?;
     let cover = dir.join("page 2.png");
     image::RgbImage::from_pixel(6, 4, image::Rgb([200, 20, 80])).save(&cover)?;
-    image::RgbImage::from_pixel(4, 6, image::Rgb([245; 3])).save(dir.join("page 10.png"))?;
+    image::RgbImage::from_fn(4, 6, |x, y| {
+        let gray = if x == 0 || y == 0 { 0 } else { 245 };
+        image::Rgb([gray; 3])
+    })
+    .save(dir.join("page 10.png"))?;
     let before = Sha256Digest::from_file(&cover)?;
     let root = WorkRoot::create(temp.path().join("chapter café"))?;
-    let mut project = import_project(&InputSpec::Folder(dir), &ImportOptions::default(), &root)?;
+    let project = import_project(&InputSpec::Folder(dir), &ImportOptions::default(), &root)?;
     let first = &project.pages[0];
     require(
         first.display_name == "page 2.png"
@@ -74,13 +80,6 @@ fn io_case() -> Result<String> {
         !colorizer_review::publication_gate(&project, &root)?.allowed,
         "publication gate allowed the unfinished project",
     )?;
-    let page = &mut project.pages[1];
-    let render = RelativeWorkPath::new(format!("rendered/{}.png", page.page_id))?;
-    fs::copy(
-        root.resolve(&page.canonical_relpath)?,
-        root.resolve(&render)?,
-    )?;
-    page.rendered_rev = Some(1);
     let blocked = ExportSpec {
         quality: colorizer_io::ExportQuality::Lossless,
         format: ExportFormat::PngDir,
@@ -90,7 +89,9 @@ fn io_case() -> Result<String> {
         export_project(&project, &root, &blocked).is_err() && !blocked.path.exists(),
         "unreviewed raster was promoted",
     )?;
-    project.pages[1].review_rev = Some(1);
+    let staging = temp.path().join("offline-fixture");
+    colorizer_host::generate_exchange_examples(&staging)?;
+    let (project, _) = fixture::review_edited_page(&root, project, 1, &staging, None)?;
     for (format, name) in [
         (ExportFormat::PngDir, "png"),
         (ExportFormat::Cbz, "pages.cbz"),
@@ -469,6 +470,9 @@ pub(crate) fn run(
                 ),
             }
         };
+        if status == "fail" {
+            eprintln!("{}: {details}", case.id);
+        }
         *counts.entry(status).or_default() += 1;
         evidence.push(Evidence {
             case,
@@ -539,20 +543,9 @@ fn raster_evidence(
 
 #[cfg(test)]
 mod tests {
+    use super::fixture::save;
     use super::*;
-    use colorizer_ir::{
-        CapabilitySupport, HostCapabilities, ReviewLedger, ReviewMode, ValidatedCandidate,
-        commit_project,
-    };
-    use colorizer_review::{
-        QaPolicy, ReviewPass, build_render_evidence, build_review_pack, check_page, layer_digest,
-        record_review, review_entry, write_render_evidence,
-    };
-
-    fn save(path: impl AsRef<Path>, value: &impl Serialize) -> Result<()> {
-        fs::write(path, serde_json::to_vec(value)?)?;
-        Ok(())
-    }
+    use colorizer_ir::{CapabilitySupport, HostCapabilities, ValidatedCandidate};
 
     fn live_fixture(base: &Path, host: bool) -> Result<(WorkRoot, RenderJobRequest, Project)> {
         let staging = base.join("fixture");
@@ -583,99 +576,9 @@ mod tests {
             None
         };
 
-        let rev = project.revision + 1;
-        project.scene_context_rev = Some(0);
-        let page = &mut project.pages[0];
-        page.layer_rev = Some(rev);
-        page.rendered_rev = Some(rev);
-        page.review_rev = Some(rev);
-        let id = page.page_id.clone();
-        let (w, h) = (page.width, page.height);
-        let pixels = (w * h) as usize;
-        let labels: Vec<u16> = (0..w * h)
-            .map(|i| u16::from(i % w != 0 && i / w != 0))
-            .collect();
-        let e: Vec<u8> = labels.iter().map(|&label| label as u8 * 255).collect();
-        let p = e.iter().map(|&v| 255 - v).collect::<Vec<_>>();
-        let zero = vec![0; pixels];
-        for (name, values) in [("p", &p), ("e", &e), ("u", &zero), ("a", &e)] {
-            image::GrayImage::from_raw(w, h, values.clone())
-                .unwrap()
-                .save(root.path().join(format!("masks/{name}.png")))?;
-        }
-        image::ImageBuffer::<image::Luma<u16>, _>::from_raw(w, h, labels.clone())
-            .unwrap()
-            .save(root.path().join("masks/r.png"))?;
-        let mask_hash = colorizer_ir::mask_digest(page, 1, [&p, &e, &zero, &e], &labels, None)?;
-        save(
-            root.path().join(format!("masks/{id}.json")),
-            &json!({
-                "schema_version": 1, "page_id": id, "revision": 1, "source_sha256": page.canonical_sha256,
-                "width": w, "height": h, "p_relpath": "masks/p.png", "e_relpath": "masks/e.png",
-                "u_relpath": "masks/u.png", "a_relpath": "masks/a.png", "r_relpath": "masks/r.png",
-                "mask_sha256": mask_hash, "coverage": {"total_pixels": pixels, "protected_pixels": w + h - 1,
-                "editable_pixels": (w - 1) * (h - 1), "uncertain_pixels": 0,
-                "protected_ratio": f64::from(w + h - 1) / pixels as f64,
-                "editable_ratio": f64::from((w - 1) * (h - 1)) / pixels as f64, "uncertain_ratio": 0}
-            }),
-        )?;
-        save(
-            root.path().join(format!("masks/{id}.regions.json")),
-            &json!({
-                "schema_version": 1, "page_id": id, "mask_rev": 1, "mask_sha256": mask_hash,
-                "regions": [{"label": 1, "bounds": [1, 1, w - 1, h - 1], "required": true, "resolved": true,
-                    "srgb": [245, 245, 245]}], "findings": [], "bubble_bounds": [], "text_bounds": []
-            }),
-        )?;
-        for (source, dest) in [
-            ("palette.json", "color-bible.json"),
-            ("style.json", "style-lock.json"),
-        ] {
-            fs::copy(staging.join(source), root.path().join(dest))?;
-        }
-        save(
-            root.path().join("scene-context.json"),
-            &json!({"revision": 0, "overrides": []}),
-        )?;
-        let mut layer: ColorLayer = serde_json::from_value(json!({
-            "page_id": id, "revision": rev, "mode": if host { ColorMode::SmoothField } else { ColorMode::RegionFlat },
-            "algorithm_version": colorcore_rs::COMPOSE_ALGORITHM_VERSION, "source_sha256": page.canonical_sha256, "mask_rev": 1,
-            "palette_rev": 1, "style_rev": 1, "scene_rev": 0, "field_relpath": "layers/field.rgb-f32le",
-            "alpha_relpath": "layers/field.alpha", "layer_sha256": Sha256Digest::from_bytes(b"field")
-        }))?;
-        fs::write(root.resolve(&layer.field_relpath)?, vec![0; pixels * 12])?;
-        fs::write(root.resolve(&layer.alpha_relpath)?, zero)?;
-        layer.layer_sha256 = layer_digest(&root, &layer)?;
-        save(root.path().join(format!("layers/{id}.json")), &layer)?;
-        let render = format!("rendered/{id}.png");
-        fs::copy(
-            root.resolve(&page.canonical_relpath)?,
-            root.path().join(&render),
-        )?;
-        let project = commit_project(&root, &project)?;
-        let evidence =
-            build_render_evidence(&project, &root, &id, "author", vec![], candidate.as_ref())?;
-        write_render_evidence(&root, &evidence)?;
-        let qa = check_page(&project, &root, &id, &QaPolicy::builtin()?)?;
-        let pack = build_review_pack(&project, &root, &id, &qa)?;
-        let mut ledger = ReviewLedger {
-            schema_version: 1,
-            run_id: "fixture-review".into(),
-            entries: vec![],
-        };
-        let mut pass = ReviewPass {
-            run_id: "fixture-review",
-            item_id: "",
-            mode: ReviewMode::SequentialRolePass,
-            worker_id: None,
-        };
-        for item in &pack.items {
-            pass.item_id = &item.item_id;
-            ledger
-                .entries
-                .push(review_entry(&project, &root, &id, &pass)?);
-        }
-        record_review(&root, &ledger)?;
+        let (project, evidence) =
+            fixture::review_edited_page(&root, project, 0, &staging, candidate.as_ref())?;
+        let page = &project.pages[0];
         let spec = ExportSpec {
             format: ExportFormat::Cbz,
             quality: Default::default(),
@@ -686,7 +589,7 @@ mod tests {
             base.join("live.json"),
             &json!({
                 "project_dir": if host { "fixture" } else { "offline" }, "package": "fixture.cbz",
-                "artifacts": [{ "path": render, "sha256": evidence.rendered_sha256, "width": w, "height": h }]
+                "artifacts": [{ "path": evidence.rendered_relpath, "sha256": evidence.rendered_sha256, "width": page.width, "height": page.height }]
             }),
         )?;
         Ok((root, job, before_review))

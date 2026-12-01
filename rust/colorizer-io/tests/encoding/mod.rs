@@ -6,6 +6,8 @@ mod import_export;
 mod pdf_crop_and_metadata;
 mod pdf_icc_profile;
 mod pdf_user_units;
+#[path = "../support/rar.rs"]
+mod rar;
 
 // Exercise the encoder against in-memory original and legacy PDF records independently
 // of the review workflow. Public callers always pass through PublicationApproval.
