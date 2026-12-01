@@ -11,6 +11,7 @@ use colorizer_ir::{
 use image::{DynamicImage, GenericImageView, ImageFormat, Rgba};
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     fs,
     io::{Cursor, Read, Write},
     path::Path,
@@ -95,7 +96,12 @@ fn mask_path(
         page.page_id
     ))
 }
-fn persist(root: &WorkRoot, relative: &RelativeWorkPath, bytes: Vec<u8>) -> ColorizerResult<()> {
+fn persist(
+    root: &WorkRoot,
+    relative: &RelativeWorkPath,
+    data: impl AsRef<[u8]>,
+) -> ColorizerResult<()> {
+    let bytes = data.as_ref();
     let path = root.resolve(relative)?;
     match fs::OpenOptions::new()
         .create_new(true)
@@ -103,14 +109,14 @@ fn persist(root: &WorkRoot, relative: &RelativeWorkPath, bytes: Vec<u8>) -> Colo
         .open(&path)
     {
         Ok(mut f) => {
-            if let Err(e) = f.write_all(&bytes).and_then(|()| f.sync_all()) {
+            if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
                 drop(f);
                 let _ = fs::remove_file(path);
                 return Err(e.into());
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            if Sha256Digest::from_file(&path)? != Sha256Digest::from_bytes(&bytes) {
+            if Sha256Digest::from_file(&path)? != Sha256Digest::from_bytes(bytes) {
                 return Err(ColorizerError::DigestMismatch(relative.to_string()));
             }
         }
@@ -125,7 +131,7 @@ fn save(
     revision: u64,
     regions: &RegionMap,
     root: &WorkRoot,
-    artwork: Option<(ArtworkCoverage, &[u8])>,
+    artwork: Option<(ArtworkCoverage, Cow<'_, [u8]>)>,
 ) -> ColorizerResult<MaskSet> {
     let n = buffers.validate().map_err(|e| invalid(e.to_string()))?;
     let base = digest(page, revision, buffers, Some(auto_p))?;
@@ -155,7 +161,7 @@ fn save(
     };
     validate_mask_shape(page, &masks, buffers, regions)?;
     if let Some((_, bytes)) = artwork {
-        persist(root, &masks.artwork_path()?, bytes.to_vec())?;
+        persist(root, &masks.artwork_path()?, bytes)?;
     }
     for (path, bytes) in [
         (&masks.p_relpath, buffers.p.as_slice()),
@@ -218,7 +224,7 @@ fn is_legacy_automatic_proposal(root: &WorkRoot, masks: &MaskSet) -> ColorizerRe
         .is_some_and(|meta| meta.automatic_proposal && meta.mask_sha256 == masks.mask_sha256))
 }
 
-fn read_optional(
+pub(crate) fn read_optional(
     root: &WorkRoot,
     path: &RelativeWorkPath,
     limit: u64,
@@ -480,12 +486,41 @@ pub fn apply_mask_revision(
     )
 }
 
+/// Change only numeric region labels. A previously inspected scope remains valid only when
+/// the source and all four authorization planes match the verified current revision.
+pub fn apply_label_revision(
+    page: &mut Page,
+    current: &MaskSet,
+    buffers: MaskBuffers,
+    root: &WorkRoot,
+) -> ColorizerResult<(MaskSet, MaskBuffers, RegionMap)> {
+    revise(
+        page,
+        current,
+        buffers,
+        root,
+        MaskRevisionOptions::default(),
+        true,
+    )
+}
+
 pub fn apply_mask_revision_with_options(
+    page: &mut Page,
+    current: &MaskSet,
+    buffers: MaskBuffers,
+    root: &WorkRoot,
+    options: MaskRevisionOptions<'_>,
+) -> ColorizerResult<(MaskSet, MaskBuffers, RegionMap)> {
+    revise(page, current, buffers, root, options, false)
+}
+
+fn revise(
     page: &mut Page,
     current: &MaskSet,
     mut override_mask: MaskBuffers,
     root: &WorkRoot,
     options: MaskRevisionOptions<'_>,
+    labels_only: bool,
 ) -> ColorizerResult<(MaskSet, MaskBuffers, RegionMap)> {
     if page.mask_rev != Some(current.revision) {
         return Err(ColorizerError::StaleRevision {
@@ -576,13 +611,18 @@ pub fn apply_mask_revision_with_options(
     } else {
         assign_regions(page.page_id.clone(), &mut override_mask)?
     };
-    let artwork = options
-        .reviewed_artwork
-        .map(|input| {
-            crate::artwork::measure(input, page, current, &override_mask, root)
-                .map(|coverage| (coverage, input.png))
-        })
-        .transpose()?;
+    let artwork = if labels_only {
+        crate::artwork::inherit(page, current, &prior, &override_mask, root)?
+            .map(|(receipt, bytes)| (receipt, Cow::Owned(bytes)))
+    } else {
+        options
+            .reviewed_artwork
+            .map(|input| {
+                crate::artwork::measure(input, page, current, &override_mask, root)
+                    .map(|coverage| (coverage, Cow::Borrowed(input.png)))
+            })
+            .transpose()?
+    };
     let coverage = match &artwork {
         Some((review, _)) => review.editable_ratio(),
         None => counts(&override_mask, n).editable_ratio,

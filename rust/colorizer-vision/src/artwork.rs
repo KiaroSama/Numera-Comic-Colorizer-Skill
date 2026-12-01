@@ -142,6 +142,7 @@ pub(crate) fn measure(
     let exterior = exterior_paper(source);
     let mut coverage = ArtworkCoverage {
         review: review.clone(),
+        carried_from_mask_sha256: None,
         subject_pixels: 0,
         considered_pixels: 0,
         active_editable_pixels: 0,
@@ -163,6 +164,39 @@ pub(crate) fn measure(
         ));
     }
     Ok(coverage)
+}
+
+pub(crate) fn inherit(
+    page: &Page,
+    current: &MaskSet,
+    prior: &MaskBuffers,
+    next: &MaskBuffers,
+    root: &WorkRoot,
+) -> ColorizerResult<Option<(ArtworkCoverage, Vec<u8>)>> {
+    if prior.p != next.p || prior.e != next.e || prior.u != next.u || prior.a != next.a {
+        return Err(invalid(
+            "label-only revision changed protection, uncertainty or editable alpha",
+        ));
+    }
+    if Sha256Digest::from_file(root.resolve(&page.canonical_relpath)?)? != page.canonical_sha256 {
+        return Err(ColorizerError::DigestMismatch(
+            "label-only revision source".into(),
+        ));
+    }
+    let Some(review) = &current.reviewed_artwork else {
+        return Ok(None);
+    };
+    let path = current.artwork_path()?;
+    let bytes = crate::masks::read_optional(root, &path, 32 * 1024 * 1024)?
+        .ok_or_else(|| ColorizerError::MissingArtifact(path.to_string()))?;
+    if Sha256Digest::from_bytes(&bytes) != review.review.mask_sha256 {
+        return Err(ColorizerError::DigestMismatch(
+            "inherited reviewed artwork PNG".into(),
+        ));
+    }
+    let mut receipt = review.clone();
+    receipt.carried_from_mask_sha256 = Some(current.mask_sha256.clone());
+    Ok(Some((receipt, bytes)))
 }
 
 #[cfg(test)]

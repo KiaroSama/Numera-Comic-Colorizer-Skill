@@ -51,6 +51,8 @@ pub struct ArtworkReview {
 pub struct ArtworkCoverage {
     #[serde(flatten)]
     pub review: ArtworkReview,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carried_from_mask_sha256: Option<Sha256Digest>,
     pub subject_pixels: u64,
     pub considered_pixels: u64,
     pub active_editable_pixels: u64,

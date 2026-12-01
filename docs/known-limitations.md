@@ -28,7 +28,7 @@ On a page dominated by blank paper, the ordinary protection check still measures
 }
 ```
 
-Trace the complete subjects, including their enclosed white detail, in a page-sized 8-bit grayscale PNG. Use 255 inside and 0 outside. Every editable pixel must lie inside the trace. Coverage counts all traced pixels and all source pixels except opaque, exactly white pixels connected to the page edge by four-neighbor steps. Only editable pixels with positive alpha on the remaining artwork earn coverage. The usual 20% threshold and all text, ink, and protected-pixel checks still apply. The inspection output preserves both the whole-page statistics and the reviewed counts. A later mask revision requires current evidence to use the scoped measurement again.
+Trace the complete subjects, including their enclosed white detail, in a page-sized 8-bit grayscale PNG. Use 255 inside and 0 outside. Every editable pixel must lie inside the trace. Coverage counts all traced pixels and all source pixels except opaque, exactly white pixels connected to the page edge by four-neighbor steps. Only editable pixels with positive alpha on the remaining artwork earn coverage. The usual 20% threshold and all text, ink, and protected-pixel checks still apply. The inspection output preserves both the whole-page statistics and the reviewed counts. A later `masks revise` requires current evidence to use the scoped measurement again. A label-only region remap can retain the original review after verifying the source and all four protection and authorization planes. Its receipt identifies the preceding mask.
 
 `compose-v2` checks local shading at multiple scales and QA compares ink contrast against the allowed baseline. Visual review is still required for ambiguous art.
 

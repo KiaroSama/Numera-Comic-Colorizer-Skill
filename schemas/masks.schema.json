@@ -109,6 +109,9 @@
           "minLength": 1,
           "maxLength": 4096
         },
+        "carried_from_mask_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
         "subject_pixels": {
           "type": "integer",
           "minimum": 1,
