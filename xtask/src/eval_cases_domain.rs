@@ -34,6 +34,7 @@ fn reference(
     status: ReviewStatus,
 ) -> Result<ReferenceRecord> {
     Ok(ReferenceRecord {
+        part: None,
         ref_id: id.into(),
         local_relpath: RelativeWorkPath::new(format!("references/{id}.png"))?,
         sha256: Sha256Digest::from_bytes(id.as_bytes()),
@@ -62,6 +63,7 @@ fn state(outfit: &str, evidence: &str, rgb: [u8; 3]) -> CharacterState {
         swatches: BTreeMap::from([(
             "coat".into(),
             ColorSwatch {
+                materials: vec![],
                 key: "coat".into(),
                 srgb: rgb,
                 linear_rgb: [0.2; 3],
@@ -124,6 +126,7 @@ fn palette(case: u32) -> Result<String> {
         }
         5 => {
             proposed.characters[0].anchors.push(RegionAnchor {
+                scope: None,
                 target_region_id: RegionId::new("accessory")?,
                 reference_id: "official".into(),
                 reference_crop: [0, 0, 1, 1],

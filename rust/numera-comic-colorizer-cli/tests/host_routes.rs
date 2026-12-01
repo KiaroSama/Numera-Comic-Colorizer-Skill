@@ -1,0 +1,386 @@
+#[path = "support/flow.rs"]
+#[allow(dead_code)]
+mod flow;
+mod support;
+
+use colorizer_ir::{
+    ArtifactRole, ColorBible, JobState, ReferenceBankFile, ReferenceSourceType,
+    ReferenceSubmission, RegionAnchor, RegionId, RelativeWorkPath, RenderAttempt, RenderJobRequest,
+    ReviewStatus, Sha256Digest,
+};
+use flow::{Flow, write};
+use serde_json::{Value, json};
+use std::fs;
+use support::{read, run};
+
+fn capabilities(f: &Flow, source_edit: &str, max_references: Option<u32>) {
+    write(
+        f.temp.path().join("capabilities.json"),
+        &json!({
+            "schema_version": 1, "tool_identity": "offline.fixture",
+            "observed_utc": "2026-01-01T00:00:00Z", "schema_evidence": "local fixture",
+            "source_edit": source_edit, "max_references": max_references,
+            "native_mask": "supported", "output_size_control": "supported",
+            "original_retrieval": "supported", "seed_control": "unsupported",
+            "async_jobs": "unsupported"
+        }),
+    );
+}
+
+fn plan(f: &Flow) -> Value {
+    f.ok([
+        "plan",
+        "--project",
+        f.project_arg(),
+        "--capabilities",
+        "capabilities.json",
+        "--mode",
+        "smooth-field",
+    ])
+}
+
+fn prepare(f: &Flow) -> Vec<RenderJobRequest> {
+    serde_json::from_value(f.ok([
+        "jobs",
+        "prepare",
+        "--project",
+        f.project_arg(),
+        "--capabilities",
+        "capabilities.json",
+        "--mode",
+        "smooth-field",
+    ]))
+    .unwrap()
+}
+
+fn bind_palette_reference(f: &Flow) {
+    let bank: ReferenceBankFile = read(f.work.join("references/bank.json"));
+    let mut palette: ColorBible = read(f.work.join("color-bible.json"));
+    palette.characters[0].anchors.push(RegionAnchor {
+        scope: None,
+        target_region_id: RegionId::new("1").unwrap(),
+        reference_id: bank.records[0].ref_id.clone(),
+        reference_crop: [0, 0, 32, 24],
+        swatch_key: "cloth.base".into(),
+        confidence: 1.0,
+        verified: true,
+    });
+    write(f.temp.path().join("anchored-palette.json"), &palette);
+    f.ok([
+        "palette",
+        "revise",
+        "--project",
+        f.project_arg(),
+        "--file",
+        "anchored-palette.json",
+        "--character",
+        "character-1",
+        "--state",
+        "default",
+    ]);
+}
+
+#[test]
+fn plan_counts_only_references_bound_to_the_locked_palette() {
+    let f = Flow::new(1);
+    f.lock_palette(1);
+    bind_palette_reference(&f);
+    f.build_masks(1);
+    let bank: ReferenceBankFile = read(f.work.join("references/bank.json"));
+    let bound_id = bank.records[0].ref_id.clone();
+    let mut unrelated = bank.records[0].clone();
+    unrelated.ref_id = "unrelated-provisional".into();
+    unrelated.local_relpath = RelativeWorkPath::new("references/unrelated.png").unwrap();
+    image::RgbaImage::from_pixel(4, 4, image::Rgba([12, 34, 56, 255]))
+        .save(f.work.join(unrelated.local_relpath.as_str()))
+        .unwrap();
+    unrelated.sha256 =
+        Sha256Digest::from_file(f.work.join(unrelated.local_relpath.as_str())).unwrap();
+    unrelated.source_type = ReferenceSourceType::Provisional;
+    unrelated.priority = 5;
+    unrelated.status = ReviewStatus::Provisional;
+    write(
+        f.temp.path().join("unrelated-reference.json"),
+        &ReferenceSubmission {
+            schema_version: 1,
+            records: vec![unrelated],
+        },
+    );
+    f.ok([
+        "references",
+        "ingest",
+        "--project",
+        f.project_arg(),
+        "--manifest",
+        "unrelated-reference.json",
+    ]);
+
+    for (limit, expected_route) in [
+        (Some(1), "source_edit_native_mask"),
+        (Some(0), "awaiting_host_render"),
+        (None, "awaiting_host_render"),
+    ] {
+        capabilities(&f, "supported", limit);
+        assert_eq!(plan(&f)["route"], expected_route);
+        let jobs = prepare(&f);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].references.len(), 1);
+        assert_eq!(jobs[0].references[0].ref_id, bound_id);
+        let prompt: Value = read(
+            f.work
+                .join(format!("jobs/{}.prompt.json", jobs[0].render_job_id)),
+        );
+        assert_eq!(prompt["route"], expected_route);
+    }
+}
+
+#[test]
+fn plan_before_palette_lock_has_no_bound_references() {
+    let f = Flow::new(1);
+    f.ok(["references", "discover", "--project", f.project_arg()]);
+    capabilities(&f, "supported", Some(0));
+    assert_eq!(plan(&f)["route"], "source_edit_native_mask");
+    assert!(f.project().color_bible_rev.is_none());
+}
+
+#[test]
+fn cast_attempt_stays_retryable_until_approval_is_replaced() {
+    let f = Flow::new(1);
+    f.lock_palette(1);
+    f.build_masks(1);
+    write(
+        f.temp.path().join("roster.json"),
+        &json!({"schema_version": 1, "appearances": []}),
+    );
+    f.ok([
+        "cast",
+        "scope",
+        "--project",
+        f.project_arg(),
+        "--roster",
+        "roster.json",
+    ]);
+    let approve_current_cast = || {
+        let packet = f.ok(["cast", "approval-packet", "--project", f.project_arg()]);
+        write(
+            f.temp.path().join("approve.json"),
+            &json!({
+                "schema_version": 1, "packet_sha256": packet["packet_sha256"],
+                "human_id": "fixture-reader", "decision": "accept", "evidence": "Explicit fixture approval."
+            }),
+        );
+        f.ok([
+            "cast",
+            "human-approve",
+            "--project",
+            f.project_arg(),
+            "--receipt",
+            "approve.json",
+        ]);
+        packet["packet_sha256"].clone()
+    };
+    let initial_approval = approve_current_cast();
+    capabilities(&f, "supported", Some(1));
+    let job = prepare(&f).remove(0);
+    let attempt = f.ok([
+        "jobs",
+        "begin-attempt",
+        "--project",
+        f.project_arg(),
+        "--job",
+        &job.render_job_id,
+        "--capabilities",
+        "capabilities.json",
+    ]);
+    write(
+        f.temp.path().join("pending.json"),
+        &json!({
+            "schema_version": 1, "render_job_id": job.render_job_id,
+            "attempt_id": attempt["attempt_id"], "outcome": "pending"
+        }),
+    );
+    let registry = f.work.join("references/cast/registry.json");
+    let bytes = fs::read(&registry).unwrap();
+    fs::remove_file(&registry).unwrap();
+    let command = [
+        "jobs",
+        "ingest",
+        "--project",
+        f.project_arg(),
+        "--result",
+        "pending.json",
+    ];
+    assert_eq!(f.ok(command)["kind"], "quarantined");
+    fs::write(&registry, bytes).unwrap();
+    assert_eq!(f.ok(command)["kind"], "state_updated");
+
+    write(
+        f.temp.path().join("roster.json"),
+        &json!({
+            "schema_version": 1, "appearances": [],
+            "non_cast_props": [{"character_id": "lamp", "state_id": "lit"}]
+        }),
+    );
+    f.ok([
+        "cast",
+        "scope",
+        "--project",
+        f.project_arg(),
+        "--roster",
+        "roster.json",
+    ]);
+    assert_ne!(approve_current_cast(), initial_approval);
+    assert_eq!(f.ok(command)["kind"], "quarantined");
+    let history: Vec<RenderAttempt> = read(
+        f.work
+            .join(format!("jobs/{}.attempts.json", job.render_job_id)),
+    );
+    assert_eq!(history[0].state, JobState::Quarantined);
+}
+
+#[test]
+fn bad_locked_palette_inputs_do_not_replace_the_previous_plan() {
+    let f = Flow::new(1);
+    f.lock_palette(1);
+    bind_palette_reference(&f);
+    capabilities(&f, "supported", Some(1));
+    assert_eq!(plan(&f)["route"], "source_edit_native_mask");
+    let saved = fs::read(f.work.join("jobs/plan.json")).unwrap();
+    let palette_path = f.work.join("color-bible.json");
+    let palette_bytes = fs::read(&palette_path).unwrap();
+    let mut palette: ColorBible = serde_json::from_slice(&palette_bytes).unwrap();
+    let reject = || {
+        let output = run(
+            f.temp.path(),
+            [
+                "plan",
+                "--project",
+                f.project_arg(),
+                "--capabilities",
+                "capabilities.json",
+                "--mode",
+                "smooth-field",
+            ],
+        );
+        assert!(
+            !output.status.success(),
+            "invalid bound inputs were planned: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert_eq!(fs::read(f.work.join("jobs/plan.json")).unwrap(), saved);
+    };
+    fs::remove_file(&palette_path).unwrap();
+    reject();
+    palette.content_sha256 = Sha256Digest::from_bytes(b"changed palette");
+    write(&palette_path, &palette);
+    reject();
+    fs::write(&palette_path, &palette_bytes).unwrap();
+    let bank: ReferenceBankFile = read(f.work.join("references/bank.json"));
+    let reference_path = f.work.join(bank.records[0].local_relpath.as_str());
+    let reference_bytes = fs::read(&reference_path).unwrap();
+    fs::write(&reference_path, b"changed reference").unwrap();
+    reject();
+    fs::remove_file(&reference_path).unwrap();
+    reject();
+    fs::write(reference_path, reference_bytes).unwrap();
+    assert_eq!(plan(&f)["route"], "source_edit_native_mask");
+}
+
+#[test]
+fn palette_sheets_cannot_be_used_as_spatial_color_proposals() {
+    for (source_edit, expected_role) in [
+        ("unsupported", ArtifactRole::PaletteSheet),
+        ("supported", ArtifactRole::ColorProposal),
+    ] {
+        let f = Flow::new(1);
+        f.lock_palette(1);
+        f.build_masks(1);
+        capabilities(&f, source_edit, Some(1));
+        let job = prepare(&f).remove(0);
+        assert_eq!(job.expected_role, expected_role);
+        let begin = [
+            "jobs",
+            "begin-attempt",
+            "--project",
+            f.project_arg(),
+            "--job",
+            &job.render_job_id,
+            "--capabilities",
+            "capabilities.json",
+        ];
+        let capability_path = f.temp.path().join("capabilities.json");
+        let mut unproven: Value = read(&capability_path);
+        unproven["original_retrieval"] = json!("unknown");
+        write(&capability_path, &unproven);
+        let result = run(f.temp.path(), begin);
+        assert!(!result.status.success());
+        assert!(
+            !f.work
+                .join(format!("jobs/{}.attempts.json", job.render_job_id))
+                .exists()
+        );
+        capabilities(&f, source_edit, Some(1));
+        let attempt: RenderAttempt = serde_json::from_value(f.ok(begin)).unwrap();
+        let project = f.project();
+        let page = &project.pages[0];
+        let original = "candidates/host-original.png";
+        image::RgbaImage::from_pixel(page.width, page.height, image::Rgba([252, 255, 255, 255]))
+            .save(f.work.join(original))
+            .unwrap();
+        write(
+            f.temp.path().join("result.json"),
+            &json!({
+                "schema_version": 1, "render_job_id": job.render_job_id,
+                "attempt_id": attempt.attempt_id, "outcome": "succeeded",
+                "artifacts": [{"relpath": original, "role": expected_role,
+                    "sha256": Sha256Digest::from_file(f.work.join(original)).unwrap(),
+                    "is_original": true}]
+            }),
+        );
+        let receipt = f.ok([
+            "jobs",
+            "ingest",
+            "--project",
+            f.project_arg(),
+            "--result",
+            "result.json",
+        ]);
+        assert_eq!(receipt["kind"], "candidate_ready");
+        let stored = f
+            .work
+            .join(receipt["data"]["artifact"]["relpath"].as_str().unwrap());
+        let stored_bytes = fs::read(&stored).unwrap();
+        let compose = [
+            "compose",
+            "--project",
+            f.project_arg(),
+            "--device",
+            "cpu",
+            "--mode",
+            "smooth-field",
+        ];
+        if expected_role == ArtifactRole::PaletteSheet {
+            let output = run(f.temp.path(), compose);
+            assert!(
+                !output.status.success(),
+                "palette sheet was composed as a spatial proposal: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            assert_eq!(f.project(), project);
+            assert!(
+                !f.work
+                    .join(format!("rendered/{}.png", page.page_id))
+                    .exists()
+            );
+            assert_eq!(fs::read(&stored).unwrap(), stored_bytes);
+            f.compose();
+        } else {
+            f.ok(compose);
+        }
+        assert!(
+            f.work
+                .join(format!("rendered/{}.png", page.page_id))
+                .is_file()
+        );
+    }
+}

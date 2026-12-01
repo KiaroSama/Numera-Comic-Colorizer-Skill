@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RegionAnchor {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<crate::AnchorScope>,
     pub target_region_id: RegionId,
     pub reference_id: String,
     pub reference_crop: [u32; 4],
@@ -17,6 +19,8 @@ pub struct RegionAnchor {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ColorSwatch {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub materials: Vec<crate::MaterialSample>,
     pub key: String,
     pub srgb: [u8; 3],
     pub linear_rgb: [f32; 3],
@@ -101,7 +105,8 @@ pub fn lock_palette(
                 let evidence = references
                     .get(id.as_str())
                     .ok_or_else(|| ColorizerError::MissingArtifact(id.clone()))?;
-                if !ids.insert(id)
+                if evidence.part.as_ref().is_some_and(|part| part != key)
+                    || !ids.insert(id)
                     || evidence.status != ReviewStatus::Approved
                     || evidence
                         .character_id
@@ -117,9 +122,77 @@ pub fn lock_palette(
                     )));
                 }
             }
+            if !swatch.materials.is_empty() {
+                let mut materials = BTreeSet::new();
+                for sample in &swatch.materials {
+                    let record = references
+                        .get(sample.ref_id.as_str())
+                        .ok_or_else(|| ColorizerError::MissingArtifact(sample.ref_id.clone()))?;
+                    let [_, _, w, h] = sample.source_crop;
+                    let ref_id = crate::material_reference_id(
+                        &state.character_id,
+                        &state.state_id,
+                        key,
+                        &sample.source_sha256,
+                        sample.source_crop,
+                    )?;
+                    if sample.ref_id != ref_id
+                        || record.priority != 0
+                        || record.local_relpath.as_str()
+                            != format!("references/material-{}.png", sample.patch_sha256)
+                        || !ids.contains(&sample.ref_id)
+                        || !materials.insert(&sample.ref_id)
+                        || record.sha256 != sample.patch_sha256
+                        || record.crop_rect != Some(sample.source_crop)
+                        || record.part.as_deref() != Some(key)
+                        || record.source_type != crate::ReferenceSourceType::UserLocked
+                        || sample.sample_count == 0
+                        || sample.sample_count > u64::from(w) * u64::from(h)
+                    {
+                        return Err(ColorizerError::Conflict(format!(
+                            "invalid material evidence for {key}"
+                        )));
+                    }
+                }
+                if materials != ids {
+                    return Err(ColorizerError::Conflict(format!(
+                        "incomplete material evidence for {key}"
+                    )));
+                }
+            }
         }
         for anchor in &state.anchors {
             let [x, y, w, h] = anchor.reference_crop;
+            if anchor.scope.is_none()
+                && state
+                    .swatches
+                    .get(&anchor.swatch_key)
+                    .is_some_and(|s| !s.materials.is_empty())
+            {
+                return Err(ColorizerError::Conflict(
+                    "material anchor requires a page and mask identity".into(),
+                ));
+            }
+            if let Some(scope) = &anchor.scope {
+                let valid_page = project.pages.iter().any(|p| {
+                    p.page_id == scope.page_id
+                        && p.canonical_sha256 == scope.source_sha256
+                        && p.mask_rev == Some(scope.mask_rev)
+                });
+                if scope.target.label.to_string() != anchor.target_region_id.as_str()
+                    || !valid_page
+                    || !state.swatches.get(&anchor.swatch_key).is_some_and(|s| {
+                        s.materials.iter().any(|m| {
+                            m.ref_id == anchor.reference_id
+                                && m.source_crop == anchor.reference_crop
+                        })
+                    })
+                {
+                    return Err(ColorizerError::Conflict(
+                        "stale or mismatched character anchor".into(),
+                    ));
+                }
+            }
             if !state.swatches.contains_key(&anchor.swatch_key)
                 || !references.contains_key(anchor.reference_id.as_str())
                 || !anchor.verified
@@ -166,22 +239,10 @@ pub fn revise_character_palette(
     state_id: &str,
     dependencies: &[PaletteDependency],
 ) -> ColorizerResult<BTreeMap<PageId, BTreeSet<RegionId>>> {
-    crate::document::check_schema(current.schema_version)?;
-    crate::document::check_schema(revised.schema_version)?;
-    if !current.locked
-        || !revised.locked
-        || project.color_bible_rev != Some(current.revision)
-        || current.revision.checked_add(1) != Some(revised.revision)
-    {
-        return Err(ColorizerError::Conflict(
-            "expected one new locked palette revision".into(),
-        ));
-    }
     let selected = |c: &CharacterState| c.character_id == character_id && c.state_id == state_id;
     let before = current.characters.iter().find(|c| selected(c));
     let after = revised.characters.iter().find(|c| selected(c));
-    if before.is_none()
-        || after.is_none()
+    if after.is_none()
         || before == after
         || !current
             .characters
@@ -193,11 +254,76 @@ pub fn revise_character_palette(
             "revision must change exactly the named character state".into(),
         ));
     }
+    update_pages(project, current, revised, dependencies, |c, s| {
+        c == character_id && s == state_id
+    })
+}
+
+/// Reconfirm several page assignments together after the user changes their masks.
+pub fn rebind_material_anchors(
+    project: &mut Project,
+    current: &ColorBible,
+    revised: &ColorBible,
+    dependencies: &[PaletteDependency],
+) -> ColorizerResult<BTreeMap<PageId, BTreeSet<RegionId>>> {
+    let mut changed = BTreeSet::new();
+    if current.characters.len() != revised.characters.len() {
+        return Err(ColorizerError::Conflict(
+            "rebind requires the same character states".into(),
+        ));
+    }
+    for (old, new) in current.characters.iter().zip(&revised.characters) {
+        if old == new {
+            continue;
+        }
+        let mut unchanged = new.clone();
+        unchanged.anchors.clone_from(&old.anchors);
+        if &unchanged != old
+            || !old
+                .anchors
+                .iter()
+                .filter(|a| a.scope.is_none())
+                .eq(new.anchors.iter().filter(|a| a.scope.is_none()))
+        {
+            return Err(ColorizerError::Conflict(
+                "rebind can change only material region anchors".into(),
+            ));
+        }
+        changed.insert((new.character_id.as_str(), new.state_id.as_str()));
+    }
+    if changed.is_empty() {
+        return Err(ColorizerError::Conflict(
+            "material assignments already current".into(),
+        ));
+    }
+    update_pages(project, current, revised, dependencies, |c, s| {
+        changed.contains(&(c, s))
+    })
+}
+
+fn update_pages(
+    project: &mut Project,
+    current: &ColorBible,
+    revised: &ColorBible,
+    dependencies: &[PaletteDependency],
+    selected: impl Fn(&str, &str) -> bool,
+) -> ColorizerResult<BTreeMap<PageId, BTreeSet<RegionId>>> {
+    crate::document::check_schema(current.schema_version)?;
+    crate::document::check_schema(revised.schema_version)?;
+    if !current.locked
+        || !revised.locked
+        || project.color_bible_rev != Some(current.revision)
+        || current.revision.checked_add(1) != Some(revised.revision)
+    {
+        return Err(ColorizerError::Conflict(
+            "expected one new locked palette revision".into(),
+        ));
+    }
     let known: BTreeSet<_> = project.pages.iter().map(|p| &p.page_id).collect();
     let mut affected = BTreeMap::<_, BTreeSet<_>>::new();
     for dep in dependencies
         .iter()
-        .filter(|d| d.character_id == character_id && d.state_id == state_id)
+        .filter(|d| selected(&d.character_id, &d.state_id))
     {
         if !known.contains(&dep.page_id) {
             return Err(ColorizerError::Validation(
@@ -208,6 +334,20 @@ pub fn revise_character_palette(
             .entry(dep.page_id.clone())
             .or_default()
             .insert(dep.region_id.clone());
+    }
+    for anchor in current
+        .characters
+        .iter()
+        .chain(&revised.characters)
+        .filter(|s| selected(&s.character_id, &s.state_id))
+        .flat_map(|state| &state.anchors)
+    {
+        if let Some(scope) = &anchor.scope {
+            affected
+                .entry(scope.page_id.clone())
+                .or_default()
+                .insert(anchor.target_region_id.clone());
+        }
     }
     for page in &mut project.pages {
         if affected.contains_key(&page.page_id) {

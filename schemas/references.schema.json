@@ -203,6 +203,16 @@
             "provisional",
             "conflicted"
           ]
+        },
+        "part": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     }

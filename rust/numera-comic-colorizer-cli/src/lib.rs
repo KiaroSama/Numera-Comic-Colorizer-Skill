@@ -1,15 +1,19 @@
 //! Command-line entry points and local workflow orchestration.
 #![forbid(unsafe_code)]
+mod character_import;
 pub mod cli;
+mod cmd_cast;
 mod cmd_compose;
 mod cmd_core;
 mod cmd_export;
 mod cmd_install;
+mod cmd_mask_tools;
 mod cmd_masks;
 mod cmd_palette;
 mod cmd_workflow;
 mod files;
 mod logging;
+mod material_bindings;
 
 use cli::{Batch, Cli, Command, Jobs, Masks, Palette, Qa, References, Repair};
 use colorizer_ir::{ColorizerResult, LogLevel};
@@ -18,6 +22,7 @@ use std::path::Path;
 
 fn workspace(command: &Command) -> Option<&Path> {
     match command {
+        Command::Cast { action } => Some(action.project()),
         Command::Plan { project, .. }
         | Command::Compose { project, .. }
         | Command::Recolor { project, .. }
@@ -26,19 +31,26 @@ fn workspace(command: &Command) -> Option<&Path> {
         | Command::Resume { project }
         | Command::Status { project } => Some(project),
         Command::References {
-            action: References::Discover { project } | References::Ingest { project, .. },
+            action:
+                References::Discover { project }
+                | References::Ingest { project, .. }
+                | References::CharacterImport { project, .. },
         } => Some(project),
         Command::Palette {
             action:
                 Palette::Propose { project, .. }
                 | Palette::Lock { project, .. }
+                | Palette::RebindMaterials { project, .. }
                 | Palette::Revise { project, .. },
         } => Some(project),
         Command::Masks {
             action:
                 Masks::Build { project, .. }
                 | Masks::Inspect { project, .. }
-                | Masks::Revise { project, .. },
+                | Masks::Revise { project, .. }
+                | Masks::Refine { project, .. }
+                | Masks::ImportDetections { project, .. }
+                | Masks::Hints { project, .. },
         } => Some(project),
         Command::Jobs {
             action:
@@ -55,7 +67,7 @@ fn workspace(command: &Command) -> Option<&Path> {
                 | Qa::Package { project, .. },
         } => Some(project),
         Command::Repair {
-            action: Repair::Plan { project },
+            action: Repair::Plan { project } | Repair::Reopen { project, .. },
         } => Some(project),
         Command::Batch {
             action:
@@ -96,6 +108,7 @@ fn execute(command: Command) -> ColorizerResult<Value> {
             reading_direction,
         } => cmd_core::import(input, &out, pdf_dpi, max_pixels, reading_direction),
         Command::References { action } => cmd_core::references(action),
+        Command::Cast { action } => cmd_cast::run(action),
         Command::Palette { action } => cmd_palette::run(action),
         Command::Masks { action } => cmd_masks::run(action),
         Command::Plan {
@@ -114,6 +127,9 @@ fn execute(command: Command) -> ColorizerResult<Value> {
         Command::Repair {
             action: Repair::Plan { project },
         } => cmd_export::repair(&project),
+        Command::Repair {
+            action: Repair::Reopen { project, page },
+        } => cmd_export::reopen(&project, &page),
         Command::Recolor {
             project,
             character,

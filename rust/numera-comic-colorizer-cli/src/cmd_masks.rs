@@ -250,12 +250,18 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
         Masks::Build { project, page } | Masks::Inspect { project, page } => {
             (project, page.as_deref())
         }
-        Masks::Revise { project, page, .. } => (project, Some(page.as_str())),
+        Masks::Revise { project, page, .. }
+        | Masks::Refine { project, page, .. }
+        | Masks::ImportDetections { project, page, .. }
+        | Masks::Hints { project, page, .. } => (project, Some(page.as_str())),
     };
     let root = open(project_path)?;
     let lock = root.lock()?;
     let mut p = load_project_unlocked(&root)?;
     let selected_pages = pages(&p, selected)?;
+    if let Masks::Hints { spacing, .. } = &action {
+        return crate::cmd_mask_tools::hints(&root, &p, selected_pages[0], *spacing);
+    }
     if matches!(action, Masks::Build { .. }) {
         for &page in &selected_pages {
             if page.mask_rev.is_none() {
@@ -269,6 +275,25 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
                 )));
             }
         }
+    }
+    let mut prepared = None;
+    if matches!(
+        action,
+        Masks::Refine { .. } | Masks::ImportDetections { .. }
+    ) {
+        let page = selected_pages[0];
+        let (current, mut buffers, mut evidence) = load(&root, page)?;
+        let img = source(&root, page)?;
+        let changed = crate::cmd_mask_tools::transform(&action, &img, &current, &mut buffers)?;
+        if changed.is_empty() {
+            return Ok(json!([{"masks":current,"regions":evidence,"changed":false}]));
+        }
+        // Even if the raster bounds stay the same, losing pixels invalidates the binding.
+        let bindings = std::mem::take(&mut evidence.regions)
+            .into_iter()
+            .filter(|r| !changed.contains(&r.label))
+            .collect();
+        prepared = Some((img, (current, buffers, evidence, bindings)));
     }
     let ids: Vec<_> = selected_pages
         .into_iter()
@@ -310,9 +335,16 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
     with_mask_artifact_transaction(&root, &lock, &paths, &revisions, || {
         let mut result = Vec::new();
         for page in p.pages.iter_mut().filter(|p| ids.contains(&p.page_id)) {
-            let img = source(&root, page)?;
+            let (img, transformed) = match prepared.take() {
+                Some((img, revision)) => (img, Some(revision)),
+                None => (source(&root, page)?, None),
+            };
             let policy = ProtectionPolicy::default();
-            let (m, b, r, old) = if let Masks::Revise {
+            let (m, b, r, old) = if let Some((current, buffers, evidence, bindings)) = transformed {
+                let (m, b, r) =
+                    colorizer_vision::apply_mask_revision(page, &current, buffers, &root)?;
+                (m, b, r, Some((evidence, bindings, false)))
+            } else if let Masks::Revise {
                 r#override, reason, ..
             } = &action
             {
@@ -367,7 +399,17 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
                 )?;
                 (m, b, regions, Some((r, o.regions, removed)))
             } else {
-                let (m, b, r) = colorizer_vision::build_masks(page, &img, &policy, &root)?;
+                let prior_u = page
+                    .mask_rev
+                    .map(|_| load(&root, page).map(|(_, buffers, _)| buffers.u))
+                    .transpose()?;
+                let (m, b, r) = colorizer_vision::build_masks_retaining_uncertainty(
+                    page,
+                    &img,
+                    &policy,
+                    &root,
+                    prior_u.as_deref(),
+                )?;
                 page.mask_rev = Some(m.revision);
                 page.invalidate_color();
                 (m, b, r, None)
@@ -408,9 +450,7 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
                                     ProtectionKind::Balloon | ProtectionKind::OpenBalloon
                                 )
                             })
-                            .flat_map(|s| {
-                                protected_bounds(&detection.protected, page.width, s.bounds)
-                            })
+                            .flat_map(|s| protected_bounds(&b.p, page.width, s.bounds))
                             .collect(),
                         detection
                             .shapes
@@ -464,7 +504,14 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
                 &b,
                 path(&root, format!("masks/{}.overlay.png", page.page_id))?,
             )?;
-            result.push(json!({"masks":m,"regions":evidence}));
+            let mut row = json!({"masks":m,"regions":evidence});
+            if matches!(
+                action,
+                Masks::Refine { .. } | Masks::ImportDetections { .. }
+            ) {
+                row["changed"] = true.into();
+            }
+            result.push(row);
         }
         p.status = ProjectStatus::InProgress;
         commit_project_with_lock(&root, &p, &lock)?;

@@ -120,6 +120,9 @@
       "minimum": 0,
       "maximum": 18446744073709551615
     },
+    "cast_approval_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
     "expected_role": {
       "type": "string",
       "enum": [
@@ -143,6 +146,32 @@
       "minimum": 1,
       "maximum": 3,
       "default": 3
+    }
+  },
+  "if": {
+    "required": ["expected_role"],
+    "properties": {
+      "expected_role": { "enum": ["color_layer", "color_proposal"] }
+    }
+  },
+  "then": {
+    "properties": {
+      "region_mappings": {
+        "items": {
+          "if": {
+            "required": ["materials"],
+            "properties": {
+              "materials": { "minItems": 1 }
+            }
+          },
+          "then": {
+            "required": ["target"],
+            "properties": {
+              "target": { "$ref": "#/$defs/region_target" }
+            }
+          }
+        }
+      }
     }
   },
   "$defs": {
@@ -319,6 +348,149 @@
           ],
           "items": false,
           "minItems": 3
+        },
+        "materials": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/material_sample"
+          }
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/region_target"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "material_sample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ref_id",
+        "source_sha256",
+        "patch_sha256",
+        "source_crop",
+        "srgb",
+        "sample_count",
+        "luma_range",
+        "chroma_range",
+        "mean_luma_step"
+      ],
+      "properties": {
+        "ref_id": {
+          "$ref": "#/$defs/id"
+        },
+        "source_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "patch_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "source_crop": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            },
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            }
+          ],
+          "items": false,
+          "minItems": 4
+        },
+        "srgb": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "sample_count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2097152
+        },
+        "luma_range": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "chroma_range": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "mean_luma_step": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        }
+      }
+    },
+    "region_target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "label",
+        "bounds",
+        "interior",
+        "labels_relpath",
+        "labels_sha256"
+      ],
+      "properties": {
+        "label": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "bounds": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "interior": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "labels_relpath": {
+          "$ref": "#/$defs/relative_path"
+        },
+        "labels_sha256": {
+          "$ref": "#/$defs/sha256"
         }
       }
     }

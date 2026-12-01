@@ -12,7 +12,8 @@ use crate::{
 };
 
 const INVENTORY: &str = "install/skill-files.txt";
-const MARKETPLACE: &str = ".agents/plugins/marketplace.json";
+const AGENT_MARKETPLACE: &str = ".agents/plugins/marketplace.json";
+const CLAUDE_MARKETPLACE: &str = ".claude-plugin/marketplace.json";
 const FORMATS: [PluginFormat; 5] = [
     PluginFormat::AgentPlugins,
     PluginFormat::ClaudeCode,
@@ -250,8 +251,11 @@ pub(crate) fn inventory(
             ));
         }
         paths.retain(|path| {
-            if path.eq_ignore_ascii_case(MARKETPLACE) {
+            if path.eq_ignore_ascii_case(AGENT_MARKETPLACE) {
                 return format == PluginFormat::AgentPlugins;
+            }
+            if path.eq_ignore_ascii_case(CLAUDE_MARKETPLACE) {
+                return format == PluginFormat::ClaudeCode;
             }
             !FORMATS
                 .iter()

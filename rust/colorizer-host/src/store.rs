@@ -37,10 +37,18 @@ pub fn optional_json<T: DeserializeOwned>(path: &Path) -> ColorizerResult<Option
         Err(e) => Err(e),
     }
 }
-pub fn write_json<T: Serialize>(path: &Path, value: &T, replace: bool) -> ColorizerResult<()> {
+pub fn json_bytes<T: Serialize>(value: &T) -> ColorizerResult<Vec<u8>> {
     let mut bytes = serde_json::to_vec_pretty(value)?;
     bytes.push(10);
-    write_bytes(path, &bytes, replace)
+    if bytes.len() > 16 << 20 {
+        return Err(ColorizerError::BudgetExhausted(
+            "host JSON exceeds 16 MiB; reduce regions or reference patches".into(),
+        ));
+    }
+    Ok(bytes)
+}
+pub fn write_json<T: Serialize>(path: &Path, value: &T, replace: bool) -> ColorizerResult<()> {
+    write_bytes(path, &json_bytes(value)?, replace)
 }
 pub fn write_bytes(path: &Path, bytes: &[u8], replace: bool) -> ColorizerResult<()> {
     let parent = path
@@ -67,4 +75,16 @@ pub fn write_bytes(path: &Path, bytes: &[u8], replace: bool) -> ColorizerResult<
     #[cfg(unix)]
     fs::File::open(parent)?.sync_all()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod size_tests {
+    #[test]
+    fn oversized_json_cannot_be_published_as_an_unreadable_job() {
+        let large = "x".repeat(16 << 20);
+        assert!(matches!(
+            super::json_bytes(&large),
+            Err(colorizer_ir::ColorizerError::BudgetExhausted(_))
+        ));
+    }
 }

@@ -14,6 +14,8 @@ Store masks, proposals, composites, and exports separately from the inputs. Use 
 
 Use `masks build` for initial masks and `masks inspect` to check overlays against the source at full size. `masks build` refuses to overwrite confirmed or manually added protection, even after a semantic-only edit. Use `masks revise` to change an existing protected mask. Keep `P`, `E`, and `U` disjoint. Check text, enclosed white areas, and ink boundaries. A native host mask cannot override local protection.
 
+Use `masks refine` to split editable flats at narrow openings. Import source-bound external text, balloon or segmentation proposals with `masks import-detections`; every newly covered sample enters U pending review. `masks hints` emits one interior point for each resolved region bound to an approved locked swatch.
+
 Pass `--override <file>` to `masks revise` with the page's `width` and `height` and a value for each of `p`, `e`, `u`, and `a`. Use either an inline array or its `_png` path for each plane. For example:
 
 ```json

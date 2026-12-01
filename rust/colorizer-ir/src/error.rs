@@ -24,6 +24,8 @@ pub enum ColorizerError {
     Validation(String),
     #[error("conflict: {0}")]
     Conflict(String),
+    #[error("conflict: current human cast approval required for this job")]
+    StaleCastApproval,
     #[error("duplicate key: {0}")]
     DuplicateKey(String),
     #[error("missing artifact: {0}")]
@@ -50,7 +52,7 @@ impl ColorizerError {
             Self::BudgetExhausted(_) => "BUDGET_EXHAUSTED",
             Self::InvalidTransition(_) => "INVALID_TRANSITION",
             Self::Validation(_) => "VALIDATION",
-            Self::Conflict(_) => "CONFLICT",
+            Self::Conflict(_) | Self::StaleCastApproval => "CONFLICT",
             Self::DuplicateKey(_) => "DUPLICATE_KEY",
             Self::MissingArtifact(_) => "MISSING_ARTIFACT",
             Self::UnsupportedInput(_) => "UNSUPPORTED_INPUT",

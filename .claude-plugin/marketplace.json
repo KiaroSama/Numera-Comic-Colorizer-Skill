@@ -1,9 +1,9 @@
 {
   "$schema": "https://code.claude.com/schemas/marketplace.json",
   "name": "numera-comic-colorizer-skill",
-  "description": "Colorize manga, manhwa, manhua, and comics while preserving the original ink, text, and screentones.",
+  "description": "Review six-view character sheets and colorize comics while preserving the original ink, text, and screentones.",
   "metadata": {
-    "description": "Colorize manga, manhwa, manhua, and comics while preserving the original ink, text, and screentones."
+    "description": "Review six-view character sheets and colorize comics while preserving the original ink, text, and screentones."
   },
   "owner": {
     "name": "Kiaro Sama",
@@ -14,8 +14,8 @@
     {
       "name": "numera-comic-colorizer",
       "source": "./",
-      "description": "Colorize manga, manhwa, manhua, and comics with a source-preserving Rust toolkit and a host image tool or local color proposals. Review color continuity and verify lossless output before export.",
-      "version": "1.0.4",
+      "description": "Colorize manga, manhwa, manhua, and comics with a source-preserving Rust toolkit. Review six-view cast sheets before coloring, then verify the rendered pages before export.",
+      "version": "1.0.5",
       "author": {
         "name": "Kiaro Sama",
         "email": "Kiaro.Sama.Dev@gmail.com",

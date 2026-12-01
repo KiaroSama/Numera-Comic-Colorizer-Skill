@@ -32,3 +32,7 @@ The upstream `revayat-comic-cli/Cargo.toml` declared `GPL-3.0-only`; its five pl
 - Persian typesetting, font shaping, and DOCX generation (`cosmic-text`, `harfrust`, `swash`, `layoutcore-rs`, `textcore-rs`; no direct `unicode-bidi` text-shaping usage, though `lopdf` pulls `stringprep` and `unicode-bidi` transitively for RFC 4013 PDF password handling).
 - Balloon erasure and cleanup workflows, and bundled voice and humanizer assets.
 - Inline Python CI packaging. The colorizer uses Rust `xtask` for packaging.
+
+## Colorization technique research and native toolkit
+
+The region refinement, external detection proposal, and sparse color-hint additions use original Rust code and synthetic fixtures. No source files, model weights, or binary assets from the researched colorization projects are copied into the repository. [The transfer coverage map](colorization-transfer-coverage.md) records method inspiration, existing Numera equivalents, the separate character-reference work, and the boundary around external neural renderers. It also distinguishes the implemented flatting method from a complete upstream trapped-ball port and the existing field extraction from a dedicated CIELAB chroma upsampler.

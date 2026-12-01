@@ -174,6 +174,8 @@ pub struct Project {
     pub style_lock_rev: Option<u64>,
     #[serde(default)]
     pub scene_context_rev: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cast_scope_active: bool,
     pub status: ProjectStatus,
     pub software_version: String,
 }
@@ -200,6 +202,7 @@ impl Project {
             color_bible_rev: None,
             style_lock_rev: None,
             scene_context_rev: None,
+            cast_scope_active: false,
             status: ProjectStatus::Initialized,
             software_version: software_version.into(),
         })

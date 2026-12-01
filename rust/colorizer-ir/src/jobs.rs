@@ -152,6 +152,10 @@ pub struct JobReferenceInput {
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RegionColorMapping {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<crate::RegionTarget>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub materials: Vec<crate::MaterialSample>,
     pub region_id: RegionId,
     pub character_id: Option<String>,
     pub state_id: Option<String>,
@@ -244,6 +248,8 @@ pub struct RenderJobRequest {
     pub palette_rev: u64,
     pub style_rev: u64,
     pub scene_rev: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cast_approval_sha256: Option<Sha256Digest>,
     pub expected_role: ArtifactRole,
     pub prompt_text: String,
     #[serde(default)]
@@ -252,6 +258,13 @@ pub struct RenderJobRequest {
     pub attempt_budget: u32,
 }
 impl RenderJobRequest {
+    pub fn managed_request_digest(&self) -> ColorizerResult<Option<Sha256Digest>> {
+        if self.cast_approval_sha256.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Sha256Digest::from_bytes(&serde_json::to_vec(self)?)))
+    }
+
     pub fn validate(&self) -> ColorizerResult<()> {
         crate::document::check_schema(self.schema_version)?;
         crate::digest::validate_id(&self.render_job_id)?;
@@ -283,6 +296,51 @@ impl RenderJobRequest {
                 "duplicate job binding or invalid reference priority".into(),
             ));
         }
+        for mapping in &self.region_mappings {
+            if !mapping.materials.is_empty() && self.expected_role != ArtifactRole::PaletteSheet {
+                let t = mapping.target.as_ref().ok_or_else(|| {
+                    ColorizerError::Validation("missing character target raster".into())
+                })?;
+                let [x, y, w, h] = t.bounds;
+                if t.label == 0
+                    || mapping.region_id.as_str() != t.label.to_string()
+                    || !t.labels_relpath.as_str().starts_with("masks/")
+                    || w == 0
+                    || h == 0
+                    || x.checked_add(w)
+                        .is_none_or(|s| s > self.source_dims[0] || !(x..s).contains(&t.interior[0]))
+                    || y.checked_add(h)
+                        .is_none_or(|s| s > self.source_dims[1] || !(y..s).contains(&t.interior[1]))
+                {
+                    return Err(ColorizerError::Validation(
+                        "invalid character target geometry".into(),
+                    ));
+                }
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for m in &mapping.materials {
+                let id = crate::material_reference_id(
+                    mapping.character_id.as_deref().unwrap_or(""),
+                    mapping.state_id.as_deref().unwrap_or(""),
+                    &mapping.swatch_key,
+                    &m.source_sha256,
+                    m.source_crop,
+                )?;
+                if m.ref_id != id
+                    || !seen.insert(&m.ref_id)
+                    || !self.references.iter().any(|r| {
+                        r.ref_id == m.ref_id
+                            && r.sha256 == m.patch_sha256
+                            && r.priority == 0
+                            && r.role == "character_material_patch"
+                    })
+                {
+                    return Err(ColorizerError::Conflict(
+                        "unbound character material patch".into(),
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -304,6 +362,8 @@ pub struct RenderAttempt {
     pub attempt_id: String,
     pub render_job_id: String,
     pub job_revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_sha256: Option<Sha256Digest>,
     pub capabilities: HostCapabilities,
     pub state: JobState,
     pub created_utc: String,
@@ -323,10 +383,12 @@ impl RenderAttempt {
         request.validate()?;
         crate::document::check_schema(capabilities.schema_version)?;
         crate::digest::validate_id(&attempt_id)?;
-        if prior
-            .iter()
-            .any(|p| p.attempt_id == attempt_id || p.render_job_id != request.render_job_id)
-        {
+        let request_sha256 = request.managed_request_digest()?;
+        if prior.iter().any(|p| {
+            p.attempt_id == attempt_id
+                || p.render_job_id != request.render_job_id
+                || p.request_sha256 != request_sha256
+        }) {
             return Err(ColorizerError::Conflict(
                 "attempt history belongs to another job or contains this ID".into(),
             ));
@@ -340,6 +402,7 @@ impl RenderAttempt {
             attempt_id,
             render_job_id: request.render_job_id.clone(),
             job_revision,
+            request_sha256,
             capabilities,
             state,
             created_utc: created_utc.clone(),
@@ -414,6 +477,7 @@ impl RenderJobResult {
         if self.render_job_id != request.render_job_id
             || self.render_job_id != attempt.render_job_id
             || self.attempt_id != attempt.attempt_id
+            || request.managed_request_digest()? != attempt.request_sha256
         {
             return Err(ColorizerError::Conflict(
                 "result does not bind to the current job and attempt".into(),

@@ -34,6 +34,10 @@ pub enum Command {
         #[command(subcommand)]
         action: References,
     },
+    Cast {
+        #[command(subcommand)]
+        action: Cast,
+    },
     Palette {
         #[command(subcommand)]
         action: Palette,
@@ -154,6 +158,13 @@ impl From<ReadingDirection> for colorizer_io::ReadingDirection {
 
 #[derive(Subcommand)]
 pub enum References {
+    /// Propose character colors and material guidance from assigned local image crops.
+    CharacterImport {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        manifest: PathBuf,
+    },
     Discover {
         #[arg(long)]
         project: PathBuf,
@@ -174,7 +185,69 @@ pub enum References {
     },
 }
 #[derive(Subcommand)]
+pub enum Cast {
+    /// Declare the full roster of character appearances in the imported source.
+    Scope {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        roster: PathBuf,
+    },
+    /// Report which of the six views have measured source evidence.
+    Plan {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        manifest: PathBuf,
+    },
+    /// Retain the original color sheet and its source images.
+    Register {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        sheet: PathBuf,
+    },
+    /// Print the exact cast packet for human inspection.
+    ApprovalPacket {
+        #[arg(long)]
+        project: PathBuf,
+    },
+    /// Record the human's explicit decision on the current packet.
+    HumanApprove {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        receipt: PathBuf,
+    },
+    /// Report whether the current cast has been approved.
+    Status {
+        #[arg(long)]
+        project: PathBuf,
+    },
+}
+
+impl Cast {
+    pub(crate) fn project(&self) -> &std::path::Path {
+        match self {
+            Self::Scope { project, .. }
+            | Self::Plan { project, .. }
+            | Self::Register { project, .. }
+            | Self::ApprovalPacket { project }
+            | Self::HumanApprove { project, .. }
+            | Self::Status { project } => project,
+        }
+    }
+}
+
+#[derive(Subcommand)]
 pub enum Palette {
+    /// Reconfirm only material region assignments across multiple character states.
+    RebindMaterials {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
     Propose {
         #[arg(long)]
         project: PathBuf,
@@ -202,6 +275,35 @@ pub enum Palette {
 }
 #[derive(Subcommand)]
 pub enum Masks {
+    /// Split editable regions using contracted light cores and gap-aware regrowth.
+    Refine {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        page: String,
+        #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..=16))]
+        radius: u8,
+        #[arg(long, default_value_t = 32)]
+        ink_threshold: u8,
+    },
+    /// Import source-coordinate text, balloon, or segmentation proposals into U.
+    ImportDetections {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        page: String,
+        #[arg(long)]
+        manifest: PathBuf,
+    },
+    /// Emit source-coordinate color hints and coverage for approved region swatches.
+    Hints {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        page: String,
+        #[arg(long, value_name = "PIXELS", value_parser = clap::value_parser!(u32).range(1..))]
+        spacing: Option<u32>,
+    },
     Build {
         #[arg(long)]
         project: PathBuf,
@@ -290,6 +392,12 @@ pub enum Repair {
     Plan {
         #[arg(long)]
         project: PathBuf,
+    },
+    Reopen {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        page: String,
     },
 }
 #[derive(Subcommand)]

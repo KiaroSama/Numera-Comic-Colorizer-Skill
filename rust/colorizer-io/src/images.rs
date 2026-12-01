@@ -1,6 +1,8 @@
 use crate::invalid;
 use colorizer_ir::{ColorizerError, ColorizerResult, PageClassification};
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, metadata::Orientation};
+use image::{
+    ColorType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, metadata::Orientation,
+};
 use std::fs::File;
 use std::io::{Cursor, Read};
 use std::path::Path;
@@ -74,7 +76,11 @@ pub(crate) fn entry_kind(name: &str) -> EntryKind {
     }
 }
 
-pub(crate) fn decode(bytes: &[u8], max: u64) -> ColorizerResult<Decoded> {
+fn image_error(error: image::ImageError) -> ColorizerError {
+    invalid(format!("image decode: {error}"))
+}
+
+fn open_decoder(bytes: &[u8], max: u64) -> ColorizerResult<(ImageFormat, impl ImageDecoder + '_)> {
     let fmt = image::guess_format(bytes).map_err(|e| invalid(format!("image format: {e}")))?;
     if !matches!(
         fmt,
@@ -90,17 +96,21 @@ pub(crate) fn decode(bytes: &[u8], max: u64) -> ColorizerResult<Decoded> {
     limits.max_image_width = Some(max.min(MAX_PIXELS) as u32);
     limits.max_image_height = limits.max_image_width;
     reader.limits(limits);
-    let bad = |e: image::ImageError| invalid(format!("image decode: {e}"));
-    let mut decoder = reader.into_decoder().map_err(bad)?;
+    let decoder = reader.into_decoder().map_err(image_error)?;
     let (w, h) = decoder.dimensions();
     check_pixels(w, h, max)?;
+    Ok((fmt, decoder))
+}
+
+pub(crate) fn decode(bytes: &[u8], max: u64) -> ColorizerResult<Decoded> {
+    let (fmt, mut decoder) = open_decoder(bytes, max)?;
     let animated = match fmt {
         ImageFormat::Png => image::codecs::png::PngDecoder::new(Cursor::new(bytes))
-            .map_err(bad)?
+            .map_err(image_error)?
             .is_apng()
-            .map_err(bad)?,
+            .map_err(image_error)?,
         ImageFormat::WebP => image::codecs::webp::WebPDecoder::new(Cursor::new(bytes))
-            .map_err(bad)?
+            .map_err(image_error)?
             .has_animation(),
         ImageFormat::Tiff => tiff::decoder::Decoder::new(Cursor::new(bytes))
             .map_err(|e| invalid(format!("TIFF decode: {e}")))?
@@ -114,15 +124,15 @@ pub(crate) fn decode(bytes: &[u8], max: u64) -> ColorizerResult<Decoded> {
     }
     let orientation = decoder
         .exif_metadata()
-        .map_err(bad)?
+        .map_err(image_error)?
         .as_deref()
         .and_then(Orientation::from_exif_chunk);
-    let icc_policy = if decoder.icc_profile().map_err(bad)?.is_some() {
+    let icc_policy = if decoder.icc_profile().map_err(image_error)?.is_some() {
         "embedded_profile_not_applied"
     } else {
         "assume_srgb"
     };
-    let mut image = DynamicImage::from_decoder(decoder).map_err(bad)?;
+    let mut image = DynamicImage::from_decoder(decoder).map_err(image_error)?;
     if let Some(value) = orientation {
         image.apply_orientation(value);
     }
@@ -136,6 +146,89 @@ pub(crate) fn decode(bytes: &[u8], max: u64) -> ColorizerResult<Decoded> {
         orientation: orientation.map(Orientation::to_exif),
         icc_policy,
     })
+}
+
+// The PNG decoder tolerates unreadable iCCP chunks. Check their declarations
+// so that PDF export can distinguish broken or ambiguous metadata from no ICC.
+fn png_profile_chunks(mut bytes: &[u8]) -> (usize, bool) {
+    bytes = &bytes[8..];
+    let (mut profiles, mut srgb) = (0, false);
+    while let Some((header, data)) = bytes.split_first_chunk::<8>() {
+        let kind = &header[4..];
+        if matches!(kind, b"IDAT" | b"IEND") {
+            break;
+        }
+        profiles += usize::from(kind == b"iCCP");
+        srgb |= kind == b"sRGB";
+        let size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+        let Some(next) = size.checked_add(4).and_then(|end| data.get(end..)) else {
+            break;
+        };
+        bytes = next;
+    }
+    (profiles, srgb)
+}
+
+fn valid_icc_tag_table(profile: &[u8]) -> bool {
+    let Some((count, payload)) = profile
+        .get(128..)
+        .and_then(|bytes| bytes.split_first_chunk::<4>())
+    else {
+        return false;
+    };
+    let count = u32::from_be_bytes(*count) as usize;
+    let Some(table_size) = count.checked_mul(12) else {
+        return false;
+    };
+    let Some(table) = payload.get(..table_size) else {
+        return false;
+    };
+    let table_end = 132 + table_size;
+    let (entries, _) = table.as_chunks::<12>();
+    count != 0
+        && entries.iter().all(|entry| {
+            let offset = u32::from_be_bytes([entry[4], entry[5], entry[6], entry[7]]) as usize;
+            let size = u32::from_be_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
+            offset >= table_end
+                && offset.is_multiple_of(4)
+                && size >= 8
+                && offset
+                    .checked_add(size)
+                    .is_some_and(|end| end <= profile.len())
+        })
+}
+
+pub(crate) fn embedded_rgb_icc(bytes: &[u8]) -> ColorizerResult<Option<Vec<u8>>> {
+    let (format, mut decoder) = open_decoder(bytes, MAX_PIXELS)?;
+    let profile = decoder.icc_profile().map_err(image_error)?;
+    if format == ImageFormat::Png {
+        let (profiles, srgb) = png_profile_chunks(bytes);
+        if profiles > 1 || (profiles == 1 && (srgb || profile.is_none())) {
+            return Err(invalid("malformed or conflicting PNG ICC color metadata"));
+        }
+    }
+    let Some(profile) = profile else {
+        return Ok(None);
+    };
+    if !matches!(
+        decoder.color_type(),
+        ColorType::Rgb8 | ColorType::Rgba8 | ColorType::Rgb16 | ColorType::Rgba16
+    ) || profile.len() < 132
+        || u32::from_be_bytes([profile[0], profile[1], profile[2], profile[3]]) as usize
+            != profile.len()
+        || &profile[36..40] != b"acsp"
+        || &profile[16..20] != b"RGB "
+        || !matches!(&profile[20..24], b"XYZ " | b"Lab ")
+        || !matches!(&profile[12..16], b"scnr" | b"mntr" | b"prtr" | b"spac")
+    {
+        return Err(invalid(
+            "embedded ICC profile is incompatible with PDF RGB samples",
+        ));
+    }
+    if !valid_icc_tag_table(&profile) {
+        return Err(invalid("malformed ICC tag table"));
+    }
+    Ok(Some(profile))
 }
 
 pub(crate) fn write_png(image: &DynamicImage, path: &Path) -> ColorizerResult<()> {
@@ -172,4 +265,18 @@ pub(crate) fn classify(image: &DynamicImage) -> (PageClassification, f32) {
         _ => PageClassification::Colored,
     };
     (class, ratio)
+}
+
+/// Decode a still reference from bytes with the same limits and orientation rules as pages.
+pub fn decode_character_image(bytes: &[u8]) -> ColorizerResult<DynamicImage> {
+    Ok(decode(bytes, 16 * 1024 * 1024)?.image)
+}
+
+/// Read a still reference using the same orientation, codec and allocation rules as pages.
+pub fn read_character_image(
+    path: &Path,
+) -> ColorizerResult<(DynamicImage, colorizer_ir::Sha256Digest)> {
+    let bytes = read_file(path, 32 << 20)?;
+    let digest = colorizer_ir::Sha256Digest::from_bytes(&bytes);
+    Ok((decode_character_image(&bytes)?, digest))
 }

@@ -19,28 +19,6 @@ use std::{collections::BTreeMap, io::Cursor, path::Path};
 fn core<T>(v: colorcore_rs::CoreResult<T>) -> ColorizerResult<T> {
     v.map_err(|e| invalid(e.to_string()))
 }
-fn canonical(img: DynamicImage, depth: u8) -> ColorizerResult<CanonicalImage> {
-    let (w, h) = (img.width(), img.height());
-    if depth > 8 {
-        core(CanonicalImage::new(
-            w,
-            h,
-            BitDepth::Rgba16,
-            img.into_rgba16()
-                .into_raw()
-                .into_iter()
-                .flat_map(u16::to_le_bytes)
-                .collect(),
-        ))
-    } else {
-        core(CanonicalImage::new(
-            w,
-            h,
-            BitDepth::Rgba8,
-            img.into_rgba8().into_raw(),
-        ))
-    }
-}
 fn png(img: DynamicImage) -> ColorizerResult<Vec<u8>> {
     let mut writer = Cursor::new(Vec::new());
     img.write_to(&mut writer, ImageFormat::Png)
@@ -162,13 +140,16 @@ fn host_input(
     masks: &MaskSet,
     requests: &[RenderJobRequest],
     revisions: [u64; 3],
+    cast_approval: Option<&Sha256Digest>,
 ) -> ColorizerResult<(CanonicalImage, ValidatedCandidate)> {
     let selected = requests.iter().filter(|job| {
         job.page_id == page.page_id
             && job.source_sha256 == page.canonical_sha256
             && job.mask_rev == masks.revision
             && [job.palette_rev, job.style_rev, job.scene_rev] == revisions
+            && job.cast_approval_sha256.as_ref() == cast_approval
             && job.mode == ColorMode::SmoothField
+            && job.expected_role != ArtifactRole::PaletteSheet
             && job.crop_rect == [0, 0, page.width, page.height]
     });
     let mut matched = None;
@@ -187,6 +168,7 @@ fn host_input(
     })?;
     let path = root.resolve(&candidate.artifact.relpath)?;
     if candidate.render_job_id != request.render_job_id
+        || candidate.artifact.role != request.expected_role
         || !candidate.artifact.is_original
         || Sha256Digest::from_file(&path)? != candidate.sha256
     {
@@ -235,6 +217,7 @@ pub(crate) fn run(
     let root = open(project_path)?;
     let lock = root.lock()?;
     let mut p = load_project_unlocked(&root)?;
+    let approved_cast = colorizer_ir::cast::approved_cast(&root, &p)?;
     let revision = |n: Option<u64>| {
         n.ok_or_else(|| {
             ColorizerError::MissingArtifact("locked palette, style and scene revisions".into())
@@ -248,6 +231,9 @@ pub(crate) fn run(
     let bible: ColorBible = read(&path(&root, "color-bible.json")?)?;
     if !bible.locked || bible.revision != revisions[0] {
         return Err(invalid("locked palette is stale"));
+    }
+    if let Some(cast) = &approved_cast {
+        cast.validate_palette(&bible)?;
     }
     let scene: SceneContext = read(&path(&root, "scene-context.json")?)?;
     if scene.revision != revisions[2] {
@@ -303,6 +289,17 @@ pub(crate) fn run(
                 continue;
             }
             let (masks, buffers, regions) = cmd_masks::load(&root, page)?;
+            let mut has_material_targets = false;
+            for scope in bible
+                .characters
+                .iter()
+                .flat_map(|c| &c.anchors)
+                .filter_map(|a| a.scope.as_ref())
+                .filter(|s| s.page_id == page.page_id)
+            {
+                scope.validate(page, &masks)?;
+                has_material_targets = true;
+            }
             let src = canonical(source(&root, page)?, page.bit_depth)?;
             deps.retain(|d| d.page_id != page.page_id);
             let plan = colors(
@@ -315,8 +312,33 @@ pub(crate) fn run(
             let (field, candidate) = match mode {
                 Mode::RegionFlat => (core(build_region_flat_field(&buffers, &plan))?, None),
                 Mode::SmoothField => {
-                    let (aligned, candidate) =
-                        host_input(&root, page, &masks, &requests, revisions)?;
+                    let (aligned, candidate) = host_input(
+                        &root,
+                        page,
+                        &masks,
+                        &requests,
+                        revisions,
+                        approved_cast.as_ref().map(|cast| cast.packet_sha256()),
+                    )?;
+                    if has_material_targets {
+                        let geometry = core(colorcore_rs::check_spatial_correspondence(
+                            &src,
+                            &aligned,
+                            &buffers,
+                            &plan,
+                            &Default::default(),
+                        ))?;
+                        if geometry.protected_changed_pixels != 0
+                            || geometry.ink_detail_losses != 0
+                            || geometry.novel_chromatic_edges != 0
+                            || geometry.structure_edge_mismatches != 0
+                            || geometry.screentone_drift_exceeded
+                        {
+                            return Err(invalid(
+                                "material candidate changes protected samples, contours, or source tone",
+                            ));
+                        }
+                    }
                     (
                         core(extract_smooth_field(
                             &src,
@@ -437,7 +459,19 @@ mod tests {
         let revisions = [request.palette_rev, request.style_rev, request.scene_rev];
         let jobs = std::slice::from_ref(&request);
         colorizer_host::ingest_result(&root, &result).unwrap();
-        assert!(host_input(&root, page, &masks, jobs, revisions).is_ok());
+        assert!(host_input(&root, page, &masks, jobs, revisions, None).is_ok());
+        let changed_approval = Sha256Digest::from_bytes(b"new cast approval");
+        assert!(
+            host_input(
+                &root,
+                page,
+                &masks,
+                jobs,
+                revisions,
+                Some(&changed_approval)
+            )
+            .is_err()
+        );
         let history_file = path(
             &root,
             format!("jobs/{}.attempts.json", request.render_job_id),
@@ -451,7 +485,7 @@ mod tests {
             attempt.events.last_mut().unwrap().state = state;
             bytes(&history_file, &serde_json::to_vec(&history).unwrap()).unwrap();
             assert!(
-                host_input(&root, page, &masks, jobs, revisions).is_err(),
+                host_input(&root, page, &masks, jobs, revisions, None).is_err(),
                 "{state:?}"
             );
         }

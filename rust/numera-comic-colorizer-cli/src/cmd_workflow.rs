@@ -8,11 +8,22 @@ use serde_json::{Value, json};
 use std::{fs, path::Path};
 
 pub(crate) fn plan(project_path: &Path, capabilities: &Path, mode: Mode) -> ColorizerResult<Value> {
-    let (root, p) = project(project_path)?;
+    let root = open(project_path)?;
+    let _lock = root.lock()?;
+    let p = load_project_unlocked(&root)?;
     let caps: HostCapabilities = read(capabilities)?;
-    let bank: ReferenceBankFile =
-        optional(&path(&root, "references/bank.json")?)?.unwrap_or_default();
-    let route = colorizer_host::select_capability_route(&caps, mode.into(), bank.records.len())?;
+    let bible: Option<ColorBible> = optional(&path(&root, crate::cmd_palette::PALETTE)?)?;
+    let route = match (p.color_bible_rev, bible) {
+        (_, Some(bible)) => {
+            colorizer_host::select_palette_route(&p, &root, &caps, &bible, mode.into())?
+        }
+        (None, None) => colorizer_host::select_capability_route(&caps, mode.into(), 0)?,
+        (Some(_), None) => {
+            return Err(ColorizerError::MissingArtifact(
+                "current locked palette".into(),
+            ));
+        }
+    };
     let plan = json!({"schema_version":SCHEMA_VERSION,"project_revision":p.revision,"mode":ColorMode::from(mode),"route":route});
     crate::files::json(&root, "jobs/plan.json", &plan)?;
     Ok(plan)

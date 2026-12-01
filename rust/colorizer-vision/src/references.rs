@@ -64,3 +64,92 @@ pub fn sample_robust_swatch(img: &DynamicImage, rect: Rect) -> ColorizerResult<R
         sample_count: count,
     })
 }
+
+/// Measure differences in display-referred (8-bit sRGB) samples, excluding alpha below 50%.
+pub fn measure_material(img: &DynamicImage) -> ColorizerResult<(RobustSwatch, [u8; 3])> {
+    if u64::from(img.width()) * u64::from(img.height()) > 2 * 1024 * 1024 {
+        return Err(ColorizerError::BudgetExhausted(
+            "material patch pixels".into(),
+        ));
+    }
+    let swatch = sample_robust_swatch(img, [0, 0, img.width(), img.height()])?;
+    let pixels = img.to_rgba8();
+    let mut luma_hist = [0u64; 256];
+    let mut chroma_hist = [0u64; 256];
+    let mut step_sum = 0u64;
+    let mut neighbors = 0u64;
+    let luma = |[r, g, b, _]: [u8; 4]| {
+        ((54 * u32::from(r) + 183 * u32::from(g) + 19 * u32::from(b) + 128) / 256) as u8
+    };
+    for (x, y, pixel) in pixels.enumerate_pixels() {
+        let [r, g, b, a] = pixel.0;
+        if a < 128 {
+            continue;
+        }
+        let light = luma(pixel.0);
+        luma_hist[usize::from(light)] += 1;
+        chroma_hist[usize::from(r.max(g).max(b) - r.min(g).min(b))] += 1;
+        for (nx, ny) in [
+            x.checked_sub(1).map(|v| (v, y)),
+            y.checked_sub(1).map(|v| (x, v)),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let neighbor = pixels.get_pixel(nx, ny);
+            if neighbor[3] >= 128 {
+                step_sum += u64::from(light.abs_diff(luma(neighbor.0)));
+                neighbors += 1;
+            }
+        }
+    }
+    let range = |hist: [u64; 256]| {
+        let count: u64 = hist.iter().sum();
+        let percentile = |rank: u64| {
+            let mut sum = 0;
+            hist.iter()
+                .position(|&n| {
+                    sum += n;
+                    sum > rank
+                })
+                .unwrap_or(255) as u8
+        };
+        percentile((count - 1) * 19 / 20) - percentile((count - 1) / 20)
+    };
+    Ok((
+        swatch,
+        [
+            range(luma_hist),
+            range(chroma_hist),
+            ((step_sum + neighbors / 2) / neighbors.max(1)) as u8,
+        ],
+    ))
+}
+
+#[cfg(test)]
+mod material_tests {
+    use super::*;
+    use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn alpha_and_spatial_structure_control_different_measurements() {
+        let mut blocks = RgbaImage::from_pixel(9, 1, Rgba([0, 0, 0, 255]));
+        let mut stripes = blocks.clone();
+        for x in 0..8 {
+            blocks.put_pixel(x, 0, Rgba([if x >= 4 { 255 } else { 0 }; 4]));
+            stripes.put_pixel(x, 0, Rgba([if x % 2 == 1 { 255 } else { 0 }; 4]));
+            blocks.get_pixel_mut(x, 0)[3] = 255;
+            stripes.get_pixel_mut(x, 0)[3] = 255;
+        }
+        blocks.put_pixel(8, 0, Rgba([255, 0, 0, 127]));
+        stripes.put_pixel(8, 0, Rgba([0, 255, 0, 127]));
+        let (a, a_texture) = measure_material(&blocks.into()).unwrap();
+        let (b, b_texture) = measure_material(&stripes.into()).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(a.sample_count, 8);
+        assert_eq!(a_texture, [255, 0, 36]);
+        assert_eq!(b_texture, [255, 0, 255]);
+        let transparent = DynamicImage::ImageRgba8(RgbaImage::new(1, 1));
+        assert!(measure_material(&transparent).is_err());
+    }
+}

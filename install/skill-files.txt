@@ -1,5 +1,6 @@
 .agents/plugins/marketplace.json
 .antigravity-plugin/plugin.json
+.claude-plugin/marketplace.json
 .claude-plugin/plugin.json
 .codex-plugin/plugin.json
 .cursor-plugin/plugin.json
@@ -9,6 +10,7 @@ commands/references.md
 commands/repair.md
 commands/resume.md
 plugin.json
+skills/numera-comic-colorizer-character-sheets/SKILL.md
 skills/numera-comic-colorizer/SKILL.md
 skills/numera-comic-colorizer/references/color-policy.md
 skills/numera-comic-colorizer/references/gpu-policy.md

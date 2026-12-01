@@ -60,6 +60,7 @@ fn reference_ingestion_deduplicates_verified_bytes() {
     let path = RelativeWorkPath::new("references/sample.png").unwrap();
     std::fs::write(root.resolve(&path).unwrap(), b"staged fixture").unwrap();
     let mut record = ReferenceRecord {
+        part: None,
         ref_id: "opening-page".into(),
         local_relpath: path,
         sha256: Sha256Digest::from_bytes(b"staged fixture"),
@@ -108,6 +109,7 @@ fn state(character: &str, outfit: &str) -> CharacterState {
         swatches: [(
             "coat.base".into(),
             ColorSwatch {
+                materials: vec![],
                 key: "coat.base".into(),
                 srgb: [0, 0, 0],
                 linear_rgb: [0.; 3],
@@ -224,6 +226,7 @@ fn verified_web_requires_original_provenance_and_provisional_cannot_be_approved(
     let bytes = b"staged original fixture";
     std::fs::write(root.resolve(&local_relpath).unwrap(), bytes).unwrap();
     let original = ReferenceRecord {
+        part: None,
         ref_id: "verified-original".into(),
         local_relpath,
         sha256: Sha256Digest::from_bytes(bytes),

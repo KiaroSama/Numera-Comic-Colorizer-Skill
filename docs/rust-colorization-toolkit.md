@@ -1,0 +1,63 @@
+# Gap-aware flatting, detector proposals and color hints
+
+These commands operate on one page in its canonical pixel coordinate system. Use the page ID from the project and the paths for your installation. In PowerShell 7:
+
+```powershell
+$project = 'G:\Program Files\Portable\Scripts\Story'
+$page = 'p0001'
+numera-comic-colorizer masks build --project $project --page $page
+numera-comic-colorizer masks refine --project $project --page $page --radius 2 --ink-threshold 32
+numera-comic-colorizer masks inspect --project $project --page $page
+```
+
+## Refine existing flats
+
+`--ink-threshold` is an inclusive threshold on a temporary 8-bit luminance image (default 32). `--radius` is a Manhattan distance in source pixels (1–16, default 2). Inside each existing editable label, four-connected light interiors wider than the contraction become seeds. A multi-source flood grows them across light pixels first, then through residual thin features and ink. Light flecks below the seed size do not generate separate flats. Editable components without any seed still receive a label.
+
+A narrow break in an outline may disappear in the contracted cores, while larger openings can leave distinct objects joined. Fine details connected by a narrow neck may split. Inspect the overlay and region IDs before assigning swatches. The original raster, coverage and class masks stay intact. Labels use the full nonzero `u16` range and reserve zero for the background. More than 65,535 required labels fails the operation.
+
+A changed refinement or detection import writes a new mask revision, clears dependent render and review state, and makes changed regions unresolved. Exactly unchanged region shapes keep their existing evidence. When preparing host jobs, numeric palette anchors must still agree with the resolved character, state, swatch and color on the current page. A geometry change withdraws obsolete mappings and references used exclusively by those mappings. Repeating a transform that makes no changes keeps the current revision.
+
+## Import external proposals
+
+Use a JSON document containing the current page identity, dimensions and digests from `masks inspect`. This PowerShell example assumes the page contains the indicated coordinates:
+
+```powershell
+$inspected = numera-comic-colorizer --json masks inspect --project $project --page $page | ConvertFrom-Json
+$mask = $inspected[0].masks
+$manifest = @{
+    schema_version = 1
+    page_id = $mask.page_id
+    source_sha256 = $mask.source_sha256
+    mask_sha256 = $mask.mask_sha256
+    width = $mask.width
+    height = $mask.height
+    detections = @(
+        @{ kind = 'bubble'; bounds = @(30, 50, 120, 60) }
+        @{ kind = 'text_bubble'; bounds = @(40, 65, 80, 18) }
+        @{ kind = 'text_free'; bounds = @(12, 200, 72, 20) }
+        @{ kind = 'uncertain_region'; runs = @(@(18, 100, 8), @(19, 101, 7)) }
+    )
+}
+$manifest | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 detections.json
+numera-comic-colorizer masks import-detections --project $project --page $page --manifest detections.json
+```
+
+Boxes are zero-based `[x, y, width, height]` with exclusive right and bottom edges. A segmentation region supplies horizontal runs `[x, y, length]`. Convert provider coordinates into this frame before import. Every covered editable sample moves to U with zero coverage and label. Samples already in P, U or outside E retain their current class. Overlaps are idempotent. The 16 MiB JSON limit and an aggregate rectangle/run area budget of eight page areas bound input work. Stale digests, unknown classes, empty runs and out-of-bounds geometry fail before publishing changes.
+
+Review the proposed uncertainty against the canonical source. Use `masks revise` to resolve it. Rebuilding retains existing U pixels. External boxes alone do not establish confirmed text, character identity or color approval.
+
+## Export approved sparse hints
+
+After locking the palette and resolving region evidence with `character_id`, `state_id`, `swatch_key` and matching `srgb`, export the hints for a consumer that accepts source-space point controls:
+
+```powershell
+numera-comic-colorizer --json masks hints --project $project --page $page |
+    Set-Content -Encoding utf8 hints.json
+```
+
+The manifest contains the page dimensions, source digest, mask and palette revisions and digests. Each hint includes the numeric region ID, zero-based `xy`, approved sRGB, swatch version and character/state keys. By default, the command emits one point per approved region. The point maximizes city-block distance from a different label, noncolorable sample or page exterior. Ties select the first row, then the first column. A boundary pixel has clearance 1. Each point lies in E with positive A, its own region ID and source luminance above the native compositor’s preserved-ink threshold (0.01 in linear light). Unresolved and unnamed local-RGB regions have no named palette hint. Zero-coverage and entirely ink-dark regions have no point.
+
+For a consumer that benefits from several hints across a large region, pass `--spacing <PIXELS>`, for example `--spacing 96`. The spacing must be a positive integer in source pixels. The command keeps each region’s default point first, then adds eligible grid points in reading order with clearance of at least two pixels. The grid steps are at least the requested spacing. Each region can emit up to 12 points in total. Small or narrow regions can still return only the default point. A consumer operating at a different resolution must map the hinted coordinates with the same transform as the source image.
+
+Coverage counts include all positive-A pixels above that ink threshold, the subset belonging to hinted regions, and the remainder. Each region contributes its pixel count once, even when it emits several points. The per-point `active_pixels` field describes the whole region. These counts measure the areas represented by sparse hints. They do not predict output quality. The deterministic image-geometry passes run on CPU. The existing compositor still selects its configured GPU or CPU backend.

@@ -81,3 +81,9 @@ pub(crate) fn census(buffers: &MaskBuffers) -> ColorizerResult<Vec<ArtRegion>> {
     }
     Ok(regions.into_values().collect())
 }
+
+/// Returns the validated census in ascending label order.
+pub fn region_census(buffers: &MaskBuffers) -> ColorizerResult<Vec<ArtRegion>> {
+    crate::flatting::validate_labels(buffers)?;
+    census(buffers)
+}

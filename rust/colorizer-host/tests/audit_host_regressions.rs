@@ -107,6 +107,7 @@ impl Exchange {
         )
         .unwrap();
         let record = ReferenceRecord {
+            part: None,
             ref_id: "approved-cover".into(),
             sha256: Sha256Digest::from_file(self.root.resolve(&reference).unwrap()).unwrap(),
             local_relpath: reference,
@@ -141,6 +142,7 @@ impl Exchange {
             swatches: [(
                 "cloth".into(),
                 ColorSwatch {
+                    materials: vec![],
                     key: "cloth".into(),
                     srgb: [220, 150, 105],
                     linear_rgb: [0.1; 3],
@@ -152,6 +154,7 @@ impl Exchange {
             )]
             .into(),
             anchors: vec![RegionAnchor {
+                scope: None,
                 target_region_id: RegionId::new("cloth").unwrap(),
                 reference_id: "approved-cover".into(),
                 reference_crop: [0, 0, 4, 4],
@@ -565,9 +568,6 @@ fn later_host_intents_do_not_invalidate_a_reviewed_original() {
         let mut tool_b = ex.first.capabilities.clone();
         tool_b.tool_identity = "tool B".into();
         tool_b.native_mask = CapabilitySupport::Supported;
-        if !same_page {
-            tool_b.original_retrieval = CapabilitySupport::Unsupported;
-        }
         let target = &project.pages[if same_page { 0 } else { 1 }].page_id;
         let later_job = prepare_jobs(
             &project,

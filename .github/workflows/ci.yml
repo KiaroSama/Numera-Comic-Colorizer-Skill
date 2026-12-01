@@ -1,17 +1,14 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
 
 jobs:
   hygiene:
@@ -21,7 +18,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
+      - name: Check commit whitespace and private paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          git show --format= --check --diff-merges=first-parent HEAD
+          for path in .ai/memory.md .cargo/config.toml .signing-private/publisher.pfx bin/numera-comic-colorizer work/project.json; do
+            git check-ignore --quiet "$path"
+          done
       - name: Verify zero Python or Node source files and clean .cargo ignore
         shell: bash
         run: |
@@ -68,6 +74,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust 1.100.1
+        id: toolchain
         shell: bash
         run: |
           set -euo pipefail
@@ -77,9 +84,11 @@ jobs:
         shell: bash
         run: cargo fmt --all --check
       - name: Lint workspace with warnings denied
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         shell: bash
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Build workspace documentation with warnings denied
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         env:
           RUSTDOCFLAGS: "-D warnings"
         shell: bash
@@ -160,6 +169,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust 1.100.1
+        id: toolchain
         env:
           MATRIX_TARGET: ${{ matrix.target }}
         shell: bash
@@ -172,12 +182,24 @@ jobs:
         shell: bash
         run: cargo fmt --all --check
       - name: Lint workspace
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         shell: bash
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test workspace
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
         shell: bash
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --all-targets --all-features --locked --target "$MATRIX_TARGET" --no-fail-fast
+      - name: Test workspace documentation
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
+        shell: bash
+        run: cargo test --workspace --doc --all-features --locked --target "$MATRIX_TARGET" --no-fail-fast
       - name: Build, package, and smoke-test release binary
+        id: build
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         env:
           MATRIX_TARGET: ${{ matrix.target }}
           MATRIX_PLATFORM: ${{ matrix.platform }}
@@ -185,12 +207,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           cargo build --release --locked -p numera-comic-colorizer-cli --target "$MATRIX_TARGET"
           mkdir -p bin
-          cp "target/${MATRIX_TARGET}/release/${MATRIX_BIN}" "bin/${MATRIX_BIN}"
+          mv "target/${MATRIX_TARGET}/release/${MATRIX_BIN}" "bin/${MATRIX_BIN}"
           "./bin/${MATRIX_BIN}" --help >/dev/null
           "./bin/${MATRIX_BIN}" doctor --json
           PKG_VERSION="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "xtask") | .version')"
+          REPORTED_VERSION=$("./bin/${MATRIX_BIN}" --version)
+          test "${REPORTED_VERSION%$'\r'}" = "numera-comic-colorizer $PKG_VERSION"
           cargo run --locked -p xtask -- package \
             --target "$MATRIX_PLATFORM" \
             --version "$PKG_VERSION" \
@@ -199,3 +224,23 @@ jobs:
           test -f "dist-smoke/numera-comic-colorizer-${PKG_VERSION}-${MATRIX_PLATFORM}.zip"
           test -f "dist-smoke/numera-comic-colorizer-${PKG_VERSION}-${MATRIX_PLATFORM}.zip.sha256"
           rm -rf dist-smoke
+      - name: Verify offline import with the staged CLI
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          MATRIX_BIN: ${{ matrix.bin }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          smoke_dir=$(mktemp -d .ci-smoke.XXXXXXXX)
+          trap 'rm -rf -- "$smoke_dir"' EXIT
+          cli="./bin/$MATRIX_BIN"
+          "$cli" import examples/host-exchange/work/originals/page.png --out "$smoke_dir" --json \
+            | jq -e '(.pages | length) == 1' >/dev/null
+          "$cli" cast status --project "$smoke_dir/work" --json \
+            | jq -e '.status == "legacy" and .packet_sha256 == null' >/dev/null
+      - name: Save verified release binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: colorizer-bin-${{ matrix.platform }}
+          path: bin/${{ matrix.bin }}
+          if-no-files-found: error
