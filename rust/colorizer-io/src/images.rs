@@ -184,8 +184,9 @@ fn valid_icc_tag_table(profile: &[u8]) -> bool {
         return false;
     };
     let table_end = 132 + table_size;
+    let (entries, _) = table.as_chunks::<12>();
     count != 0
-        && table.chunks_exact(12).all(|entry| {
+        && entries.iter().all(|entry| {
             let offset = u32::from_be_bytes([entry[4], entry[5], entry[6], entry[7]]) as usize;
             let size = u32::from_be_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
             offset >= table_end
