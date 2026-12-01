@@ -1,13 +1,14 @@
-use colorizer_io::{
-    ExportFormat, ExportQuality, ExportSpec, ImportOptions, InputSpec, export_project,
-    import_project, verify_package,
+use super::encode_fixture;
+use crate::{
+    ExportFormat, ExportQuality, ExportSpec, ImportOptions, InputSpec, import_project,
+    verify_package,
 };
 use colorizer_ir::{PageClassification, WorkRoot};
 use image::{DynamicImage, ImageBuffer, ImageEncoder, Rgba, codecs::png::PngEncoder};
 use lopdf::{Document, Object, ObjectId, Stream};
 use std::{fs, path::Path};
 
-const ICC: &[u8] = include_bytes!("fixtures/sRGB-v4.icc");
+const ICC: &[u8] = include_bytes!("../fixtures/sRGB-v4.icc");
 
 fn write_opening(path: &Path, profile: Option<&[u8]>) {
     let image = DynamicImage::ImageRgba16(ImageBuffer::from_fn(16, 16, |x, y| {
@@ -79,7 +80,7 @@ fn mixed_pdf_preserves_the_original_profile_only_for_unchanged_color() {
     ] {
         let lossless = quality == ExportQuality::Lossless;
         let path = temp.path().join(format!("{name}.pdf"));
-        export_project(
+        encode_fixture(
             &project,
             &root,
             &ExportSpec {
@@ -190,7 +191,7 @@ fn blocked_icc_publication(profile: &[u8]) -> String {
     )
     .unwrap();
     let output = temp.path().join("blocked.pdf");
-    let error = export_project(
+    let error = encode_fixture(
         &project,
         &root,
         &ExportSpec::new(ExportFormat::Pdf, &output),

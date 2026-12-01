@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 colorizer-ir.workspace = true
+colorizer-review.workspace = true
 flate2.workspace = true
 hayro.workspace = true
 image.workspace = true
@@ -19,6 +20,9 @@ serde.workspace = true
 tempfile.workspace = true
 tiff.workspace = true
 zip.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs"] }
 
 [lints]
 workspace = true

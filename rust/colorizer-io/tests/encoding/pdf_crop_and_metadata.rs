@@ -1,10 +1,8 @@
-#[path = "support/rar.rs"]
+#[path = "../support/rar.rs"]
 mod rar;
 
-use colorizer_io::{
-    ExportFormat, ExportSpec, ImportOptions, InputSpec, export_project, import_project,
-    verify_package,
-};
+use super::encode_fixture;
+use crate::{ExportFormat, ExportSpec, ImportOptions, InputSpec, import_project, verify_package};
 use colorizer_ir::{
     ColorizerError, PDF_GEOMETRY_VERSION, Project, WorkRoot, commit_project, load_project,
 };
@@ -101,7 +99,7 @@ fn cropped_pdf_round_trip_keeps_size_and_corner() {
         let source = import_pdf(&input, dpi, &root);
         let output = temp.path().join(format!("output-{i}.pdf"));
         let report =
-            export_project(&source, &root, &ExportSpec::new(ExportFormat::Pdf, &output)).unwrap();
+            encode_fixture(&source, &root, &ExportSpec::new(ExportFormat::Pdf, &output)).unwrap();
         assert!(report.lossless_verified);
         let again = WorkRoot::create(temp.path().join(format!("again-{i}"))).unwrap();
         let copy = import_pdf(&output, dpi, &again);
@@ -150,7 +148,7 @@ fn pdf_verifier_rejects_changed_crop_or_scale_with_same_image() {
     source_pdf(&input, (0.0, 0.0), 0, true, true);
     let project = import_pdf(&input, 144.0, &root);
     let output = temp.path().join("output.pdf");
-    export_project(
+    encode_fixture(
         &project,
         &root,
         &ExportSpec::new(ExportFormat::Pdf, &output),
@@ -225,7 +223,7 @@ fn legacy_cropped_pdf_refuses_export_and_package_verification() {
         let stretched = temp.path().join(format!("stretched-{inherited}.pdf"));
         // Recreate the old placement: the cropped raster fills the entire media box.
         pre_fix.pages[0].pdf_transform.as_mut().unwrap().crop_box = None;
-        export_project(
+        encode_fixture(
             &pre_fix,
             &root,
             &ExportSpec::new(ExportFormat::Pdf, &stretched),
@@ -235,7 +233,7 @@ fn legacy_cropped_pdf_refuses_export_and_package_verification() {
         let output = temp.path().join(format!("blocked-{inherited}.pdf"));
         let spec = ExportSpec::new(ExportFormat::Pdf, &output);
         assert_legacy_pdf_reimport(
-            export_project(&legacy, &root, &spec).unwrap_err(),
+            encode_fixture(&legacy, &root, &spec).unwrap_err(),
             "/CropBox",
         );
         assert!(!output.exists());
@@ -256,7 +254,7 @@ fn legacy_uncropped_pdf_exports_and_verifies_losslessly() {
     let legacy = save_legacy_pdf_project(&root, project);
     let output = temp.path().join("output.pdf");
     let spec = ExportSpec::new(ExportFormat::Pdf, &output);
-    let exported = export_project(&legacy, &root, &spec).unwrap();
+    let exported = encode_fixture(&legacy, &root, &spec).unwrap();
     let verified = verify_package(&legacy, &root, &output).unwrap();
     assert!(exported.lossless_verified);
     assert!(verified.lossless_verified);
@@ -272,7 +270,7 @@ fn unversioned_pdf_with_recorded_crop_requires_matching_geometry() {
     let legacy = save_legacy_pdf_project(&root, project);
     let output = temp.path().join("output.pdf");
     let spec = ExportSpec::new(ExportFormat::Pdf, &output);
-    let exported = export_project(&legacy, &root, &spec).unwrap();
+    let exported = encode_fixture(&legacy, &root, &spec).unwrap();
     let verified = verify_package(&legacy, &root, &output).unwrap();
     assert!(exported.lossless_verified);
     assert!(verified.lossless_verified);
@@ -289,7 +287,7 @@ fn unversioned_pdf_with_recorded_crop_requires_matching_geometry() {
     for transform in [media, rotation, crop] {
         mismatch.pages[0].pdf_transform = Some(transform);
         let cause = "legacy PDF geometry mismatch";
-        let export_error = export_project(&mismatch, &root, &blocked).unwrap_err();
+        let export_error = encode_fixture(&mismatch, &root, &blocked).unwrap_err();
         let verify_error = verify_package(&mismatch, &root, &output).unwrap_err();
         assert_legacy_pdf_reimport(export_error, cause);
         assert_legacy_pdf_reimport(verify_error, cause);
@@ -304,7 +302,7 @@ fn legacy_pdf_missing_or_unreadable_original_requires_reimport() {
     source_pdf(&input, (0.0, 0.0), 0, false, false);
     let project = import_pdf(&input, 72.0, &root);
     let package = temp.path().join("package.pdf");
-    export_project(
+    encode_fixture(
         &project,
         &root,
         &ExportSpec::new(ExportFormat::Pdf, &package),
@@ -319,7 +317,7 @@ fn legacy_pdf_missing_or_unreadable_original_requires_reimport() {
         if replace_with_directory {
             fs::create_dir(&original).unwrap();
         }
-        assert_legacy_pdf_reimport(export_project(&legacy, &root, &spec).unwrap_err(), cause);
+        assert_legacy_pdf_reimport(encode_fixture(&legacy, &root, &spec).unwrap_err(), cause);
         assert_legacy_pdf_reimport(verify_package(&legacy, &root, &package).unwrap_err(), cause);
     }
 }
@@ -379,7 +377,7 @@ fn comic_info_round_trip_with_reading_direction() {
             &project.source_spec
         );
         let output = temp.path().join(format!("output-{i}.cbz"));
-        export_project(
+        encode_fixture(
             &project,
             &root,
             &ExportSpec::new(ExportFormat::Cbz, &output),
@@ -444,7 +442,7 @@ fn explicit_direction_wins_and_tampered_comic_info_fails_verification() {
     );
 
     let output = temp.path().join("output.cbz");
-    export_project(
+    encode_fixture(
         &project,
         &root,
         &ExportSpec::new(ExportFormat::Cbz, &output),

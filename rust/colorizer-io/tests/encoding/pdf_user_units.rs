@@ -1,7 +1,5 @@
-use colorizer_io::{
-    ExportFormat, ExportSpec, ImportOptions, InputSpec, export_project, import_project,
-    verify_package,
-};
+use super::encode_fixture;
+use crate::{ExportFormat, ExportSpec, ImportOptions, InputSpec, import_project, verify_package};
 use colorizer_ir::{ColorizerError, PDF_GEOMETRY_VERSION, WorkRoot};
 use lopdf::{Document, Object};
 use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref};
@@ -200,7 +198,7 @@ fn per_page_pdf_user_units_preserve_physical_size_crop_and_rotation() {
         let output = temp.path().join(format!("output-{case}.pdf"));
         let spec = ExportSpec::new(ExportFormat::Pdf, &output);
         assert!(
-            export_project(&project, &root, &spec)
+            encode_fixture(&project, &root, &spec)
                 .unwrap()
                 .lossless_verified
         );
@@ -277,7 +275,7 @@ fn legacy_pdf_user_units_cannot_be_exported_or_verified_with_unscaled_geometry()
     let mut project =
         import_project(&InputSpec::Pdf(input), &ImportOptions::default(), &root).unwrap();
     let output = temp.path().join("approved.pdf");
-    export_project(
+    encode_fixture(
         &project,
         &root,
         &ExportSpec::new(ExportFormat::Pdf, &output),
@@ -289,7 +287,7 @@ fn legacy_pdf_user_units_cannot_be_exported_or_verified_with_unscaled_geometry()
     geometry.crop_box = Some([0.0, 36.0, 72.0, 144.0]);
     let blocked = temp.path().join("blocked.pdf");
     for error in [
-        export_project(
+        encode_fixture(
             &project,
             &root,
             &ExportSpec::new(ExportFormat::Pdf, &blocked),
@@ -318,7 +316,7 @@ fn version_two_pdf_projects_with_default_units_keep_exporting() {
     let output = temp.path().join("legacy-compatible.pdf");
     let spec = ExportSpec::new(ExportFormat::Pdf, &output);
     assert!(
-        export_project(&project, &root, &spec)
+        encode_fixture(&project, &root, &spec)
             .unwrap()
             .lossless_verified
     );

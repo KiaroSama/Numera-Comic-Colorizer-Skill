@@ -1,4 +1,7 @@
-use colorizer_ir::{ColorizerResult, Project, PublicationGate, WorkRoot, WorkspaceLock};
+use colorizer_ir::{
+    ColorizerError, ColorizerResult, Project, PublicationGate, Sha256Digest, WorkRoot,
+    WorkspaceLock, cast, load_project_unlocked,
+};
 
 use crate::{QaPolicy, ledger, qa};
 
@@ -14,6 +17,63 @@ pub fn publication_gate_with_lock(
     lock: &WorkspaceLock,
 ) -> ColorizerResult<PublicationGate> {
     root.validate_lock(lock)?;
+    Ok(assess(project, root)?.0)
+}
+
+/// Keeps the same workspace locked from the initial review check through publication.
+pub struct PublicationApproval<'a> {
+    root: &'a WorkRoot,
+    lock: WorkspaceLock,
+    project: Project,
+    cast: Option<Sha256Digest>,
+    ledger: Sha256Digest,
+}
+
+impl<'a> PublicationApproval<'a> {
+    pub fn acquire(root: &'a WorkRoot, expected: Option<&Project>) -> ColorizerResult<Self> {
+        let lock = root.lock()?;
+        let project = load_project_unlocked(root)?;
+        if expected.is_some_and(|snapshot| snapshot != &project) {
+            return Err(ColorizerError::Conflict(
+                "export project differs from the committed workspace".into(),
+            ));
+        }
+        let cast = cast::require_approval(root, &project)?;
+        let (gate, digest) = assess(&project, root)?;
+        let ledger = digest.filter(|_| gate.allowed).ok_or_else(|| {
+            ColorizerError::Conflict(format!("publication blocked: {}", gate.blockers.join("; ")))
+        })?;
+        Ok(Self {
+            root,
+            lock,
+            project,
+            cast,
+            ledger,
+        })
+    }
+
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+
+    pub fn check_current(&self) -> ColorizerResult<()> {
+        self.root.validate_lock(&self.lock)?;
+        if load_project_unlocked(self.root)? != self.project
+            || cast::require_approval(self.root, &self.project)? != self.cast
+            || ledger::verify_ledger(&self.project, self.root)?.ledger_sha256 != self.ledger
+        {
+            return Err(ColorizerError::Conflict(
+                "publication approval changed during export".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn assess(
+    project: &Project,
+    root: &WorkRoot,
+) -> ColorizerResult<(PublicationGate, Option<Sha256Digest>)> {
     project.validate()?;
     let policy = QaPolicy::builtin()?;
     let mut blockers = Vec::new();
@@ -40,11 +100,18 @@ pub fn publication_gate_with_lock(
             Ok(_) => (),
         }
     }
-    if let Err(error) = ledger::verify_ledger(project, root) {
-        blockers.push(format!("visual review is not current: {error}"));
-    }
-    Ok(PublicationGate {
-        allowed: blockers.is_empty(),
-        blockers,
-    })
+    let digest = match ledger::verify_ledger(project, root) {
+        Ok(receipt) => Some(receipt.ledger_sha256),
+        Err(error) => {
+            blockers.push(format!("visual review is not current: {error}"));
+            None
+        }
+    };
+    Ok((
+        PublicationGate {
+            allowed: blockers.is_empty(),
+            blockers,
+        },
+        digest,
+    ))
 }

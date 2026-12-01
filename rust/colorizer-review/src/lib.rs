@@ -13,7 +13,7 @@ pub use evidence::{
     RegionEvidence, RenderEvidence, RequiredRegion, build_render_evidence, layer_digest,
     mask_digest, scene_region_color, write_region_evidence, write_render_evidence,
 };
-pub use gate::{publication_gate, publication_gate_with_lock};
+pub use gate::{PublicationApproval, publication_gate, publication_gate_with_lock};
 pub use ledger::{
     ReviewPass, load_ledger, record_review, record_review_with_lock, review_entry, review_receipt,
     review_receipt_with_lock, verify_review,
