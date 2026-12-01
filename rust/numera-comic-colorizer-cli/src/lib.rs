@@ -16,6 +16,7 @@ mod cmd_workflow;
 mod files;
 mod logging;
 mod material_bindings;
+mod reviewed_uncertainty;
 
 use cli::{Batch, Cli, Command, Jobs, Masks, Palette, Qa, References, Repair};
 use colorizer_ir::{ColorizerResult, LogLevel};

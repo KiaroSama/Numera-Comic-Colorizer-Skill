@@ -25,15 +25,18 @@ const ARGS: [&str; 12] = [
 
 #[test]
 fn spread_uses_both_registrations_and_preserves_each_editions_marks() {
-    let scratch = tempfile::tempdir().unwrap();
+    let (scratch, target_input) = support::chapter().unwrap();
     let dir = scratch.path();
     let mut target = RgbaImage::from_pixel(12, 6, Rgba([232, 232, 232, 255]));
     target.put_pixel(2, 2, Rgba([12, 12, 12, 255]));
     let mut donor = RgbaImage::from_pixel(12, 6, Rgba([240, 240, 240, 255]));
     donor.put_pixel(9, 3, Rgba([0, 0, 0, 255]));
-    for (name, img) in [("target", &target), ("donor", &donor)] {
-        let input = dir.join(format!("input-{name}"));
-        fs::create_dir(&input).unwrap();
+    let donor_input = dir.join("input-donor");
+    fs::create_dir(&donor_input).unwrap();
+    for (name, img, input) in [
+        ("target", &target, &target_input),
+        ("donor", &donor, &donor_input),
+    ] {
         img.save(input.join("page.png")).unwrap();
         ok(dir, ["import", input.to_str().unwrap(), "--out", name]);
     }

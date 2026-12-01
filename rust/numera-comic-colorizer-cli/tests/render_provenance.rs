@@ -491,3 +491,6 @@ fn unrelated_palette_revision_preserves_older_host_render_for_unaffected_page() 
     assert_eq!(fs::read(render).unwrap(), rendered);
     assert_eq!(fs::read(evidence_path(&f, job)).unwrap(), evidence);
 }
+
+#[path = "support/projected_host.rs"]
+mod projected_host;
