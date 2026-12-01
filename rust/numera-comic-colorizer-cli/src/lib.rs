@@ -6,6 +6,7 @@ mod cmd_cast;
 mod cmd_compose;
 mod cmd_core;
 mod cmd_export;
+mod cmd_guide;
 mod cmd_install;
 mod cmd_mask_tools;
 mod cmd_masks;
@@ -24,6 +25,9 @@ use std::path::Path;
 fn workspace(command: &Command) -> Option<&Path> {
     match command {
         Command::Cast { action } => Some(action.project()),
+        Command::Guide {
+            action: cli::Guide::Project { project, .. },
+        } => Some(project),
         Command::Plan { project, .. }
         | Command::Compose { project, .. }
         | Command::Recolor { project, .. }
@@ -101,6 +105,7 @@ pub fn run(cli: Cli) -> ColorizerResult<Value> {
 fn execute(command: Command) -> ColorizerResult<Value> {
     match command {
         Command::Doctor => cmd_core::doctor(),
+        Command::Guide { action } => cmd_guide::run(action),
         Command::Import {
             input,
             out,
