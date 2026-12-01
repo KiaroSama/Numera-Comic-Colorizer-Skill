@@ -1,0 +1,469 @@
+use crate::{
+    cmd_mask_tools::checked_regions,
+    cmd_masks::{load, write_region_map},
+    files::*,
+};
+use colorcore_rs::{CanonicalImage, ComposeOptions, MaskBuffers, relative_luminance};
+use colorizer_ir::*;
+use colorizer_review::{RegionEvidence, RequiredRegion, write_region_evidence};
+use image::{ColorType, GrayImage, RgbaImage};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::{Cursor, Read},
+    path::Path,
+};
+
+const MAX_SAMPLES: usize = 64;
+const MAX_PER_REGION: usize = 8;
+const MAX_RGB_DISTANCE: u16 = 442;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    schema_version: u32,
+    project_id: String,
+    page_id: PageId,
+    source_sha256: Sha256Digest,
+    prior_mask_sha256: Sha256Digest,
+    palette_sha256: Sha256Digest,
+    cast_approval_sha256: Option<Sha256Digest>,
+    guide_request_sha256: Sha256Digest,
+    guide_receipt_sha256: Sha256Digest,
+    reviewer: String,
+    reason: String,
+    #[serde(default)]
+    leave_unmatched_uncolored: bool,
+    samples: Vec<Sample>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Sample {
+    region_label: u16,
+    xy: [u32; 2],
+    max_rgb_distance: u16,
+    swatch: Option<Swatch>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Swatch {
+    character_id: String,
+    state_id: String,
+    swatch_key: String,
+}
+
+#[derive(Deserialize)]
+struct ProjectionReceipt {
+    schema_version: u32,
+    method: String,
+    page_id: PageId,
+    source_sha256: Sha256Digest,
+    mask_sha256: Option<Sha256Digest>,
+    request_sha256: Sha256Digest,
+    width: u32,
+    height: u32,
+    candidate_relpath: RelativeWorkPath,
+    support_relpath: RelativeWorkPath,
+    candidate_sha256: Sha256Digest,
+    support_sha256: Sha256Digest,
+}
+
+#[derive(Serialize)]
+struct Selection {
+    label: u16,
+    guide_srgb: [u8; 3],
+    output_srgb: [u8; 3],
+    pixel_count: u64,
+}
+
+struct Guide {
+    pixels: RgbaImage,
+    support: GrayImage,
+    source: CanonicalImage,
+    ink_floor: f32,
+}
+
+impl Guide {
+    fn sample(&self, masks: &MaskBuffers, index: usize) -> Option<[u8; 3]> {
+        if masks.protected(index) || masks.a[index] == 0 || self.support.as_raw()[index] == 0 {
+            return None;
+        }
+        let [r, g, b, alpha] = self.pixels.as_raw().as_chunks::<4>().0[index];
+        let source = self.source.pixel_bytes(index);
+        let visible = match self.source.bit_depth() {
+            colorcore_rs::BitDepth::Rgba8 => source[3] != 0,
+            colorcore_rs::BitDepth::Rgba16 => source[6] != 0 || source[7] != 0,
+        };
+        (alpha != 0
+            && visible
+            && relative_luminance(self.source.linear_rgb(index)) > self.ink_floor)
+            .then_some([r, g, b])
+    }
+}
+
+fn verified_bytes(
+    path: &Path,
+    expected: &Sha256Digest,
+    limit: u64,
+    name: &str,
+) -> ColorizerResult<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(ColorizerError::BudgetExhausted(name.into()));
+    }
+    if Sha256Digest::from_bytes(&bytes) != *expected {
+        return Err(ColorizerError::DigestMismatch(name.into()));
+    }
+    Ok(bytes)
+}
+
+fn read_projection(
+    root: &WorkRoot,
+    page: &Page,
+    input: &Manifest,
+    current: &MaskSet,
+) -> ColorizerResult<(ProjectionReceipt, Guide)> {
+    let directory = format!("guides/{}", input.guide_request_sha256);
+    let receipt_bytes = verified_bytes(
+        &path(root, format!("{directory}/receipt.json"))?,
+        &input.guide_receipt_sha256,
+        64 * 1024,
+        "projected guide receipt",
+    )?;
+    let receipt: ProjectionReceipt = serde_json::from_slice(&receipt_bytes)?;
+    if receipt.schema_version != SCHEMA_VERSION
+        || receipt.method != "source-chroma-v1"
+        || receipt.page_id != page.page_id
+        || receipt.source_sha256 != page.canonical_sha256
+        || receipt.mask_sha256.as_ref() != Some(&current.mask_sha256)
+        || receipt.request_sha256 != input.guide_request_sha256
+        || (receipt.width, receipt.height) != (page.width, page.height)
+        || receipt.candidate_relpath.as_str() != format!("{directory}/candidate.png")
+        || receipt.support_relpath.as_str() != format!("{directory}/support.png")
+    {
+        return Err(invalid(
+            "projected guide is stale or belongs to a different source",
+        ));
+    }
+    let png = |relative: &RelativeWorkPath, hash: &Sha256Digest, color: ColorType| {
+        let n = u64::from(page.width) * u64::from(page.height);
+        let limit = n * (u64::from(color.bytes_per_pixel()) + 1) + 1024 * 1024;
+        let bytes = verified_bytes(&root.resolve(relative)?, hash, limit, "projected guide PNG")?;
+        let mut reader =
+            image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(page.width);
+        limits.max_image_height = Some(page.height);
+        reader.limits(limits);
+        let image = reader
+            .decode()
+            .map_err(|error| invalid(error.to_string()))?;
+        if (image.width(), image.height()) != (page.width, page.height) || image.color() != color {
+            return Err(invalid(
+                "projected guide PNG geometry or sample layout changed",
+            ));
+        }
+        Ok(image)
+    };
+    let color = if page.bit_depth > 8 {
+        ColorType::Rgba16
+    } else {
+        ColorType::Rgba8
+    };
+    let pixels = png(&receipt.candidate_relpath, &receipt.candidate_sha256, color)?.into_rgba8();
+    let support = png(
+        &receipt.support_relpath,
+        &receipt.support_sha256,
+        ColorType::L8,
+    )?
+    .into_luma8();
+    if support
+        .as_raw()
+        .iter()
+        .any(|&value| value != 0 && value != 255)
+    {
+        return Err(invalid("projected guide support must be binary"));
+    }
+    Ok((
+        receipt,
+        Guide {
+            pixels,
+            support,
+            source: canonical(source(root, page)?, page.bit_depth)?,
+            ink_floor: ComposeOptions::default().preserve_black_ink_threshold,
+        },
+    ))
+}
+
+fn sample_color(
+    sample: &Sample,
+    parent: &RequiredRegion,
+    guide: [u8; 3],
+    bible: &ColorBible,
+    managed: bool,
+) -> ColorizerResult<[u8; 3]> {
+    let existing_identity = (&parent.character_id, &parent.state_id, &parent.swatch_key);
+    match (&sample.swatch, existing_identity) {
+        (None, (None, None, None)) if !managed => Ok(guide),
+        (Some(swatch), (character, state, _))
+            if character
+                .as_ref()
+                .is_none_or(|id| id == &swatch.character_id)
+                && state.as_ref().is_none_or(|id| id == &swatch.state_id) =>
+        {
+            bible
+                .characters
+                .iter()
+                .find(|row| {
+                    row.character_id == swatch.character_id && row.state_id == swatch.state_id
+                })
+                .and_then(|row| row.swatches.get(&swatch.swatch_key))
+                .filter(|swatch| swatch.status == ReviewStatus::Approved)
+                .map(|swatch| swatch.srgb)
+                .ok_or_else(|| invalid("guide sample references an unapproved swatch"))
+        }
+        _ => Err(invalid(
+            "guide sample requires an approved swatch for the existing appearance",
+        )),
+    }
+}
+
+fn rgb_distance(left: [u8; 3], right: [u8; 3]) -> u32 {
+    left.into_iter()
+        .zip(right)
+        .map(|(l, r)| u32::from(l.abs_diff(r)).pow(2))
+        .sum()
+}
+
+fn label_regions(
+    input: &Manifest,
+    guide: &Guide,
+    bible: &ColorBible,
+    masks: &mut MaskBuffers,
+    old: &BTreeMap<u16, &RequiredRegion>,
+    managed: bool,
+) -> ColorizerResult<Vec<Selection>> {
+    let mut labels = (1..=u16::MAX).filter(|label| !old.contains_key(label));
+    let mut parents: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
+    let mut colors = BTreeSet::new();
+    let mut selections = Vec::with_capacity(input.samples.len());
+    let width = masks.width as usize;
+    for (number, sample) in input.samples.iter().enumerate() {
+        let [x, y] = sample.xy;
+        let label = sample.region_label;
+        let parent = old
+            .get(&label)
+            .ok_or_else(|| invalid("guide sample names an unknown native region"))?;
+        if x >= masks.width || y >= masks.height || sample.max_rgb_distance > MAX_RGB_DISTANCE {
+            return Err(invalid(
+                "guide sample coordinates or RGB distance is out of range",
+            ));
+        }
+        let index = y as usize * width + x as usize;
+        let guide_srgb = guide
+            .sample(masks, index)
+            .filter(|_| masks.r[index] == label)
+            .ok_or_else(|| invalid("guide sample is outside supported, editable source artwork"))?;
+        let samples = parents.entry(label).or_default();
+        if samples.len() == MAX_PER_REGION || !colors.insert((label, guide_srgb)) {
+            return Err(invalid("too many or duplicate guide colors in one region"));
+        }
+        samples.push(number);
+        selections.push(Selection {
+            label: labels
+                .next()
+                .ok_or_else(|| ColorizerError::BudgetExhausted("native region labels".into()))?,
+            guide_srgb,
+            output_srgb: sample_color(sample, parent, guide_srgb, bible, managed)?,
+            pixel_count: 0,
+        });
+    }
+    for index in 0..masks.r.len() {
+        let Some(samples) = parents.get(&masks.r[index]) else {
+            continue;
+        };
+        let Some(color) = guide.sample(masks, index) else {
+            continue;
+        };
+        let closest = samples
+            .iter()
+            .copied()
+            .filter_map(|number| {
+                let distance = rgb_distance(color, selections[number].guide_srgb);
+                (distance <= u32::from(input.samples[number].max_rgb_distance).pow(2))
+                    .then_some((distance, number))
+            })
+            .min();
+        if let Some((_, number)) = closest {
+            let selection = &mut selections[number];
+            masks.r[index] = selection.label;
+            selection.pixel_count += 1;
+        }
+    }
+    Ok(selections)
+}
+
+pub(crate) fn run(
+    root: &WorkRoot,
+    lock: &WorkspaceLock,
+    project: &mut Project,
+    page_id: &str,
+    manifest: &Path,
+) -> ColorizerResult<Value> {
+    let input: Manifest = read(manifest)?;
+    if input.schema_version != SCHEMA_VERSION
+        || input.samples.is_empty()
+        || input.samples.len() > MAX_SAMPLES
+        || input.reviewer.trim().is_empty()
+        || input.reviewer.len() > 256
+        || input.reason.trim().is_empty()
+        || input.reason.len() > 4096
+    {
+        return Err(invalid(
+            "guide colors require a bounded sample list, reviewer and reason",
+        ));
+    }
+    let index = project
+        .pages
+        .iter()
+        .position(|page| page.page_id.as_str() == page_id)
+        .ok_or_else(|| invalid("unknown page ID"))?;
+    let page = &project.pages[index];
+    let (current, mut masks, previous) = load(root, page)?;
+    if input.project_id != project.project_id
+        || input.page_id != page.page_id
+        || input.source_sha256 != page.canonical_sha256
+        || input.prior_mask_sha256 != current.mask_sha256
+    {
+        return Err(invalid(
+            "guide color manifest has stale source or mask identity",
+        ));
+    }
+    let bible: ColorBible = read(&path(root, "color-bible.json")?)?;
+    if bible.schema_version != SCHEMA_VERSION
+        || !bible.locked
+        || Some(bible.revision) != project.color_bible_rev
+        || bible.content_sha256 != input.palette_sha256
+        || bible.content_sha256
+            != Sha256Digest::from_bytes(&serde_json::to_vec(&(bible.revision, &bible.characters))?)
+    {
+        return Err(invalid(
+            "guide colors require the current digest-verified locked palette",
+        ));
+    }
+    if bible
+        .characters
+        .iter()
+        .flat_map(|row| &row.anchors)
+        .any(|anchor| {
+            anchor
+                .scope
+                .as_ref()
+                .is_some_and(|scope| scope.page_id == page.page_id)
+        })
+    {
+        return Err(invalid(
+            "guide colors cannot replace a revision with source-scoped palette anchors",
+        ));
+    }
+    let approved = cast::approved_cast(root, project)?;
+    if approved.as_ref().map(cast::ApprovedCast::packet_sha256)
+        != input.cast_approval_sha256.as_ref()
+    {
+        return Err(invalid("guide color manifest has stale cast approval"));
+    }
+    if let Some(cast) = &approved {
+        cast.validate_palette(&bible)?;
+    }
+
+    let (projection, guide) = read_projection(root, page, &input, &current)?;
+    let old = checked_regions(&previous, &colorizer_vision::region_census(&masks)?)?;
+    let selections = label_regions(&input, &guide, &bible, &mut masks, &old, approved.is_some())?;
+    let selected_parents: BTreeSet<_> = input
+        .samples
+        .iter()
+        .map(|sample| sample.region_label)
+        .collect();
+    let selected: BTreeMap<_, _> = selections
+        .iter()
+        .zip(&input.samples)
+        .map(|(selection, sample)| (selection.label, (selection, sample)))
+        .collect();
+    let mut rows = Vec::new();
+    for region in colorizer_vision::region_census(&masks)? {
+        let label = region.id;
+        let bounds = region.bounds;
+        let mut row = if let Some((selection, sample)) = selected.get(&label) {
+            RequiredRegion {
+                label,
+                bounds,
+                required: true,
+                resolved: true,
+                character_id: sample.swatch.as_ref().map(|s| s.character_id.clone()),
+                state_id: sample.swatch.as_ref().map(|s| s.state_id.clone()),
+                swatch_key: sample.swatch.as_ref().map(|s| s.swatch_key.clone()),
+                srgb: Some(selection.output_srgb),
+            }
+        } else {
+            let mut row = old[&label].clone();
+            if selected_parents.contains(&label) && !row.resolved && input.leave_unmatched_uncolored
+            {
+                row.required = false;
+            }
+            row
+        };
+        row.bounds = bounds;
+        rows.push(row);
+    }
+    let id = page.page_id.clone();
+    let revision = current
+        .revision
+        .checked_add(1)
+        .ok_or_else(|| ColorizerError::BudgetExhausted("mask revisions".into()))?;
+    let mask_path = format!("masks/{id}.json");
+    let receipt_path = format!("masks/{id}-{revision}.guide-colors.json");
+    let paths = [
+        RelativeWorkPath::new(&mask_path)?,
+        RelativeWorkPath::new(format!("masks/{id}.regions.json"))?,
+        RelativeWorkPath::new(format!("regions/{id}.json"))?,
+        RelativeWorkPath::new(&receipt_path)?,
+    ];
+    with_mask_artifact_transaction(root, lock, &paths, &[(id.clone(), revision)], || {
+        let (next, _, map) = colorizer_vision::apply_mask_revision(
+            &mut project.pages[index],
+            &current,
+            masks,
+            root,
+        )?;
+        let evidence = RegionEvidence {
+            schema_version: SCHEMA_VERSION,
+            page_id: id,
+            mask_rev: next.revision,
+            mask_sha256: Some(next.mask_sha256.clone()),
+            regions: rows,
+            findings: map.findings.clone(),
+            bubble_bounds: previous.bubble_bounds,
+            text_bounds: previous.text_bounds,
+        };
+        let receipt = json!({
+            "schema_version":SCHEMA_VERSION,"review":input,
+            "mask_rev":next.revision,"mask_sha256":next.mask_sha256,
+            "candidate_sha256":projection.candidate_sha256,"support_sha256":projection.support_sha256,
+            "samples":selections,
+        });
+        json(root, mask_path, &next)?;
+        write_region_evidence(root, &evidence)?;
+        write_region_map(root, &next, &map)?;
+        json(root, &receipt_path, &receipt)?;
+        project.status = ProjectStatus::InProgress;
+        commit_project_with_lock(root, project, lock)?;
+        Ok(
+            json!({"masks":next,"regions":evidence,"receipt_relpath":receipt_path,"receipt":receipt}),
+        )
+    })
+}

@@ -61,3 +61,18 @@ The manifest contains the page dimensions, source digest, mask and palette revis
 For a consumer that benefits from several hints across a large region, pass `--spacing <PIXELS>`, for example `--spacing 96`. The spacing must be a positive integer in source pixels. The command keeps each region’s default point first, then adds eligible grid points in reading order with clearance of at least two pixels. The grid steps are at least the requested spacing. Each region can emit up to 12 points in total. Small or narrow regions can still return only the default point. A consumer operating at a different resolution must map the hinted coordinates with the same transform as the source image.
 
 Coverage counts include all positive-A pixels above that ink threshold, the subset belonging to hinted regions, and the remainder. Each region contributes its pixel count once, even when it emits several points. The per-point `active_pixels` field describes the whole region. These counts measure the areas represented by sparse hints. They do not predict output quality. The deterministic image-geometry passes run on CPU. The existing compositor still selects its configured GPU or CPU backend.
+
+## Apply reviewed guide colors
+
+Build or revise the target page's masks, lock its palette, then project a guide onto that edition's canonical page. Review the projected candidate and its support at native resolution. Use the same mask revision for the projection and the color request.
+
+```powershell
+numera-comic-colorizer masks guide-colors --project $project --page $page --manifest colors.json
+numera-comic-colorizer compose --project $project --mode region-flat
+```
+
+The JSON request requires `schema_version` (1), `project_id`, `page_id`, `source_sha256`, `prior_mask_sha256`, `palette_sha256` (the locked palette's `content_sha256`), `guide_request_sha256`, `guide_receipt_sha256`, `reviewer`, `reason` and `samples`. Where cast review is active, include the current `cast_approval_sha256`. Hash the exact projection receipt bytes. The command checks the receipt, both projected PNGs and the current source, mask and palette.
+
+Set each sample's numeric `region_label`, zero-based `xy` and `max_rgb_distance` (0–442). For example, take one sample in the face and another inside the iris when they share a label. The nearest eligible sample in the original label wins within its stated Euclidean sRGB distance. Exact ties use the first listed sample. State the locked `character_id`, `state_id` and `swatch_key` inside the sample's `swatch` object for managed-cast colors and when splitting an already bound region. The sampled color decides membership, and the locked swatch supplies its output color. With no cast workflow or parent identity, the reviewed sample may supply the RGB directly.
+
+The command changes region labels and their color evidence. Protection, uncertainty, editable and alpha planes are preserved. Pixels outside guide support, transparent source pixels and retained black ink receive no new color. By default, unmatched pixels retain their prior evidence. Set `leave_unmatched_uncolored` to `true` when you have reviewed the selected region and want its previously unresolved remainder to stay uncolored. Source-scoped palette anchors require rebinding with the existing palette workflow before changing the page's labels. The command reports the revised regions and a receipt with sample colors, pixel counts and digests.

@@ -156,7 +156,7 @@ pub(crate) fn hints(
     }))
 }
 
-fn checked_regions<'a>(
+pub(crate) fn checked_regions<'a>(
     evidence: &'a RegionEvidence,
     geometry: &[colorizer_vision::ArtRegion],
 ) -> ColorizerResult<BTreeMap<u16, &'a colorizer_review::RequiredRegion>> {
