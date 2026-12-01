@@ -56,6 +56,7 @@ impl MaskRevision {
                         | "-a.png"
                         | "-r.png"
                         | "-auto-p.png"
+                        | "-artwork.png"
                         | ".meta.json"
                 )
             )

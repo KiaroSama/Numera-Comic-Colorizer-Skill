@@ -56,6 +56,9 @@ impl Sha256Digest {
         Self(encode_hex(&Sha256::digest(bytes)))
     }
     pub fn from_file(path: impl AsRef<Path>) -> ColorizerResult<Self> {
+        Self::from_reader(File::open(path)?)
+    }
+    pub fn from_reader(mut input: impl io::Read) -> ColorizerResult<Self> {
         struct Sink(Sha256);
         impl Write for Sink {
             fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
@@ -67,7 +70,7 @@ impl Sha256Digest {
             }
         }
         let mut hash = Sink(Sha256::new());
-        io::copy(&mut File::open(path)?, &mut hash)?;
+        io::copy(&mut input, &mut hash)?;
         Ok(Self(encode_hex(&hash.0.finalize())))
     }
 }

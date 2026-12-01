@@ -12,6 +12,24 @@ Import stores `reading_direction` in `project.json`, keeps source order, and pre
 
 Supply `r` or `r_png` to retain semantic region labels, particularly when making pixels editable. `r_png` is 8-bit, so use an inline `r` array for region IDs above 255. To clear a false positive before review, set `allow_false_positive_removal: true` and supply `--reason` or a nonblank JSON `reason`. The correction can remove only untouched automatic protection. A prior label edit or correction leaves the remaining automatic pixels eligible. `masks build` still refuses to overwrite confirmed or manually added protection after a semantic-only edit. Use `masks revise`. If a legacy manual revision lacks `auto_p_relpath`, the tool cannot reconstruct its provenance.
 
+On a page dominated by blank paper, the ordinary protection check still measures editable coverage across the full page. After inspecting the source and tracing its subjects, add a `reviewed_artwork` object to the `masks revise` override to measure coverage against that artwork:
+
+```json
+{
+  "reviewed_artwork": {
+    "page_id": "p00001",
+    "source_sha256": "<canonical page SHA-256>",
+    "prior_mask_sha256": "<current mask SHA-256 from masks inspect>",
+    "reviewer": "artist-1",
+    "reason": "Four portraits are surrounded by unprinted paper.",
+    "mask_png": "subjects.png",
+    "mask_sha256": "<SHA-256 of subjects.png>"
+  }
+}
+```
+
+Trace the complete subjects, including their enclosed white detail, in a page-sized 8-bit grayscale PNG. Use 255 inside and 0 outside. Every editable pixel must lie inside the trace. Coverage counts all traced pixels and all source pixels except opaque, exactly white pixels connected to the page edge by four-neighbor steps. Only editable pixels with positive alpha on the remaining artwork earn coverage. The usual 20% threshold and all text, ink, and protected-pixel checks still apply. The inspection output preserves both the whole-page statistics and the reviewed counts. A later `masks revise` requires current evidence to use the scoped measurement again. A label-only region remap can retain the original review after verifying the source and all four protection and authorization planes. Its receipt identifies the preceding mask.
+
 `compose-v2` checks local shading at multiple scales and QA compares ink contrast against the allowed baseline. Visual review is still required for ambiguous art.
 
 ## Delivery compression

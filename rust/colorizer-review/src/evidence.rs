@@ -235,16 +235,16 @@ pub(crate) fn load_masks(root: &WorkRoot, page: &Page) -> ColorizerResult<(MaskS
     }
     let rasters = files::mask_buffers(root, &masks)?;
     let auto_p = files::auto_protection(root, page, &masks)?;
-    if colorizer_ir::mask_digest(
-        page,
-        masks.revision,
-        [&rasters.p, &rasters.e, &rasters.u, &rasters.a],
-        &rasters.r,
-        auto_p.as_deref(),
-    )? != masks.mask_sha256
-    {
-        return Err(ColorizerError::DigestMismatch("mask rasters".into()));
-    }
+    masks.verify_digest(
+        root,
+        colorizer_ir::mask_digest(
+            page,
+            masks.revision,
+            [&rasters.p, &rasters.e, &rasters.u, &rasters.a],
+            &rasters.r,
+            auto_p.as_deref(),
+        )?,
+    )?;
     let counts =
         [&rasters.p, &rasters.e, &rasters.u].map(|v| v.iter().filter(|&&b| b != 0).count() as u64);
     if masks.coverage.total_pixels != rasters.p.len() as u64
@@ -340,6 +340,18 @@ impl EditInputs {
                 .is_some_and(|hash| hash != &manifest.mask_sha256)
         {
             return Err(invalid("region map page or mask revision is stale"));
+        }
+        if let Some(coverage) = &manifest.reviewed_artwork
+            && !passthrough(page)
+            && coverage.editable_ratio() < colorizer_ir::DEFAULT_EDITABLE_COVERAGE_FLOOR
+            && !regions.findings.iter().any(|finding| {
+                finding.code == colorizer_ir::DefectCode::RegionUnresolved
+                    && finding.region_id.is_none()
+            })
+        {
+            return Err(invalid(
+                "reviewed artwork has insufficient active editable coverage",
+            ));
         }
         regions.validate(page)?;
         let layer: ColorLayer = json(&path(root, format!("layers/{}.json", page.page_id))?)?;
