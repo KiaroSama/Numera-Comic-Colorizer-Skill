@@ -1,7 +1,6 @@
 //! Register a host color field against the destination scan using reviewed panel landmarks.
 use crate::{BitDepth, CanonicalImage, CoreError, CoreResult};
 
-#[path = "guide_recovery.rs"]
 mod recovery;
 
 pub type Landmarks = [[f64; 2]; 3];

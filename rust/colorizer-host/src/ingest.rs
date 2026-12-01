@@ -342,12 +342,12 @@ pub fn verify_render_ingestion(
         effective_transform(job, candidate.declared_transform.as_ref())?,
         candidate.declared_transform.is_some(),
     )?;
-    if let Some(proof) = &candidate.guide_provenance {
-        if crate::guide::verify(root, &proof.request_sha256, &digest, job)? != **proof {
-            return Err(ColorizerError::DigestMismatch(
-                "projected guide receipt".into(),
-            ));
-        }
+    if let Some(proof) = &candidate.guide_provenance
+        && crate::guide::verify(root, &proof.request_sha256, &digest, job)? != **proof
+    {
+        return Err(ColorizerError::DigestMismatch(
+            "projected guide receipt".into(),
+        ));
     }
     if &candidate.render_job_id != job_id
         || candidate.attempt_id != attempt.attempt_id

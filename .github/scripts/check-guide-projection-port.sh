@@ -32,6 +32,18 @@ pub fn attenuate(source: i64, gray: i64, weight: i64) -> Result<i64, String> {
         weight.clamp(0, 255) as u8,
     )))
 }
+#[cfg(test)]
+mod tests {
+    use super::attenuate;
+
+    #[test]
+    fn original_ink_strength_and_saturation_limits() {
+        assert_eq!(attenuate(240, 27, 255), Ok(240));
+        assert_eq!(attenuate(240, 64, 255), Ok(34));
+        assert_eq!(attenuate(160, 255, 1), Ok(159));
+        assert_eq!(attenuate(80, 255, 0), Ok(80));
+    }
+}
 RS
 python3 - <<'PY' > samples.jsonl
 import json
