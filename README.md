@@ -199,7 +199,7 @@ Offline evaluation uses local fixtures. It does not test a live host route or pr
 
 ## Releases and tags
 
-For `v1.0.5` and later, dispatch the release workflow from the selected version tag after a successful Gitleaks run on the tag push. The tag must point to a commit on `main`. Release uses the latest manual CI run on `main` for that exact commit. If no such run exists, dispatch CI from the version tag. Release reuses the four CI binaries, Authenticode-signs both Windows binaries in the protected `numera-signing` environment, and publishes provenance attestations for the finished ZIPs. The signed `SHA256SUMS` covers the ZIPs and `PROVENANCE.json`. Replacing assets on an existing release requires `allow_overwrite`. [Version tags](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags) · [Release workflow](.github/workflows/release.yml)
+For `v1.0.6` and later, dispatch the release workflow from the selected version tag after a successful Gitleaks run on the tag push. The tag must point to a commit on `main`. Release uses the latest manual CI run on `main` for that exact commit. If no such run exists, dispatch CI from the version tag. Release reuses the four CI binaries, Authenticode-signs both Windows binaries in the protected `numera-signing` environment, and publishes provenance attestations for the finished ZIPs. The signed `SHA256SUMS` covers the ZIPs and `PROVENANCE.json`. Replacing assets on an existing release requires `allow_overwrite`. [Version tags](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags) · [Release workflow](.github/workflows/release.yml)
 
 Use the trusted source copy of [`docs/signing/publisher.json`](docs/signing/publisher.json) to obtain the public key. Do not trust a replacement key solely because it came with the ZIP. In PowerShell 7, change to the download directory. The following commands require OpenSSL on `PATH` and a trusted source checkout at the example path. Replace the ZIP name with the asset you downloaded. Verify the signatures and checksum before extracting the ZIP.
 
@@ -208,7 +208,7 @@ $ColorizerPublisher = Get-Content -Raw -Encoding utf8 'G:\Program Files\Numera C
 Set-Content -Encoding ascii -NoNewline -LiteralPath 'publisher-key.pem' -Value $ColorizerPublisher.public_key_pem
 openssl dgst -sha256 -verify publisher-key.pem -signature SHA256SUMS.sig SHA256SUMS
 if ($LASTEXITCODE -ne 0) { throw 'Checksum signature verification failed.' }
-$ColorizerArchive = 'numera-comic-colorizer-1.0.5-windows-x64.zip'
+$ColorizerArchive = 'numera-comic-colorizer-1.0.6-windows-x64.zip'
 openssl dgst -sha256 -verify publisher-key.pem -signature "$ColorizerArchive.sig" $ColorizerArchive
 if ($LASTEXITCODE -ne 0) { throw 'Archive signature verification failed.' }
 $ColorizerExpected = @(Get-Content -Encoding utf8 -LiteralPath 'SHA256SUMS' | Where-Object { ($_ -split '  ', 2)[1] -ceq $ColorizerArchive })

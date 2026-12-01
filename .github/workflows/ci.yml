@@ -197,6 +197,10 @@ jobs:
           MATRIX_TARGET: ${{ matrix.target }}
         shell: bash
         run: cargo test --workspace --doc --all-features --locked --target "$MATRIX_TARGET" --no-fail-fast
+      - name: Verify the Windows signer with a disposable certificate
+        if: ${{ !cancelled() && matrix.platform == 'windows-x64' && steps.toolchain.outcome == 'success' }}
+        shell: pwsh
+        run: ./.github/scripts/verify-authenticode.ps1
       - name: Build, package, and smoke-test release binary
         id: build
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}

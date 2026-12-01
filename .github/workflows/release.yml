@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing release tag (for example, v1.0.4)'
+        description: 'Existing release tag (for example, v1.0.6)'
         required: true
         type: string
       allow_overwrite:
@@ -160,59 +160,7 @@ jobs:
           NUMERA_SIGNING_PFX_BASE64: ${{ secrets.NUMERA_SIGNING_PFX_BASE64 }}
           NUMERA_SIGNING_PASSWORD: ${{ secrets.NUMERA_SIGNING_PASSWORD }}
         shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ([string]::IsNullOrWhiteSpace($env:NUMERA_SIGNING_PFX_BASE64) -or
-              [string]::IsNullOrWhiteSpace($env:NUMERA_SIGNING_PASSWORD)) {
-            throw 'The signing environment needs a publisher PFX and password.'
-          }
-          $publisher = Get-Content docs/signing/publisher.json -Raw -Encoding utf8 | ConvertFrom-Json
-          $expected = [System.Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPem($publisher.certificate_pem)
-          $expectedSha256 = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($expected.RawData))
-          if ($expected.Thumbprint -ne $publisher.certificate_thumbprint -or
-              $expectedSha256 -ne $publisher.certificate_sha256) {
-            throw 'The publisher certificate does not match the pinned fingerprint.'
-          }
-          $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-          $tool = Get-ChildItem (Join-Path $sdk '*\x64\signtool.exe') -File |
-            Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
-          if ($null -eq $tool) { throw 'Windows SDK SignTool was not found.' }
-          $binary = (Resolve-Path bin/numera-comic-colorizer.exe).Path
-          $scratch = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
-          $null = New-Item -ItemType Directory -Path $scratch
-          $pfx = Join-Path $scratch 'publisher.pfx'
-          $publicCert = Join-Path $scratch 'publisher.cer'
-          $trusted = $false
-          $certs = @()
-          try {
-            [System.IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:NUMERA_SIGNING_PFX_BASE64))
-            $password = ConvertTo-SecureString $env:NUMERA_SIGNING_PASSWORD -AsPlainText -Force
-            Remove-Item Env:NUMERA_SIGNING_PFX_BASE64, Env:NUMERA_SIGNING_PASSWORD
-            $certs = @(Import-PfxCertificate -FilePath $pfx -Password $password -CertStoreLocation Cert:\CurrentUser\My)
-            $certificate = $certs | Where-Object { $_.HasPrivateKey -and $_.Thumbprint -eq $expected.Thumbprint }
-            if (@($certificate).Count -ne 1) { throw 'PFX does not contain the pinned publisher key.' }
-            [System.IO.File]::WriteAllBytes($publicCert, $expected.RawData)
-            if (-not (Test-Path "Cert:\CurrentUser\Root\$($expected.Thumbprint)")) {
-              $null = Import-Certificate -FilePath $publicCert -CertStoreLocation Cert:\CurrentUser\Root
-              $trusted = $true
-            }
-            & $tool.FullName sign /sha1 $expected.Thumbprint /s My /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $binary
-            if ($LASTEXITCODE -ne 0) { throw 'Authenticode signing failed.' }
-            & $tool.FullName verify /pa /all /tw $binary
-            if ($LASTEXITCODE -ne 0) { throw 'Authenticode signature or timestamp verification failed.' }
-            $signature = Get-AuthenticodeSignature -FilePath $binary
-            if ($signature.Status -ne 'Valid' -or
-                $signature.SignerCertificate.Thumbprint -ne $expected.Thumbprint -or
-                $null -eq $signature.TimeStamperCertificate) {
-              throw 'The signature is missing the pinned publisher certificate or a timestamp.'
-            }
-          } finally {
-            if ($trusted) { Remove-Item "Cert:\CurrentUser\Root\$($expected.Thumbprint)" -Force }
-            foreach ($cert in $certs) {
-              Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey -Force
-            }
-            Remove-Item -LiteralPath $scratch -Recurse -Force
-          }
+        run: ./.github/scripts/windows-authenticode.ps1
       - name: Upload the signed Windows executable
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
