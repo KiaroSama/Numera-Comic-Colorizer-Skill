@@ -160,6 +160,8 @@ In your host, invoke `numera-comic-colorizer-character-sheets` to prepare six-vi
 
 To color a character from supplied artwork, use `references character-import` with explicit character, outfit, part, crop and page-region assignments. The reference workflow covers native color application and material-guided host jobs. [Reference workflow](skills/numera-comic-colorizer/references/reference-research.md#supplied-character-artwork) · [Sample manifest](examples/character-references/materials.json) · [JSON Schema](schemas/character-references.schema.json)
 
+For pages shared by two language editions, register a color proposal against each original with `guide project`. [Paired-edition guides](docs/paired-edition-guides.md)
+
 ## Architecture
 
 The host and local renderer exchange files. The CLI checks the canonical source before recording a submission intent or accepting a host result. Host ingestion verification checks the successful attempt's saved capability snapshot in `jobs/<job_id>.attempts.json`, regardless of later changes to `work/host-capabilities.json`. `compose-v2` applies approved colors in linear-light sRGB, retains local source shading, and restores protected pixels after color processing. `ComposeBudget` limits CPU strip scratch only. See [architecture](docs/architecture.md) for the data flow and [performance](docs/performance.md) for buffer sizes.

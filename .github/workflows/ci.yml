@@ -93,6 +93,10 @@ jobs:
           RUSTDOCFLAGS: "-D warnings"
         shell: bash
         run: cargo doc --workspace --no-deps --locked
+      - name: Verify the source-conditioned projection port
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        shell: bash
+        run: .github/scripts/check-guide-projection-port.sh
 
   acceptance_matrix:
     name: Offline acceptance matrix (A01-A39)

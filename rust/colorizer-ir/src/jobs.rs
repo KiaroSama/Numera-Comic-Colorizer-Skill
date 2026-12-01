@@ -505,7 +505,14 @@ impl RenderJobResult {
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GuideProvenance {
+    pub request_sha256: Sha256Digest,
+    pub receipt_sha256: Sha256Digest,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ValidatedCandidate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guide_provenance: Option<GuideProvenance>,
     pub render_job_id: String,
     pub attempt_id: String,
     pub artifact: ResultArtifact,

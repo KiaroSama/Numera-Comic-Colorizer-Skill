@@ -102,6 +102,10 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
     let Some((mut artifact, digest, bytes)) = verified else {
         return Ok(quarantine("original of expected role is missing"));
     };
+    let guide_provenance = match crate::guide::origin(root, &artifact.relpath, &digest, &job) {
+        Ok(proof) => proof,
+        Err(error) => return Ok(quarantine(&error.to_string())),
+    };
     let attempt_path = attempt_candidate_path(root, &job.render_job_id, &attempt.attempt_id)?;
     let active: Option<ValidatedCandidate> = optional_json(&active_path)?;
     let mut prior: Option<ValidatedCandidate> = optional_json(&attempt_path)?;
@@ -131,6 +135,7 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
     let candidate = if let Some(prior) = prior {
         if prior.render_job_id != job.render_job_id
             || prior.attempt_id != attempt.attempt_id
+            || prior.guide_provenance != guide_provenance
             || prior.sha256 != digest
             || prior.declared_transform != result.declared_transform
         {
@@ -160,6 +165,7 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
         artifact.relpath = RelativeWorkPath::new(format!("candidates/{digest}.{ext}"))?;
         write_bytes(&root.resolve(&artifact.relpath)?, &bytes, false)?;
         ValidatedCandidate {
+            guide_provenance,
             render_job_id: job.render_job_id.clone(),
             attempt_id: attempt.attempt_id.clone(),
             artifact,
@@ -336,6 +342,13 @@ pub fn verify_render_ingestion(
         effective_transform(job, candidate.declared_transform.as_ref())?,
         candidate.declared_transform.is_some(),
     )?;
+    if let Some(proof) = &candidate.guide_provenance {
+        if crate::guide::verify(root, &proof.request_sha256, &digest, job)? != *proof {
+            return Err(ColorizerError::DigestMismatch(
+                "projected guide receipt".into(),
+            ));
+        }
+    }
     if &candidate.render_job_id != job_id
         || candidate.attempt_id != attempt.attempt_id
         || candidate.artifact.role != job.expected_role
