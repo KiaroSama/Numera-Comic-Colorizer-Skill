@@ -65,8 +65,34 @@ fn preview_is_marked_and_only_reviewed_pages_can_be_exported() {
     assert!(String::from_utf8_lossy(&forced.stderr).contains("--force"));
     assert!(!f.temp.path().join("blocked.cbz").exists());
     f.review();
+    for (target, leaf, format) in [
+        ("book.pdf/", "book.pdf", "pdf"),
+        ("book.cbz/.", "book.cbz", "cbz"),
+    ] {
+        let rejected = run(
+            f.temp.path(),
+            [
+                "export",
+                "--project",
+                p,
+                "--out",
+                target,
+                "--format",
+                format,
+            ],
+        );
+        assert!(!rejected.status.success());
+        let diagnostic: Value = serde_json::from_slice(&rejected.stdout).unwrap();
+        assert!(
+            diagnostic["message"]
+                .as_str()
+                .unwrap()
+                .contains("must end in a filename")
+        );
+        assert!(!f.temp.path().join(leaf).exists());
+    }
     for (out, format) in [
-        ("Final pngs", "png-dir"),
+        ("Final pngs/", "png-dir"),
         ("final.cbz", "cbz"),
         ("final.pdf", "pdf"),
     ] {

@@ -1,6 +1,7 @@
 use crate::{
     images::{self, MAX_PAGE_BYTES, MAX_PIXELS, read_file},
     invalid, metadata,
+    output_directory::{Directory, StagingDirectory},
     package::{PackageReport, verify_at},
     pdf::{export_transform, verify_pdf_originals},
 };
@@ -172,12 +173,38 @@ pub fn export_project(
     root: &WorkRoot,
     spec: &ExportSpec,
 ) -> ColorizerResult<PackageReport> {
+    export_reviewed(root, Some(project), spec)
+}
+
+/// Export the committed project, retaining its review authorization through delivery.
+pub fn export_current_project(
+    root: &WorkRoot,
+    spec: &ExportSpec,
+) -> ColorizerResult<PackageReport> {
+    export_reviewed(root, None, spec)
+}
+
+fn export_reviewed(
+    root: &WorkRoot,
+    expected: Option<&Project>,
+    spec: &ExportSpec,
+) -> ColorizerResult<PackageReport> {
+    let approval = colorizer_review::PublicationApproval::acquire(root, expected)?;
+    encode_final(approval.project(), root, spec, || approval.check_current())
+}
+
+fn encode_final(
+    project: &Project,
+    root: &WorkRoot,
+    spec: &ExportSpec,
+    check_current: impl FnOnce() -> ColorizerResult<()>,
+) -> ColorizerResult<PackageReport> {
     if spec.format == ExportFormat::Pdf {
         verify_pdf_originals(root, project)?;
     } else {
         colorizer_ir::verify_originals_immutable(root, project)?;
     }
-    write_export(project, root, spec, false)
+    write_export(project, root, spec, false, check_current)
 }
 
 pub fn export_preview(
@@ -190,7 +217,7 @@ pub fn export_preview(
             "unfinished previews require a PNG folder".into(),
         ));
     }
-    write_export(project, root, spec, true)
+    write_export(project, root, spec, true, || Ok(()))
 }
 
 fn write_export(
@@ -198,6 +225,7 @@ fn write_export(
     root: &WorkRoot,
     spec: &ExportSpec,
     preview: bool,
+    check_current: impl FnOnce() -> ColorizerResult<()>,
 ) -> ColorizerResult<PackageReport> {
     project.validate()?;
     crate::archive::check_count(project.pages.len())?;
@@ -206,10 +234,25 @@ fn write_export(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let stage = tempfile::Builder::new()
-        .prefix("colorizer-export-")
-        .tempdir_in(parent)?;
-    let destination = stage.path().join("payload");
+    let leaf = spec
+        .path
+        .file_name()
+        .ok_or_else(|| invalid("export destination needs a filename"))?;
+    // Path::file_name normalizes trailing separators and a final "." component.
+    // File exports must address the same leaf the caller actually supplied.
+    if spec.format != ExportFormat::PngDir
+        && !spec
+            .path
+            .as_os_str()
+            .as_encoded_bytes()
+            .ends_with(leaf.as_encoded_bytes())
+    {
+        return Err(invalid("file export destination must end in a filename"));
+    }
+    let parent = Directory::existing(parent)?;
+    let stage = StagingDirectory::new(&parent)?;
+    let staged = &stage.directory;
+    let destination = staged.path().join("payload");
     let quality = spec.quality.jpeg_quality();
     match spec.format {
         ExportFormat::PngDir => {
@@ -255,13 +298,12 @@ fn write_export(
             "package encoding differs from requested export quality",
         ));
     }
+    check_current()?;
+    staged.ensure_attached()?;
     if spec.format == ExportFormat::PngDir {
-        if spec.path.symlink_metadata().is_ok() {
-            return Err(ColorizerError::Conflict("export destination exists".into()));
-        }
-        fs::rename(destination, &spec.path)?;
+        parent.publish_directory(staged, "payload", leaf)?;
     } else {
-        fs::hard_link(destination, &spec.path)?;
+        fs::hard_link(&destination, parent.path().join(leaf))?;
     }
     Ok(PackageReport {
         path: spec.path.clone(),
@@ -422,3 +464,7 @@ pub(crate) fn pdf_channels(image: &DynamicImage) -> (Vec<u8>, Vec<u8>) {
     }
     (rgb, alpha)
 }
+
+#[cfg(test)]
+#[path = "../tests/encoding/mod.rs"]
+mod encoding_tests;

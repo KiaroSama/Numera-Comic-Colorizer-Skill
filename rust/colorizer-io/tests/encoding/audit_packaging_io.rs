@@ -1,10 +1,5 @@
-#[path = "support/rar.rs"]
-mod rar;
-
-use colorizer_io::{
-    ExportFormat, ExportSpec, ImportOptions, InputSpec, export_project, import_project,
-    verify_package,
-};
+use super::{encode_fixture, rar};
+use crate::{ExportFormat, ExportSpec, ImportOptions, InputSpec, import_project, verify_package};
 use colorizer_ir::{ColorizerError, Project, WorkRoot, load_project};
 use image::{DynamicImage, ImageFormat};
 use lopdf::{Document, Object};
@@ -79,7 +74,7 @@ fn partial_import_records_omissions_and_reading_direction() {
         &InputSpec::Cbz(book),
         &ImportOptions {
             allow_partial_import: true,
-            reading_direction: colorizer_io::ReadingDirection::RightToLeft,
+            reading_direction: crate::ReadingDirection::RightToLeft,
             ..ImportOptions::default()
         },
         &root,
@@ -182,7 +177,7 @@ fn pdf_export(input: &Path, target: &Path, root: &WorkRoot, pdf_dpi: f32) -> Pro
     )
     .unwrap();
     let report =
-        export_project(&project, root, &ExportSpec::new(ExportFormat::Pdf, target)).unwrap();
+        encode_fixture(&project, root, &ExportSpec::new(ExportFormat::Pdf, target)).unwrap();
     assert!(report.lossless_verified);
     project
 }

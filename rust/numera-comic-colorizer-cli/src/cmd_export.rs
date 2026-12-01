@@ -3,12 +3,11 @@ use crate::{
     files::*,
 };
 use colorizer_io::{
-    ExportFormat, ExportQuality, ExportSpec, export_preview, export_project, verify_package,
+    ExportFormat, ExportQuality, ExportSpec, export_current_project, export_preview, verify_package,
 };
 use colorizer_ir::*;
 use colorizer_review::{
-    QaPolicy, build_review_pack, check_page, publication_gate_with_lock, record_review_with_lock,
-    review_receipt_with_lock,
+    QaPolicy, build_review_pack, check_page, record_review_with_lock, review_receipt_with_lock,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -187,9 +186,6 @@ pub(crate) fn export(
     quality: ExportQuality,
 ) -> ColorizerResult<Value> {
     let root = open(project_path)?;
-    let lock = root.lock()?;
-    let p = load_project_unlocked(&root)?;
-    colorizer_ir::cast::require_approval(&root, &p)?;
     let format = format.map(ExportFormat::from).unwrap_or_else(|| {
         match out
             .extension()
@@ -212,16 +208,12 @@ pub(crate) fn export(
         },
     };
     if preview {
+        let _lock = root.lock()?;
+        let p = load_project_unlocked(&root)?;
+        colorizer_ir::cast::require_approval(&root, &p)?;
         return value(export_preview(&p, &root, &spec)?);
     }
-    let gate = publication_gate_with_lock(&p, &root, &lock)?;
-    if !gate.allowed {
-        return Err(ColorizerError::Conflict(format!(
-            "publication blocked: {}",
-            gate.blockers.join("; ")
-        )));
-    }
-    value(export_project(&p, &root, &spec)?)
+    value(export_current_project(&root, &spec)?)
 }
 
 pub(crate) fn reopen(project_path: &Path, page: &str) -> ColorizerResult<Value> {

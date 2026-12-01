@@ -2,7 +2,10 @@ use colorizer_io::{
     ExportFormat, ExportQuality, ExportSpec, ImportOptions, InputSpec, export_preview,
     export_project, import_project, verify_package,
 };
-use colorizer_ir::WorkRoot;
+use colorizer_ir::{Project, ReviewLedger, ReviewMode, WorkRoot};
+use colorizer_review::{
+    QaPolicy, ReviewPass, build_review_pack, check_page, record_review, review_entry,
+};
 use image::{Rgba, RgbaImage};
 use std::fs;
 
@@ -39,6 +42,42 @@ fn preview_ignores_a_render_left_after_invalidation() {
     );
 }
 
+fn review_passthrough(project: &Project, root: &WorkRoot) {
+    let run_id = "fixture-review";
+    let mut entries = Vec::new();
+    for page in &project.pages {
+        let report =
+            check_page(project, root, &page.page_id, &QaPolicy::builtin().unwrap()).unwrap();
+        assert!(report.clears_hard_gates());
+        let pack = build_review_pack(project, root, &page.page_id, &report).unwrap();
+        for item in &pack.items {
+            entries.push(
+                review_entry(
+                    project,
+                    root,
+                    &page.page_id,
+                    &ReviewPass {
+                        run_id,
+                        item_id: &item.item_id,
+                        mode: ReviewMode::IndependentAgent,
+                        worker_id: Some("fixture-reviewer"),
+                    },
+                )
+                .unwrap(),
+            );
+        }
+    }
+    record_review(
+        root,
+        &ReviewLedger {
+            schema_version: 1,
+            run_id: run_id.into(),
+            entries,
+        },
+    )
+    .unwrap();
+}
+
 #[test]
 fn verifies_every_quality_and_preserves_originals() {
     let temp = tempfile::tempdir().unwrap();
@@ -62,6 +101,16 @@ fn verifies_every_quality_and_preserves_originals() {
     .unwrap();
     let original = root.resolve(&project.pages[0].original_relpath).unwrap();
     let before = fs::read(&original).unwrap();
+    let folder = temp.path().join("Book 色");
+    fs::create_dir(&folder).unwrap();
+    let pending = ExportSpec::new(ExportFormat::Cbz, folder.join("pending.cbz"));
+    assert!(export_project(&project, &root, &pending).is_err());
+    assert!(!pending.path.exists());
+    review_passthrough(&project, &root);
+    let mut stale = project.clone();
+    stale.revision += 1;
+    assert!(export_project(&stale, &root, &pending).is_err());
+    assert!(!pending.path.exists());
     for (format, suffix) in [
         (ExportFormat::PngDir, ""),
         (ExportFormat::Cbz, ".cbz"),
@@ -78,7 +127,7 @@ fn verifies_every_quality_and_preserves_originals() {
         .into_iter()
         .enumerate()
         {
-            let path = temp.path().join(format!("{format:?}-{index}{suffix}"));
+            let path = folder.join(format!("{format:?}-{index}{suffix}"));
             let spec = ExportSpec {
                 quality,
                 ..ExportSpec::new(format, &path)
@@ -120,6 +169,24 @@ fn verifies_every_quality_and_preserves_originals() {
             );
         }
     }
+    for (format, file) in [
+        (ExportFormat::PngDir, "existing"),
+        (ExportFormat::Cbz, "existing.cbz"),
+    ] {
+        let path = folder.join(file);
+        let preserved = if format == ExportFormat::PngDir {
+            fs::create_dir(&path).unwrap();
+            path.join("existing.txt")
+        } else {
+            path.clone()
+        };
+        fs::write(&preserved, b"preserve").unwrap();
+        assert!(export_project(&project, &root, &ExportSpec::new(format, path)).is_err());
+        assert_eq!(fs::read(&preserved).unwrap(), b"preserve");
+    }
+    let missing = ExportSpec::new(ExportFormat::Pdf, folder.join("missing/book.pdf"));
+    assert!(export_project(&project, &root, &missing).is_err());
+    assert!(!folder.join("missing").exists());
     assert_eq!(fs::read(original).unwrap(), before);
     assert_eq!(fs::read(input).unwrap(), before);
     let spec = ExportSpec {

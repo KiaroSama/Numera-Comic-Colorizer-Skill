@@ -448,12 +448,14 @@ name = "colorizer-io"
 version = "1.0.6"
 dependencies = [
  "colorizer-ir",
+ "colorizer-review",
  "flate2",
  "hayro",
  "image",
  "lopdf",
  "pdf-writer",
  "rars",
+ "rustix",
  "serde",
  "tempfile",
  "tiff",
