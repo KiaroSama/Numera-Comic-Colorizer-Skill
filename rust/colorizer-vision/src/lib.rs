@@ -1,6 +1,8 @@
 //! Local source geometry, protection, and reference evidence.
 #![forbid(unsafe_code)]
 
+mod artwork;
+pub use artwork::{ReviewedArtworkInput, decode_gray_plane};
 pub mod classify;
 pub mod correspondence;
 pub mod crops;

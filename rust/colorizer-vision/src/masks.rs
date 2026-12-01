@@ -4,9 +4,9 @@ use crate::{
 };
 pub use colorcore_rs::MaskBuffers;
 use colorizer_ir::{
-    ColorizerError, ColorizerResult, DefectCode, DefectFinding, FindingSeverity, MaskCoverageStats,
-    MaskSet, Page, RelativeWorkPath, ReviewLedger, ReviewVerdict, SCHEMA_VERSION, Sha256Digest,
-    WorkRoot, mask_digest,
+    ArtworkCoverage, ColorizerError, ColorizerResult, DefectCode, DefectFinding, FindingSeverity,
+    MaskCoverageStats, MaskSet, Page, RelativeWorkPath, ReviewLedger, ReviewVerdict,
+    SCHEMA_VERSION, Sha256Digest, WorkRoot, mask_digest,
 };
 use image::{DynamicImage, GenericImageView, ImageFormat, Rgba};
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,7 @@ impl Default for ProtectionPolicy {
     fn default() -> Self {
         Self {
             halo: 2,
-            min_editable_ratio: 0.20,
+            min_editable_ratio: colorizer_ir::DEFAULT_EDITABLE_COVERAGE_FLOOR,
         }
     }
 }
@@ -125,9 +125,14 @@ fn save(
     revision: u64,
     regions: &RegionMap,
     root: &WorkRoot,
+    artwork: Option<(ArtworkCoverage, &[u8])>,
 ) -> ColorizerResult<MaskSet> {
     let n = buffers.validate().map_err(|e| invalid(e.to_string()))?;
-    let mask_sha256 = digest(page, revision, buffers, Some(auto_p))?;
+    let base = digest(page, revision, buffers, Some(auto_p))?;
+    let mask_sha256 = match &artwork {
+        Some((coverage, _)) => coverage.bind(&base)?,
+        None => base,
+    };
     let [p, e, u, a, r, auto_path] = ["p", "e", "u", "a", "r", "auto-p"]
         .map(|name| mask_path(page, revision, &mask_sha256, name));
     let auto_path = auto_path?;
@@ -145,9 +150,13 @@ fn save(
         a_relpath: a?,
         r_relpath: r?,
         coverage: counts(buffers, n),
+        reviewed_artwork: artwork.as_ref().map(|(coverage, _)| coverage.clone()),
         mask_sha256,
     };
     validate_mask_shape(page, &masks, buffers, regions)?;
+    if let Some((_, bytes)) = artwork {
+        persist(root, &masks.artwork_path()?, bytes.to_vec())?;
+    }
     for (path, bytes) in [
         (&masks.p_relpath, buffers.p.as_slice()),
         (&masks.e_relpath, buffers.e.as_slice()),
@@ -340,7 +349,7 @@ pub fn build_masks_retaining_uncertainty(
         .unwrap_or_default()
         .checked_add(1)
         .ok_or_else(|| ColorizerError::BudgetExhausted("mask revisions".into()))?;
-    let masks = save(page, &buffers, &buffers.p, revision, &regions, root)?;
+    let masks = save(page, &buffers, &buffers.p, revision, &regions, root, None)?;
     record_metadata(root, &masks, true, None)?;
     Ok((masks, buffers, regions))
 }
@@ -354,10 +363,10 @@ pub fn validate_masks(
 ) -> ColorizerResult<()> {
     validate_mask_shape(page, masks, buffers, regions)?;
     let auto_p = load_auto_protection(page, masks, root)?;
-    if masks.mask_sha256 != digest(page, masks.revision, buffers, auto_p.as_deref())? {
-        return Err(ColorizerError::DigestMismatch("mask pixels".into()));
-    }
-    Ok(())
+    masks.verify_digest(
+        root,
+        digest(page, masks.revision, buffers, auto_p.as_deref())?,
+    )
 }
 
 fn validate_mask_shape(
@@ -412,11 +421,12 @@ fn load_mask_raster(
     root: &WorkRoot,
     relative: &RelativeWorkPath,
 ) -> ColorizerResult<DynamicImage> {
-    let path = root.resolve(relative)?;
-    let mut decoder = image::ImageReader::with_format(
-        std::io::BufReader::new(fs::File::open(path)?),
-        ImageFormat::Png,
-    );
+    decode_page_raster(page, fs::File::open(root.resolve(relative)?)?)
+}
+
+pub(crate) fn decode_page_raster(page: &Page, file: fs::File) -> ColorizerResult<DynamicImage> {
+    let mut decoder =
+        image::ImageReader::with_format(std::io::BufReader::new(file), ImageFormat::Png);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(page.width);
     limits.max_image_height = Some(page.height);
@@ -452,6 +462,7 @@ pub fn load_auto_protection(
 pub struct MaskRevisionOptions<'a> {
     pub allow_false_positive_removal: bool,
     pub reason: Option<&'a str>,
+    pub reviewed_artwork: Option<crate::ReviewedArtworkInput<'a>>,
 }
 
 pub fn apply_mask_revision(
@@ -508,9 +519,11 @@ pub fn apply_mask_revision_with_options(
     };
     let n = prior.validate().map_err(|e| invalid(e.to_string()))?;
     let auto_p = load_auto_protection(page, current, root)?;
-    if digest(page, current.revision, &prior, auto_p.as_deref())? != current.mask_sha256
-        || counts(&prior, n) != current.coverage
-    {
+    current.verify_digest(
+        root,
+        digest(page, current.revision, &prior, auto_p.as_deref())?,
+    )?;
+    if counts(&prior, n) != current.coverage {
         return Err(ColorizerError::DigestMismatch(
             "current mask revision".into(),
         ));
@@ -563,13 +576,32 @@ pub fn apply_mask_revision_with_options(
     } else {
         assign_regions(page.page_id.clone(), &mut override_mask)?
     };
+    let artwork = options
+        .reviewed_artwork
+        .map(|input| {
+            crate::artwork::measure(input, page, current, &override_mask, root)
+                .map(|coverage| (coverage, input.png))
+        })
+        .transpose()?;
+    let coverage = match &artwork {
+        Some((review, _)) => review.editable_ratio(),
+        None => counts(&override_mask, n).editable_ratio,
+    };
     coverage_finding(
         page,
-        counts(&override_mask, n).editable_ratio,
+        coverage,
         ProtectionPolicy::default().min_editable_ratio,
         &mut regions,
     );
-    let masks = save(page, &override_mask, &auto_p, revision, &regions, root)?;
+    let masks = save(
+        page,
+        &override_mask,
+        &auto_p,
+        revision,
+        &regions,
+        root,
+        artwork,
+    )?;
     record_metadata(root, &masks, false, reason)?;
     page.mask_rev = Some(revision);
     page.invalidate_color();

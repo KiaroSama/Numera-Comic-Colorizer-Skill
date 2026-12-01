@@ -31,7 +31,76 @@ pub struct MaskSet {
     pub a_relpath: RelativeWorkPath,
     pub r_relpath: RelativeWorkPath,
     pub coverage: MaskCoverageStats,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_artwork: Option<ArtworkCoverage>,
     pub mask_sha256: Sha256Digest,
+}
+
+/// Reviewer and exact inputs for one manually traced full-page illustration mask.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtworkReview {
+    pub page_id: PageId,
+    pub source_sha256: Sha256Digest,
+    pub prior_mask_sha256: Sha256Digest,
+    pub mask_sha256: Sha256Digest,
+    pub reviewer: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtworkCoverage {
+    #[serde(flatten)]
+    pub review: ArtworkReview,
+    pub subject_pixels: u64,
+    pub considered_pixels: u64,
+    pub active_editable_pixels: u64,
+}
+
+pub const DEFAULT_EDITABLE_COVERAGE_FLOOR: f32 = 0.20;
+
+impl ArtworkCoverage {
+    pub fn editable_ratio(&self) -> f32 {
+        self.active_editable_pixels as f32 / self.considered_pixels as f32
+    }
+
+    pub fn bind(&self, base: &Sha256Digest) -> ColorizerResult<Sha256Digest> {
+        Ok(Sha256Digest::from_bytes(&serde_json::to_vec(&(
+            "reviewed-artwork-v1",
+            base,
+            self,
+        ))?))
+    }
+}
+
+impl MaskSet {
+    pub fn artwork_path(&self) -> ColorizerResult<RelativeWorkPath> {
+        RelativeWorkPath::new(format!(
+            "masks/{}-{}-{}-artwork.png",
+            self.page_id, self.revision, self.mask_sha256
+        ))
+    }
+
+    pub fn verify_digest(&self, root: &crate::WorkRoot, base: Sha256Digest) -> ColorizerResult<()> {
+        let actual = if let Some(coverage) = &self.reviewed_artwork {
+            let path = root.resolve(&self.artwork_path()?)?;
+            if path.metadata()?.len() > 32 * 1024 * 1024
+                || Sha256Digest::from_file(path)? != coverage.review.mask_sha256
+            {
+                return Err(ColorizerError::DigestMismatch(
+                    "reviewed artwork PNG".into(),
+                ));
+            }
+            coverage.bind(&base)?
+        } else {
+            base
+        };
+        if actual != self.mask_sha256 {
+            return Err(ColorizerError::DigestMismatch(
+                "mask rasters or coverage evidence".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Hashes decoded masks in P, E, U, A order, then region labels and optional automatic protection.

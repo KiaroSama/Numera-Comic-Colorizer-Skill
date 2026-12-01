@@ -66,11 +66,66 @@
     "coverage": {
       "$ref": "#/$defs/coverage"
     },
+    "reviewed_artwork": {
+      "$ref": "#/$defs/reviewed_artwork"
+    },
     "mask_sha256": {
       "$ref": "#/$defs/sha256"
     }
   },
   "$defs": {
+    "reviewed_artwork": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "page_id",
+        "source_sha256",
+        "prior_mask_sha256",
+        "mask_sha256",
+        "reviewer",
+        "reason",
+        "subject_pixels",
+        "considered_pixels",
+        "active_editable_pixels"
+      ],
+      "properties": {
+        "page_id": {
+          "$ref": "#/$defs/id"
+        },
+        "source_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "prior_mask_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "mask_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "reviewer": {
+          "$ref": "#/$defs/id"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "subject_pixels": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 67108864
+        },
+        "considered_pixels": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 67108864
+        },
+        "active_editable_pixels": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 67108864
+        }
+      }
+    },
     "id": {
       "type": "string",
       "pattern": "^[A-Za-z0-9_.-]{1,128}(?![\\s\\S])",
