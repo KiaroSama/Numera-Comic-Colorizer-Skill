@@ -35,3 +35,99 @@ fn native_sixteen_bit_alpha_and_guarded_color_remain_exact() {
     assert_eq!(&r.candidate.bytes()[..2], &src.bytes()[..2]);
     assert_eq!(&r.candidate.bytes()[6..8], &src.bytes()[6..8]);
 }
+
+#[test]
+fn a_foreign_glyph_disappears_only_over_consistent_target_art() {
+    const W: usize = 31;
+    const H: usize = 17;
+    let mut mark = vec![0; W * H];
+    let mut paper = vec![255; W * H];
+    let mut target_guard = vec![0; W * H];
+    let mut target = [220, 220, 220, 255].repeat(W * H);
+    let mut donor = [220, 220, 220, 255].repeat(W * H);
+    for y in 4..12 {
+        for x in 10..18 {
+            if (12..=14).contains(&x) || y <= 5 {
+                let i = y * W + x;
+                mark[i] = 255;
+                donor[4 * i..4 * i + 3].fill(0);
+            }
+        }
+    }
+    target_guard[8 * W + 13] = 255;
+    target_guard[2 * W + 22] = 255;
+    paper[5 * W + 11] = 0;
+    let ink = 9 * W + 13;
+    target[4 * ink..4 * ink + 3].fill(0);
+    let target = CanonicalImage::new(W as u32, H as u32, BitDepth::Rgba8, target).unwrap();
+    let donor = CanonicalImage::new(W as u32, H as u32, BitDepth::Rgba8, donor).unwrap();
+    let pts = [[0., 0.], [30., 0.], [0., 16.]];
+    let panels = [GuidePanel {
+        bounds: [0, 0, W as u32, H as u32],
+        target: pts,
+        donor: pts,
+        guide: pts,
+    }];
+    let apply = |split: bool, target: &CanonicalImage, art: &[u8], target_guard: &[u8]| {
+        let hint = (0..W * H)
+            .flat_map(|i| {
+                if mark[i] != 0 {
+                    [0, 0, 0, 255]
+                } else if split && i % W < 13 {
+                    [100, 200, 210, 255]
+                } else {
+                    [215, 135, 90, 255]
+                }
+            })
+            .collect();
+        let guide = CanonicalImage::new(W as u32, H as u32, BitDepth::Rgba8, hint).unwrap();
+        project_guide(GuideInputs {
+            target,
+            donor: &donor,
+            guide: &guide,
+            art,
+            target_guard,
+            donor_guard: &mark,
+            panels: &panels,
+        })
+        .unwrap()
+    };
+    let uniform = CanonicalImage::new(
+        W as u32,
+        H as u32,
+        BitDepth::Rgba8,
+        [220, 220, 220, 255].repeat(W * H),
+    )
+    .unwrap();
+    let uninterrupted = apply(false, &uniform, &[255; W * H], &[0; W * H]);
+    let unchanged_tint = uninterrupted.candidate.pixel_bytes(7 * W + 16);
+    for (i, &glyph) in mark.iter().enumerate() {
+        if glyph != 0 {
+            assert_eq!(uninterrupted.support[i], 255);
+            assert_eq!(uninterrupted.candidate.pixel_bytes(i), unchanged_tint);
+        }
+    }
+    assert_eq!(
+        uninterrupted.recovered_donor_mark_pixels,
+        mark.iter().filter(|v| **v != 0).count()
+    );
+    let clear = apply(false, &target, &paper, &target_guard);
+    let sample = clear.candidate.pixel_bytes(7 * W + 16);
+    for i in [4 * W + 10, 4 * W + 16, 6 * W + 13, 11 * W + 12] {
+        assert_eq!(mark[i], 255);
+        assert_eq!(clear.candidate.pixel_bytes(i), sample);
+        assert_eq!(clear.support[i], 255);
+    }
+    assert!(clear.recovered_donor_mark_pixels >= 10);
+    for i in [8 * W + 13, 2 * W + 22, 5 * W + 11, ink] {
+        assert_eq!(clear.candidate.pixel_bytes(i), target.pixel_bytes(i));
+        assert_eq!(clear.support[i], 0);
+    }
+    let ambiguous = apply(true, &target, &paper, &target_guard);
+    let middle = 6 * W + 13;
+    assert_eq!(
+        ambiguous.candidate.pixel_bytes(middle),
+        target.pixel_bytes(middle)
+    );
+    assert_eq!(ambiguous.support[middle], 0);
+}

@@ -1,6 +1,9 @@
 //! Register a host color field against the destination scan using reviewed panel landmarks.
 use crate::{BitDepth, CanonicalImage, CoreError, CoreResult};
 
+#[path = "guide_recovery.rs"]
+mod recovery;
+
 pub type Landmarks = [[f64; 2]; 3];
 
 /// Coordinates refer to pixel centers. Rectangles are half-open in the target scan.
@@ -25,6 +28,7 @@ pub struct ProjectedGuide {
     pub candidate: CanonicalImage,
     pub support: Vec<u8>,
     pub verified_neutral_pixels: usize,
+    pub recovered_donor_mark_pixels: usize,
 }
 
 fn frame(p: Landmarks) -> ([f64; 2], [f64; 2], f64) {
@@ -106,14 +110,17 @@ pub fn attenuate_guide_sample(source: u16, gray: u8, weight: u8) -> u16 {
         as u16
 }
 
-fn tint(source: &[u8], out: &mut [u8], hint: [u8; 4], g: u8) -> bool {
-    let peak = *hint[..3].iter().max().unwrap_or(&0);
-    let spread = peak - *hint[..3].iter().min().unwrap_or(&0);
-    // The signed art mask admits a pale hue even when its channel spread is very small.
-    let peak_strength = ((f64::from(peak) - 15.) / 45.).clamp(0., 1.) * 0.91;
-    for (c, &s) in hint[..3].iter().enumerate() {
-        let weight = (255. * f64::from(peak - s) / f64::from(peak.max(75)) * peak_strength)
-            .round_ties_even() as u8;
+fn weights(hint: [u8; 4]) -> [u8; 3] {
+    let peak = hint[0].max(hint[1]).max(hint[2]);
+    let strength = ((f64::from(peak) - 15.) / 45.).clamp(0., 1.) * 0.91;
+    std::array::from_fn(|c| {
+        (255. * f64::from(peak - hint[c]) / f64::from(peak.max(75)) * strength).round_ties_even()
+            as u8
+    })
+}
+
+fn tint(source: &[u8], out: &mut [u8], weights: [u8; 3], g: u8) -> bool {
+    for (c, weight) in weights.into_iter().enumerate() {
         if source.len() == 4 {
             out[c] = attenuate_guide_sample(u16::from(source[c]), g, weight) as u8;
         } else {
@@ -122,7 +129,7 @@ fn tint(source: &[u8], out: &mut [u8], hint: [u8; 4], g: u8) -> bool {
             out[i..i + 2].copy_from_slice(&attenuate_guide_sample(v, g, weight).to_le_bytes());
         }
     }
-    spread != 0 && out != source
+    out != source
 }
 
 /// Produce destination-native chroma and per-pixel support. Alpha, source ink and guards take precedence.
@@ -146,6 +153,7 @@ pub fn project_guide(input: GuideInputs<'_>) -> CoreResult<ProjectedGuide> {
     let mut output = target.bytes().to_owned();
     let mut support = vec![0; art.len()];
     let mut neutral = 0;
+    let mut recovered = 0;
     for panel in panels {
         let [x, y, w, h] = panel.bounds;
         if w < 2
@@ -166,29 +174,30 @@ pub fn project_guide(input: GuideInputs<'_>) -> CoreResult<ProjectedGuide> {
         validate_points(panel.guide, [0, 0, guide.width(), guide.height()])?;
         let dm = Map::new(panel.target, panel.donor)?;
         let gm = Map::new(panel.target, panel.guide)?;
+        let sampler = recovery::PanelSampler {
+            input: &input,
+            bounds: panel.bounds,
+            dm,
+            gm,
+        };
         for yy in y..y + h {
             for xx in x..x + w {
                 let i = yy as usize * target.width() as usize + xx as usize;
                 if art[i] == 0 || target_guard[i] != 0 {
                     continue;
                 }
-                let (Some(d), Some(k)) = (dm.index(xx, yy, donor), gm.index(xx, yy, guide)) else {
-                    continue;
-                };
                 let t = samples(target, i);
-                let source_pixel = samples(donor, d);
-                let hinted = samples(guide, k);
                 let g = gray(t);
-                if donor_guard[d] != 0
-                    || g <= 32
-                    || gray(source_pixel) <= 32
-                    || [t[3], source_pixel[3], hinted[3]].contains(&0)
-                {
+                if g <= 32 || t[3] == 0 {
                     continue;
                 }
+                let Some((weight, from_mark)) = sampler.weights_at(xx, yy, g) else {
+                    continue;
+                };
                 let p = target.pixel_bytes(i);
                 let offset = i * p.len();
-                if tint(p, &mut output[offset..offset + p.len()], hinted, g) {
+                if tint(p, &mut output[offset..offset + p.len()], weight, g) {
+                    recovered += usize::from(from_mark);
                     support[i] = 255;
                 } else {
                     neutral += 1;
@@ -205,5 +214,6 @@ pub fn project_guide(input: GuideInputs<'_>) -> CoreResult<ProjectedGuide> {
         )?,
         support,
         verified_neutral_pixels: neutral,
+        recovered_donor_mark_pixels: recovered,
     })
 }

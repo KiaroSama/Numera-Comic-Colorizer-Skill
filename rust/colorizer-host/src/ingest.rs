@@ -103,7 +103,7 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
         return Ok(quarantine("original of expected role is missing"));
     };
     let guide_provenance = match crate::guide::origin(root, &artifact.relpath, &digest, &job) {
-        Ok(proof) => proof,
+        Ok(proof) => proof.map(Box::new),
         Err(error) => return Ok(quarantine(&error.to_string())),
     };
     let attempt_path = attempt_candidate_path(root, &job.render_job_id, &attempt.attempt_id)?;
@@ -343,7 +343,7 @@ pub fn verify_render_ingestion(
         candidate.declared_transform.is_some(),
     )?;
     if let Some(proof) = &candidate.guide_provenance {
-        if crate::guide::verify(root, &proof.request_sha256, &digest, job)? != *proof {
+        if crate::guide::verify(root, &proof.request_sha256, &digest, job)? != **proof {
             return Err(ColorizerError::DigestMismatch(
                 "projected guide receipt".into(),
             ));

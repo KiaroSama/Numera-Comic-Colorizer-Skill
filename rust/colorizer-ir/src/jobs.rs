@@ -512,7 +512,7 @@ pub struct GuideProvenance {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ValidatedCandidate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub guide_provenance: Option<GuideProvenance>,
+    pub guide_provenance: Option<Box<GuideProvenance>>,
     pub render_job_id: String,
     pub attempt_id: String,
     pub artifact: ResultArtifact,
