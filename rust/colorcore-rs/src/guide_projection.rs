@@ -93,7 +93,13 @@ fn samples(img: &CanonicalImage, i: usize) -> [u8; 4] {
     std::array::from_fn(|c| match img.bit_depth() {
         BitDepth::Rgba8 => p[c],
         BitDepth::Rgba16 => {
-            ((u32::from(u16::from_le_bytes([p[c * 2], p[c * 2 + 1]])) + 128) / 257) as u8
+            let original = u16::from_le_bytes([p[c * 2], p[c * 2 + 1]]);
+            // Alpha is only a visibility flag here. Preserve every nonzero native alpha.
+            if c == 3 {
+                u8::from(original != 0)
+            } else {
+                ((u32::from(original) + 128) / 257) as u8
+            }
         }
     })
 }

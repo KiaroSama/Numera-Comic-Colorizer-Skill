@@ -383,6 +383,7 @@ impl Fixture {
             a_relpath: rel("masks/a.png"),
             r_relpath: rel("masks/r.png"),
             coverage,
+            reviewed_artwork: None,
             mask_sha256: mask_digest(page, 1, &masks).unwrap(),
         };
         self.write(&format!("masks/{}.json", self.id), &ms);

@@ -91,20 +91,20 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
             transform,
             result.declared_transform.is_some(),
         ) {
-            Ok(value) => {
+            Ok((checked, digest, bytes)) => {
+                let origin = match crate::guide::origin(root, &checked, &digest, &job, transform) {
+                    Ok(proof) => proof,
+                    Err(error) => return Ok(quarantine(&error.to_string())),
+                };
                 if std::ptr::eq(primary, artifact) {
-                    verified = Some(value);
+                    verified = Some((checked, digest, bytes, origin));
                 }
             }
             Err(error) => return Ok(quarantine(&error.to_string())),
         }
     }
-    let Some((mut artifact, digest, bytes)) = verified else {
+    let Some((mut artifact, digest, bytes, guide_provenance)) = verified else {
         return Ok(quarantine("original of expected role is missing"));
-    };
-    let guide_provenance = match crate::guide::origin(root, &artifact.relpath, &digest, &job) {
-        Ok(proof) => proof.map(Box::new),
-        Err(error) => return Ok(quarantine(&error.to_string())),
     };
     let attempt_path = attempt_candidate_path(root, &job.render_job_id, &attempt.attempt_id)?;
     let active: Option<ValidatedCandidate> = optional_json(&active_path)?;
@@ -259,7 +259,25 @@ pub fn load_eligible_candidate(
     {
         return Ok(None);
     }
-    effective_transform(&job, candidate.declared_transform.as_ref())?;
+    let transform = effective_transform(&job, candidate.declared_transform.as_ref())?;
+    let archive_path = attempt_candidate_path(root, render_job_id, &candidate.attempt_id)?;
+    let archived: Option<ValidatedCandidate> = match optional_json(&archive_path) {
+        Ok(value) => value,
+        Err(error) if candidate.guide_provenance.is_some() => return Err(error),
+        // Ordinary active candidates do not require a separate historical guide artifact.
+        Err(_) => None,
+    };
+    if (candidate.guide_provenance.is_some()
+        || archived
+            .as_ref()
+            .is_some_and(|p| p.guide_provenance.is_some()))
+        && archived.as_ref() != Some(&candidate)
+    {
+        return Err(ColorizerError::Conflict(
+            "projected guide attempt receipts disagree".into(),
+        ));
+    }
+    crate::guide::verify_stored(root, &candidate, &candidate.sha256, &job, transform)?;
     Ok(Some(candidate))
 }
 /// Verify the successful original used by a current render against its attempt's capabilities.
@@ -336,19 +354,14 @@ pub fn verify_render_ingestion(
     let candidate = active.or(archived).ok_or_else(|| {
         ColorizerError::MissingArtifact("successful host original receipt".into())
     })?;
+    let transform = effective_transform(job, candidate.declared_transform.as_ref())?;
     let (artifact, digest, _) = verify_artifact(
         root,
         &candidate.artifact,
-        effective_transform(job, candidate.declared_transform.as_ref())?,
+        transform,
         candidate.declared_transform.is_some(),
     )?;
-    if let Some(proof) = &candidate.guide_provenance
-        && crate::guide::verify(root, &proof.request_sha256, &digest, job)? != **proof
-    {
-        return Err(ColorizerError::DigestMismatch(
-            "projected guide receipt".into(),
-        ));
-    }
+    crate::guide::verify_stored(root, &candidate, &digest, job, transform)?;
     if &candidate.render_job_id != job_id
         || candidate.attempt_id != attempt.attempt_id
         || candidate.artifact.role != job.expected_role

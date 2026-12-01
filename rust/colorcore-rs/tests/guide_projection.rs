@@ -131,3 +131,40 @@ fn a_foreign_glyph_disappears_only_over_consistent_target_art() {
     );
     assert_eq!(ambiguous.support[middle], 0);
 }
+
+#[test]
+fn tiny_nonzero_native_alpha_admits_source_chroma() {
+    let image = |rgb: [u16; 3], alpha: [u16; 4]| {
+        let pixels = alpha
+            .into_iter()
+            .flat_map(|a| {
+                [rgb[0], rgb[1], rgb[2], a]
+                    .into_iter()
+                    .flat_map(u16::to_le_bytes)
+            })
+            .collect();
+        CanonicalImage::new(2, 2, BitDepth::Rgba16, pixels).unwrap()
+    };
+    let target = image([50001, 50002, 50003], [1, 0, 1, 1]);
+    let donor = image([50300; 3], [1, 1, 0, 1]);
+    let guide = image([65535, 44000, 33000], [1, 1, 1, 0]);
+    let p = [[0., 0.], [1., 0.], [0., 1.]];
+    let panels = [GuidePanel {
+        bounds: [0, 0, 2, 2],
+        target: p,
+        donor: p,
+        guide: p,
+    }];
+    let r = project_guide(GuideInputs {
+        target: &target,
+        donor: &donor,
+        guide: &guide,
+        art: &[255; 4],
+        target_guard: &[0; 4],
+        donor_guard: &[0; 4],
+        panels: &panels,
+    })
+    .unwrap();
+    assert_eq!(r.support, [255, 0, 0, 0]);
+    assert_eq!(&r.candidate.bytes()[6..], &target.bytes()[6..]);
+}
