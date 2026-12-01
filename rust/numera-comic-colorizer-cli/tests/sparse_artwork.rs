@@ -128,6 +128,7 @@ fn sparse_subjects_require_reviewed_source_bound_coverage() {
     let qa = f.ok(["qa", "check", "--project", book, "--page", id]);
     assert_eq!(qa[0]["passed"], true, "{qa}");
     assert_eq!(qa[0]["protected_changed_pixels"], 0);
+    verify_label_only_derivation(&f, &scoped, &e);
     let sidecar = work.join(scoped.artwork_path().unwrap().as_str());
     let original = fs::read(&sidecar).unwrap();
     fs::write(&sidecar, b"corrupt").unwrap();
@@ -158,4 +159,42 @@ fn sparse_subjects_require_reviewed_source_bound_coverage() {
             .unwrap()
             .is_empty()
     );
+}
+
+fn verify_label_only_derivation(f: &flow::Flow, scoped: &MaskSet, e: &[u8]) {
+    use colorizer_ir::WorkRoot;
+    use colorizer_vision::{MaskBuffers, apply_label_revision};
+    let root = WorkRoot::open(f.temp.path().join(f.project_arg())).unwrap();
+    let mut page = f.project().pages[0].clone();
+    let buffers = MaskBuffers {
+        width: scoped.width,
+        height: scoped.height,
+        p: e.iter().map(|&v| 255 - v).collect(),
+        e: e.to_vec(),
+        u: vec![0; e.len()],
+        a: e.to_vec(),
+        r: e.iter().map(|&v| if v == 0 { 0 } else { 17 }).collect(),
+    };
+    let mut changed = buffers.clone();
+    changed.a[e.iter().position(|&v| v != 0).unwrap()] = 128;
+    assert!(apply_label_revision(&mut page, scoped, changed, &root).is_err());
+    assert_eq!(page.mask_rev, Some(scoped.revision));
+    let source_path = root.resolve(&page.canonical_relpath).unwrap();
+    let saved = fs::read(&source_path).unwrap();
+    fs::write(&source_path, b"different page").unwrap();
+    assert!(apply_label_revision(&mut page, scoped, buffers.clone(), &root).is_err());
+    fs::write(source_path, saved).unwrap();
+    let (fresh, _, regions) = apply_label_revision(&mut page, scoped, buffers, &root).unwrap();
+    assert!(regions.findings.is_empty());
+    assert_eq!(regions.regions[0].id, 17);
+    let receipt = fresh.reviewed_artwork.as_ref().unwrap();
+    let original = scoped.reviewed_artwork.as_ref().unwrap();
+    assert_eq!(receipt.review, original.review);
+    assert_eq!(
+        receipt.carried_from_mask_sha256.as_ref(),
+        Some(&scoped.mask_sha256)
+    );
+    assert_eq!(receipt.considered_pixels, original.considered_pixels);
+    let bytes = |m: &MaskSet| fs::read(root.resolve(&m.artwork_path().unwrap()).unwrap()).unwrap();
+    assert_eq!(bytes(scoped), bytes(&fresh));
 }

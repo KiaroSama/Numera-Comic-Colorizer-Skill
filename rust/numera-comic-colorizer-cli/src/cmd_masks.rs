@@ -179,8 +179,16 @@ fn load_plane(
     )?))
 }
 
-pub(crate) fn read_plane_file(name: &str, raw: &Path, base_dir: &Path) -> ColorizerResult<Vec<u8>> {
-    const MAX_BYTES: u64 = 32 * 1024 * 1024;
+fn read_plane_file(name: &str, raw: &Path, base_dir: &Path) -> ColorizerResult<Vec<u8>> {
+    read_override_image(name, raw, base_dir, 32 << 20)
+}
+
+pub(crate) fn read_override_image(
+    name: &str,
+    raw: &Path,
+    base_dir: &Path,
+    max_bytes: u64,
+) -> ColorizerResult<Vec<u8>> {
     let resolved = if raw.is_absolute() {
         raw.to_path_buf()
     } else {
@@ -228,14 +236,14 @@ pub(crate) fn read_plane_file(name: &str, raw: &Path, base_dir: &Path) -> Colori
     }
     let too_large =
         || ColorizerError::BudgetExhausted(format!("mask override plane {name} PNG bytes"));
-    if metadata.len() > MAX_BYTES {
+    if metadata.len() > max_bytes {
         return Err(too_large());
     }
     let mut bytes = Vec::new();
     fs::File::open(resolved)?
-        .take(MAX_BYTES + 1)
+        .take(max_bytes + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_BYTES {
+    if bytes.len() as u64 > max_bytes {
         return Err(too_large());
     }
 

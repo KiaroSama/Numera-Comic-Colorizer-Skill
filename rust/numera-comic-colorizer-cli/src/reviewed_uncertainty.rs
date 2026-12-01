@@ -1,5 +1,5 @@
 //! Evidence for restoring color to visibly illustrated samples in a detector's uncertain area.
-use crate::{cmd_masks::read_plane_file, files::invalid};
+use crate::{cmd_masks::read_override_image, files::invalid};
 use colorizer_ir::{ColorizerError, ColorizerResult, MaskSet, Sha256Digest};
 use image::DynamicImage;
 use serde::Deserialize;
@@ -16,8 +16,8 @@ struct EvidenceImage {
 }
 
 impl EvidenceImage {
-    fn bytes(&self, label: &str, base: &Path) -> ColorizerResult<Vec<u8>> {
-        let bytes = read_plane_file(label, &self.png, base)?;
+    fn bytes(&self, label: &str, base: &Path, max_bytes: u64) -> ColorizerResult<Vec<u8>> {
+        let bytes = read_override_image(label, &self.png, base, max_bytes)?;
         if Sha256Digest::from_bytes(&bytes) != self.sha256 {
             return Err(ColorizerError::DigestMismatch(label.to_owned()));
         }
@@ -27,7 +27,7 @@ impl EvidenceImage {
     fn plane(&self, label: &str, base: &Path, mask: &MaskSet) -> ColorizerResult<Vec<u8>> {
         let values = colorizer_vision::decode_gray_plane(
             label,
-            &self.bytes(label, base)?,
+            &self.bytes(label, base, 32 << 20)?,
             mask.width,
             mask.height,
         )?;
@@ -86,7 +86,10 @@ impl UncertaintyReview {
             ));
         }
         let mut reader = image::ImageReader::with_format(
-            Cursor::new(self.guide.bytes("registered color guide", base)?),
+            Cursor::new(
+                self.guide
+                    .bytes("registered color guide", base, 128 << 20)?,
+            ),
             image::ImageFormat::Png,
         );
         let mut limits = image::Limits::default();
@@ -102,8 +105,8 @@ impl UncertaintyReview {
                 "registered guide must be in the destination page coordinates",
             ));
         }
-        let source = source.to_rgba8();
-        let guide = guide.into_rgba8();
+        let source = source.to_rgba16();
+        let guide = guide.into_rgba16();
         let mut released = 0usize;
         for (i, (&old, &new)) in previous_u.iter().zip(proposed_e).enumerate() {
             if old == 0 || new == 0 {
@@ -115,10 +118,10 @@ impl UncertaintyReview {
             if illustration[i] == 0
                 || support[i] == 0
                 || keep[i] != 0
-                || original[..3].iter().copied().max().unwrap_or(0) <= 32
-                || original[3] != 255
-                || alpha != 255
-                || r.max(g).max(b) - r.min(g).min(b) < 2
+                || original[..3].iter().copied().max().unwrap_or(0) <= 32 * 257
+                || original[3] != u16::MAX
+                || alpha != u16::MAX
+                || r.max(g).max(b) - r.min(g).min(b) < 2 * 257
             {
                 return Err(invalid(format!(
                     "unverified uncertain artwork at ({}, {})",

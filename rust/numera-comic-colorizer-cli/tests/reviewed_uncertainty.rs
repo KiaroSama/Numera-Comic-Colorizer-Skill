@@ -94,6 +94,17 @@ fn restores_only_verified_illustration_from_a_current_uncertainty_mask() {
     protected["keep"] = evidence("forbidden.png");
     put(&proposal(12, &edit, &protected, &e, &u));
     assert!(!run(dir, args).status.success());
+    let mut precise = image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_pixel(
+        8,
+        8,
+        image::Rgba([51000, 33000, 22000, u16::MAX]),
+    );
+    precise.put_pixel(4, 1, image::Rgba([51000, 33000, 22000, u16::MAX - 1]));
+    precise.save(dir.join("alpha16.png")).unwrap();
+    let mut translucent = trace.clone();
+    translucent["guide"] = evidence("alpha16.png");
+    put(&proposal(12, &edit, &translucent, &e, &u));
+    assert!(!run(dir, args).status.success());
     let mut stale = trace.clone();
     stale["mask_sha256"] = json!(Sha256Digest::from_bytes(b"prior"));
     put(&proposal(12, &edit, &stale, &e, &u));
