@@ -117,14 +117,13 @@ impl Guide {
         {
             return None;
         }
-        let coverage = f32::from(masks.a[index]) / 255.0;
         let guide = self.pixels.linear_rgb(index);
-        // Invert the native blend before matching so the same material can span source shading.
+        // The candidate represents full coverage. Compose applies the native A plane once.
         Some(std::array::from_fn(|channel| {
             if source[channel] == 0.0 {
                 255
             } else {
-                linear_to_srgb_u8(1.0 - (1.0 - guide[channel] / source[channel]) / coverage)
+                linear_to_srgb_u8(guide[channel] / source[channel])
             }
         }))
     }

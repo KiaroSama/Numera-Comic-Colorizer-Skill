@@ -15,6 +15,10 @@ pub struct Cli {
 }
 #[derive(Subcommand)]
 pub enum Command {
+    Guide {
+        #[command(subcommand)]
+        action: Guide,
+    },
     Doctor,
     Import {
         input: PathBuf,
@@ -510,4 +514,21 @@ impl From<InstallFormat> for colorizer_install::PluginFormat {
             InstallFormat::PortableBinary => Self::PortableBinary,
         }
     }
+}
+
+#[derive(Subcommand)]
+pub enum Guide {
+    /// Register a donor color field to a source-bound target page.
+    Project {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        page: String,
+        #[arg(long)]
+        donor_project: PathBuf,
+        #[arg(long)]
+        donor_page: String,
+        #[arg(long)]
+        request: PathBuf,
+    },
 }

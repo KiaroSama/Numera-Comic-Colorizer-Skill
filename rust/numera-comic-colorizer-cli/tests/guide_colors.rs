@@ -4,7 +4,7 @@ mod flow;
 mod support;
 
 use colorcore_rs::{linear_to_srgb_u8, srgb_u8_to_linear};
-use colorizer_ir::{ColorBible, MaskSet, Sha256Digest};
+use colorizer_ir::{ColorBible, MaskSet, Project, Sha256Digest};
 use flow::{Flow, write};
 use image::{GrayImage, Luma, Rgba, RgbaImage};
 use serde_json::json;
@@ -18,8 +18,10 @@ fn region_flat_consumes_a_tiny_reviewed_accent_and_rejects_stale_input() {
     for x in 0..source.width() {
         source.put_pixel(x, 0, Rgba([0, 0, 0, 255]));
     }
-    let shaded = (9, 8);
-    source.put_pixel(shaded.0, shaded.1, Rgba([112, 112, 112, 255]));
+    for x in [1, 2] {
+        source.put_pixel(x, 0, Rgba([160, 160, 160, 255]));
+    }
+    let partial = (9, 8);
     source.save(input.join("page_02.png")).unwrap();
     RgbaImage::from_pixel(32, 24, Rgba([226, 51, 115, 255]))
         .save(input.join("page_10.png"))
@@ -52,7 +54,7 @@ fn region_flat_consumes_a_tiny_reviewed_accent_and_rejects_stale_input() {
         alpha[x] = 0;
         labels[x] = 0;
     }
-    alpha[(shaded.1 * width + shaded.0) as usize] = 128;
+    alpha[(partial.1 * width + partial.0) as usize] = 128;
     write(
         f.temp.path().join("initial.json"),
         &json!({
@@ -73,55 +75,82 @@ fn region_flat_consumes_a_tiny_reviewed_accent_and_rejects_stale_input() {
     let mask_path = f.work.join(format!("masks/{id}.json"));
     let current: MaskSet = read(&mask_path);
     let bible: ColorBible = read(f.work.join("color-bible.json"));
-    let projection_binding = json!({
-        "schema_version":1,"page_id":id,"source_sha256":page.canonical_sha256,
-        "donor_page_id":id,"donor_source_sha256":Sha256Digest::from_bytes(b"donor source"),
-        "mask_sha256":current.mask_sha256,
-    });
-    let projection_bytes = serde_json::to_vec(&projection_binding).unwrap();
-    let request = Sha256Digest::from_bytes(&projection_bytes);
-    let relative = format!("guides/{request}");
-    let directory = f.work.join(&relative);
-    fs::create_dir_all(&directory).unwrap();
-    let candidate = directory.join("candidate.png");
-    let support = directory.join("support.png");
-    let receipt = directory.join("receipt.json");
-    let projection_request = directory.join("request.json");
-    fs::write(&projection_request, &projection_bytes).unwrap();
+    let fixture = f.temp.path();
+    let donor_input = fixture.join("donor-input");
+    fs::create_dir(&donor_input).unwrap();
+    RgbaImage::from_pixel(width, height, Rgba([175, 175, 175, 255]))
+        .save(donor_input.join("page.png"))
+        .unwrap();
+    f.ok([
+        "import",
+        donor_input.to_str().unwrap(),
+        "--out",
+        "donor-edition",
+    ]);
+    let donor: Project = read(fixture.join("donor-edition/work/project.json"));
+    let donor_page = &donor.pages[0];
 
-    let base = [128, 96, 64];
-    let accent = [42, 68, 142];
-    let mut image = RgbaImage::from_pixel(width, height, Rgba([base[0], base[1], base[2], 255]));
+    let mut image = RgbaImage::from_pixel(width, height, Rgba([240, 140, 80, 255]));
     for (x, y) in [(15, 11), (16, 11), (15, 12)] {
-        image.put_pixel(x, y, Rgba([accent[0], accent[1], accent[2], 255]));
+        image.put_pixel(x, y, Rgba([50, 100, 235, 255]));
     }
-    let shaded_base = base.map(|sample| {
-        let factor = srgb_u8_to_linear(sample) / srgb_u8_to_linear(160);
-        linear_to_srgb_u8(srgb_u8_to_linear(112) * (1.0 - 128.0 / 255.0 * (1.0 - factor)))
-    });
-    image.put_pixel(
-        shaded.0,
-        shaded.1,
-        Rgba([shaded_base[0], shaded_base[1], shaded_base[2], 255]),
-    );
-    image.put_pixel(25, 16, Rgba([132, 140, 51, 255]));
-    image.save(&candidate).unwrap();
-    let mut valid = GrayImage::from_pixel(width, height, Luma([255]));
-    valid.put_pixel(width - 1, height - 1, Luma([0]));
-    valid.save(&support).unwrap();
+    image.put_pixel(25, 16, Rgba([90, 222, 70, 255]));
+    image.save(fixture.join("host.png")).unwrap();
+    let mut art = GrayImage::from_pixel(width, height, Luma([255]));
+    art.put_pixel(width - 1, height - 1, Luma([0]));
+    art.save(fixture.join("art.png")).unwrap();
+    GrayImage::new(width, height)
+        .save(fixture.join("guard.png"))
+        .unwrap();
+    let file =
+        |name| json!({"path":name,"sha256":Sha256Digest::from_file(fixture.join(name)).unwrap()});
+    let landmarks = [[0, 0], [width - 1, 0], [0, height - 1]];
     write(
-        &receipt,
+        fixture.join("projection.json"),
         &json!({
-            "schema_version":1,"method":"source-chroma-v1","page_id":id,
+            "schema_version":1,"page_id":id,
             "source_sha256":page.canonical_sha256,"mask_sha256":current.mask_sha256,
-            "donor_page_id":id,"donor_source_sha256":projection_binding["donor_source_sha256"],
-            "request_sha256":request,"width":width,"height":height,
-            "candidate_relpath":format!("{relative}/candidate.png"),
-            "support_relpath":format!("{relative}/support.png"),
-            "candidate_sha256":Sha256Digest::from_file(&candidate).unwrap(),
-            "support_sha256":Sha256Digest::from_file(&support).unwrap()
+            "donor_page_id":donor_page.page_id,"donor_source_sha256":donor_page.canonical_sha256,
+            "guide":file("host.png"),"art":file("art.png"),
+            "target_guard":file("guard.png"),"donor_guard":file("guard.png"),
+            "panels":[{"bounds":[0,0,width,height],"target":landmarks,"donor":landmarks,"guide":landmarks}]
         }),
     );
+    let projected = f.ok([
+        "guide",
+        "project",
+        "--project",
+        p,
+        "--page",
+        id,
+        "--donor-project",
+        "donor-edition",
+        "--donor-page",
+        donor_page.page_id.as_str(),
+        "--request",
+        "projection.json",
+    ]);
+    let request = projected["request_sha256"].as_str().unwrap();
+    let directory = f.work.join("guides").join(request);
+    let candidate = directory.join("candidate.png");
+    let receipt = directory.join("receipt.json");
+    let projection_request = directory.join("request.json");
+    let projection_bytes = fs::read(&projection_request).unwrap();
+    let image = image::open(&candidate).unwrap().into_rgba8();
+    let rgb = |xy| {
+        let [r, g, b, _] = image[xy].0;
+        [r, g, b]
+    };
+    let base = rgb((5, 5));
+    let accent = rgb((15, 11));
+    assert!(base[0] > base[2] && accent[2] > accent[0]);
+    assert_eq!(rgb(partial), base);
+    let partial_base = base.map(|sample| {
+        let coverage = 128.0 / 255.0;
+        linear_to_srgb_u8(
+            srgb_u8_to_linear(160) * (1.0 - coverage) + srgb_u8_to_linear(sample) * coverage,
+        )
+    });
 
     let mut manifest = json!({
         "schema_version":1,"project_id":project.project_id,"page_id":id,
@@ -193,6 +222,11 @@ fn region_flat_consumes_a_tiny_reviewed_accent_and_rejects_stale_input() {
     );
     let next: MaskSet = read(&mask_path);
     assert_eq!(next.revision, current.revision + 1);
+    let new_labels = image::open(f.work.join(next.r_relpath.as_str()))
+        .unwrap()
+        .into_luma16();
+    assert_eq!(new_labels[(5, 5)], new_labels[partial]);
+    assert_ne!(new_labels[(5, 5)], new_labels[(15, 11)]);
     for (was, now) in [
         (current.p_relpath, next.p_relpath),
         (current.e_relpath, next.e_relpath),
@@ -215,7 +249,7 @@ fn region_flat_consumes_a_tiny_reviewed_accent_and_rejects_stale_input() {
     let rendered = image::open(f.work.join(format!("rendered/{id}.png")))
         .unwrap()
         .into_rgba8();
-    for ((x, y), expected) in [((15, 11), accent), ((5, 5), base), (shaded, shaded_base)] {
+    for ((x, y), expected) in [((15, 11), accent), ((5, 5), base), (partial, partial_base)] {
         let pixel = rendered.get_pixel(x, y);
         assert!(
             pixel

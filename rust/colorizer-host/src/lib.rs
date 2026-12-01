@@ -3,6 +3,7 @@
 pub mod capabilities;
 mod current_regions;
 pub mod example_gen;
+mod guide;
 pub mod ingest;
 pub mod jobs;
 pub mod prompts;
