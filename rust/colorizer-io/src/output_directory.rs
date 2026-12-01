@@ -219,9 +219,10 @@ fn open_directory(path: &Path) -> io::Result<File> {
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const FILE_SHARE_READ: u32 = 1;
     const FILE_SHARE_WRITE: u32 = 2;
-    // Keep each directory name attached while staging, verifying, and publishing.
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    // Only metadata access is needed to hold a traversable ancestor against replacement.
     File::options()
-        .read(true)
+        .access_mode(FILE_READ_ATTRIBUTES)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)

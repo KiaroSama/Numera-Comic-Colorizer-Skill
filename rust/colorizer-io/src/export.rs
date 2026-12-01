@@ -238,6 +238,17 @@ fn write_export(
         .path
         .file_name()
         .ok_or_else(|| invalid("export destination needs a filename"))?;
+    // Path::file_name normalizes trailing separators and a final "." component.
+    // File exports must address the same leaf the caller actually supplied.
+    if spec.format != ExportFormat::PngDir
+        && !spec
+            .path
+            .as_os_str()
+            .as_encoded_bytes()
+            .ends_with(leaf.as_encoded_bytes())
+    {
+        return Err(invalid("file export destination must end in a filename"));
+    }
     let parent = Directory::existing(parent)?;
     let stage = StagingDirectory::new(&parent)?;
     let staged = &stage.directory;
