@@ -76,9 +76,9 @@ Keep its cover, credits and other extras in order when they are part of the deli
   edition can leave faint duplicate lettering even when the artwork lines up.
 - On sparse panels, check where subject material meets bare paper and keep the surrounding paper clear. Compare
   pale costume fabric with the source to confirm that its screen dots and shading remain visible.
-- Use matched crops from real pages to check an eye, pale fabric, a lettering edge and an area guided by a color
-  point when present. Compare small accents such as iris color with the approved palette and exact appearance
-  reference. Check character identity and appearance in the full panel.
+- When they appear in the edition, use matched crops from real pages to check eyes, pale fabric, lettering edges
+  and areas guided by color points. Compare small accents such as iris color with the approved palette and exact
+  appearance reference. Check character identity and appearance in the full panel.
 
 ## Historical Windows workstation checks
 
