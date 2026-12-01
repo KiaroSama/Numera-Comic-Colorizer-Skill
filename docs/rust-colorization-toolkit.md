@@ -74,3 +74,20 @@ A detector rectangle can cross both lettering and illustrated material. To resto
 | `keep` | This edition’s lettering, watermarks and other marks to preserve |
 
 The three masks are binary 8-bit grayscale PNGs. For every sample moving from uncertain to editable, the CLI checks both positive masks, the keep mask, the source ink level and the actual guide color. A stale digest or a single unsupported sample rejects the entire revision. The saved mask metadata records the reviewer, reason, sample count and input digests. Normal mask protections and the separate reason for removing an automatic protection false positive still apply.
+
+## Apply reviewed guide colors
+
+Build or revise the target page's masks, lock its palette, then project a guide onto that edition's canonical page. Review the projected candidate and its support at native resolution. Use the same mask revision for the projection and the color request.
+
+```powershell
+numera-comic-colorizer masks guide-colors --project $project --page $page --manifest colors.json
+numera-comic-colorizer compose --project $project --mode region-flat
+```
+
+The JSON request requires `schema_version` (1), `project_id`, `page_id`, `source_sha256`, `prior_mask_sha256`, `palette_sha256` (the locked palette's `content_sha256`), `guide_request_sha256`, `guide_receipt_sha256`, `reviewer`, `reason` and `samples`. Where cast review is active, include the current `cast_approval_sha256`. Hash the exact projection receipt and request bytes. The command checks those files, both projected PNGs and the current source, mask and palette.
+
+Set each sample's numeric `region_label`, zero-based `xy` and `max_rgb_distance` (0–442). For example, take one sample in the face and another inside the iris when they share a label. A projected guide represents the full-coverage tint of the source. The command recovers its material factor in linear light, clamps it to the compositor's range and encodes it as sRGB. The nearest eligible sample in the original label wins within its stated distance in that material color space. Exact ties use the first listed sample. Native composition applies coverage from `A` once.
+
+State the locked `character_id`, `state_id` and `swatch_key` inside the sample's `swatch` object for managed-cast colors and when splitting an already bound region. The guide sample decides membership. A locked swatch supplies its exact palette color. With no cast workflow or parent identity, the reviewed guide material can supply the native color.
+
+The command changes region labels and their color evidence. Protection, uncertainty, editable and alpha planes are preserved. Pixels outside guide support, transparent source pixels and retained black ink receive no new color. By default, unmatched pixels retain their prior evidence. Set `leave_unmatched_uncolored` to `true` when you have reviewed the selected region and want its previously unresolved remainder to stay uncolored. Apply guide colors before adding source-scoped palette anchors. The command reports revised regions and a receipt with projected sample colors, material colors, pixel counts and digests.

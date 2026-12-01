@@ -75,7 +75,11 @@ pub(crate) fn load(
     Ok((masks, b, regions))
 }
 
-fn write_region_map(root: &WorkRoot, masks: &MaskSet, map: &RegionMap) -> ColorizerResult<()> {
+pub(crate) fn write_region_map(
+    root: &WorkRoot,
+    masks: &MaskSet,
+    map: &RegionMap,
+) -> ColorizerResult<()> {
     std::fs::create_dir_all(path(root, "regions")?)?;
     crate::files::json(
         root,
@@ -256,6 +260,7 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
             (project, page.as_deref())
         }
         Masks::Revise { project, page, .. }
+        | Masks::GuideColors { project, page, .. }
         | Masks::Refine { project, page, .. }
         | Masks::ImportDetections { project, page, .. }
         | Masks::Hints { project, page, .. } => (project, Some(page.as_str())),
@@ -263,6 +268,9 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
     let root = open(project_path)?;
     let lock = root.lock()?;
     let mut p = load_project_unlocked(&root)?;
+    if let Masks::GuideColors { page, manifest, .. } = &action {
+        return crate::cmd_guide_colors::run(&root, &lock, &mut p, page, manifest);
+    }
     let selected_pages = pages(&p, selected)?;
     if let Masks::Hints { spacing, .. } = &action {
         return crate::cmd_mask_tools::hints(&root, &p, selected_pages[0], *spacing);

@@ -279,6 +279,15 @@ pub enum Palette {
 }
 #[derive(Subcommand)]
 pub enum Masks {
+    /// Apply reviewed source-coordinate guide colors to existing editable regions.
+    GuideColors {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        page: String,
+        #[arg(long)]
+        manifest: PathBuf,
+    },
     /// Split editable regions using contracted light cores and gap-aware regrowth.
     Refine {
         #[arg(long)]
