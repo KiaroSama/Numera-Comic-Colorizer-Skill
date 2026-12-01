@@ -1,6 +1,8 @@
 //! Local source geometry, protection, and reference evidence.
 #![forbid(unsafe_code)]
 
+mod artwork;
+pub use artwork::{ReviewedArtworkInput, decode_gray_plane};
 pub mod classify;
 pub mod correspondence;
 pub mod crops;
@@ -19,10 +21,10 @@ pub use {
     detections::*,
     flatting::*,
     masks::{
-        MaskBuffers, MaskRevisionOptions, ProtectionPolicy, apply_mask_revision,
-        apply_mask_revision_with_options, build_masks, build_masks_retaining_uncertainty,
-        has_confirmed_or_manual_protection, load_auto_protection, protection_reviewed,
-        render_mask_overlay_png, validate_masks,
+        MaskBuffers, MaskRevisionOptions, ProtectionPolicy, apply_label_revision,
+        apply_mask_revision, apply_mask_revision_with_options, build_masks,
+        build_masks_retaining_uncertainty, has_confirmed_or_manual_protection,
+        load_auto_protection, protection_reviewed, render_mask_overlay_png, validate_masks,
     },
     references::*,
     regions::*,

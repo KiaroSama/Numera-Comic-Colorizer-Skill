@@ -3,15 +3,17 @@ use crate::{
     cmd_masks::{load, write_region_map},
     files::*,
 };
-use colorcore_rs::{CanonicalImage, ComposeOptions, MaskBuffers, relative_luminance};
+use colorcore_rs::{
+    CanonicalImage, ComposeOptions, MaskBuffers, linear_to_srgb_u8, relative_luminance,
+};
 use colorizer_ir::*;
 use colorizer_review::{RegionEvidence, RequiredRegion, write_region_evidence};
-use image::{ColorType, GrayImage, RgbaImage};
+use image::{ColorType, GrayImage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::File,
+    fs::{self, File},
     io::{Cursor, Read},
     path::Path,
 };
@@ -56,13 +58,21 @@ struct Swatch {
     swatch_key: String,
 }
 
-#[derive(Deserialize)]
-struct ProjectionReceipt {
+#[derive(Deserialize, PartialEq, Eq)]
+struct ProjectionBinding {
     schema_version: u32,
-    method: String,
     page_id: PageId,
     source_sha256: Sha256Digest,
     mask_sha256: Option<Sha256Digest>,
+    donor_page_id: PageId,
+    donor_source_sha256: Sha256Digest,
+}
+
+#[derive(Deserialize)]
+struct ProjectionReceipt {
+    #[serde(flatten)]
+    binding: ProjectionBinding,
+    method: String,
     request_sha256: Sha256Digest,
     width: u32,
     height: u32,
@@ -76,32 +86,47 @@ struct ProjectionReceipt {
 struct Selection {
     label: u16,
     guide_srgb: [u8; 3],
+    matching_srgb: [u8; 3],
     output_srgb: [u8; 3],
     pixel_count: u64,
 }
 
 struct Guide {
-    pixels: RgbaImage,
+    pixels: CanonicalImage,
     support: GrayImage,
     source: CanonicalImage,
     ink_floor: f32,
 }
 
 impl Guide {
-    fn sample(&self, masks: &MaskBuffers, index: usize) -> Option<[u8; 3]> {
+    fn material(&self, masks: &MaskBuffers, index: usize) -> Option<[u8; 3]> {
         if masks.protected(index) || masks.a[index] == 0 || self.support.as_raw()[index] == 0 {
             return None;
         }
-        let [r, g, b, alpha] = self.pixels.as_raw().as_chunks::<4>().0[index];
-        let source = self.source.pixel_bytes(index);
-        let visible = match self.source.bit_depth() {
-            colorcore_rs::BitDepth::Rgba8 => source[3] != 0,
-            colorcore_rs::BitDepth::Rgba16 => source[6] != 0 || source[7] != 0,
+        let visible = |image: &CanonicalImage| {
+            let pixel = image.pixel_bytes(index);
+            match image.bit_depth() {
+                colorcore_rs::BitDepth::Rgba8 => pixel[3] != 0,
+                colorcore_rs::BitDepth::Rgba16 => pixel[6] != 0 || pixel[7] != 0,
+            }
         };
-        (alpha != 0
-            && visible
-            && relative_luminance(self.source.linear_rgb(index)) > self.ink_floor)
-            .then_some([r, g, b])
+        let source = self.source.linear_rgb(index);
+        if !visible(&self.pixels)
+            || !visible(&self.source)
+            || relative_luminance(source) <= self.ink_floor
+        {
+            return None;
+        }
+        let coverage = f32::from(masks.a[index]) / 255.0;
+        let guide = self.pixels.linear_rgb(index);
+        // Invert the native blend before matching so the same material can span source shading.
+        Some(std::array::from_fn(|channel| {
+            if source[channel] == 0.0 {
+                255
+            } else {
+                linear_to_srgb_u8(1.0 - (1.0 - guide[channel] / source[channel]) / coverage)
+            }
+        }))
     }
 }
 
@@ -111,6 +136,9 @@ fn verified_bytes(
     limit: u64,
     name: &str,
 ) -> ColorizerResult<Vec<u8>> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(invalid(format!("{name} must be a regular file")));
+    }
     let mut bytes = Vec::new();
     File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
@@ -136,11 +164,19 @@ fn read_projection(
         "projected guide receipt",
     )?;
     let receipt: ProjectionReceipt = serde_json::from_slice(&receipt_bytes)?;
-    if receipt.schema_version != SCHEMA_VERSION
+    let request_bytes = verified_bytes(
+        &path(root, format!("{directory}/request.json"))?,
+        &input.guide_request_sha256,
+        1024 * 1024,
+        "projected guide request",
+    )?;
+    let request: ProjectionBinding = serde_json::from_slice(&request_bytes)?;
+    if request != receipt.binding
+        || request.schema_version != SCHEMA_VERSION
         || receipt.method != "source-chroma-v1"
-        || receipt.page_id != page.page_id
-        || receipt.source_sha256 != page.canonical_sha256
-        || receipt.mask_sha256.as_ref() != Some(&current.mask_sha256)
+        || request.page_id != page.page_id
+        || request.source_sha256 != page.canonical_sha256
+        || request.mask_sha256.as_ref() != Some(&current.mask_sha256)
         || receipt.request_sha256 != input.guide_request_sha256
         || (receipt.width, receipt.height) != (page.width, page.height)
         || receipt.candidate_relpath.as_str() != format!("{directory}/candidate.png")
@@ -175,7 +211,10 @@ fn read_projection(
     } else {
         ColorType::Rgba8
     };
-    let pixels = png(&receipt.candidate_relpath, &receipt.candidate_sha256, color)?.into_rgba8();
+    let pixels = canonical(
+        png(&receipt.candidate_relpath, &receipt.candidate_sha256, color)?,
+        page.bit_depth,
+    )?;
     let support = png(
         &receipt.support_relpath,
         &receipt.support_sha256,
@@ -203,13 +242,13 @@ fn read_projection(
 fn sample_color(
     sample: &Sample,
     parent: &RequiredRegion,
-    guide: [u8; 3],
+    material: [u8; 3],
     bible: &ColorBible,
     managed: bool,
 ) -> ColorizerResult<[u8; 3]> {
     let existing_identity = (&parent.character_id, &parent.state_id, &parent.swatch_key);
     match (&sample.swatch, existing_identity) {
-        (None, (None, None, None)) if !managed => Ok(guide),
+        (None, (None, None, None)) if !managed => Ok(material),
         (Some(swatch), (character, state, _))
             if character
                 .as_ref()
@@ -265,12 +304,12 @@ fn label_regions(
             ));
         }
         let index = y as usize * width + x as usize;
-        let guide_srgb = guide
-            .sample(masks, index)
+        let matching_srgb = guide
+            .material(masks, index)
             .filter(|_| masks.r[index] == label)
             .ok_or_else(|| invalid("guide sample is outside supported, editable source artwork"))?;
         let samples = parents.entry(label).or_default();
-        if samples.len() == MAX_PER_REGION || !colors.insert((label, guide_srgb)) {
+        if samples.len() == MAX_PER_REGION || !colors.insert((label, matching_srgb)) {
             return Err(invalid("too many or duplicate guide colors in one region"));
         }
         samples.push(number);
@@ -278,8 +317,9 @@ fn label_regions(
             label: labels
                 .next()
                 .ok_or_else(|| ColorizerError::BudgetExhausted("native region labels".into()))?,
-            guide_srgb,
-            output_srgb: sample_color(sample, parent, guide_srgb, bible, managed)?,
+            guide_srgb: guide.pixels.linear_rgb(index).map(linear_to_srgb_u8),
+            matching_srgb,
+            output_srgb: sample_color(sample, parent, matching_srgb, bible, managed)?,
             pixel_count: 0,
         });
     }
@@ -287,14 +327,14 @@ fn label_regions(
         let Some(samples) = parents.get(&masks.r[index]) else {
             continue;
         };
-        let Some(color) = guide.sample(masks, index) else {
+        let Some(color) = guide.material(masks, index) else {
             continue;
         };
         let closest = samples
             .iter()
             .copied()
             .filter_map(|number| {
-                let distance = rgb_distance(color, selections[number].guide_srgb);
+                let distance = rgb_distance(color, selections[number].matching_srgb);
                 (distance <= u32::from(input.samples[number].max_rgb_distance).pow(2))
                     .then_some((distance, number))
             })
@@ -410,7 +450,10 @@ pub(crate) fn run(
                 srgb: Some(selection.output_srgb),
             }
         } else {
-            let mut row = old[&label].clone();
+            let mut row = (*old
+                .get(&label)
+                .ok_or_else(|| invalid("unknown region after guide colors"))?)
+            .clone();
             if selected_parents.contains(&label) && !row.resolved && input.leave_unmatched_uncolored
             {
                 row.required = false;
@@ -434,7 +477,7 @@ pub(crate) fn run(
         RelativeWorkPath::new(&receipt_path)?,
     ];
     with_mask_artifact_transaction(root, lock, &paths, &[(id.clone(), revision)], || {
-        let (next, _, map) = colorizer_vision::apply_mask_revision(
+        let (next, _, map) = colorizer_vision::apply_label_revision(
             &mut project.pages[index],
             &current,
             masks,
@@ -451,7 +494,7 @@ pub(crate) fn run(
             text_bounds: previous.text_bounds,
         };
         let receipt = json!({
-            "schema_version":SCHEMA_VERSION,"review":input,
+            "schema_version":SCHEMA_VERSION,"review":input,"matching_space":"native-material-srgb",
             "mask_rev":next.revision,"mask_sha256":next.mask_sha256,
             "candidate_sha256":projection.candidate_sha256,"support_sha256":projection.support_sha256,
             "samples":selections,

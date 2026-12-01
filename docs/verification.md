@@ -65,6 +65,21 @@ On separate attempts, check that an undeclared size mismatch and a nonuniform sc
 4. Run `compose --project <path> --mode smooth-field`, then run QA and visual review before exporting losslessly. Compare the approved render with the source at native resolution: exact width and height, no changes to protected pixels, and no redrawn line art, textures, screentones, hatching, or object shapes.
 5. Write a manifest with `project_dir` and `package` paths relative to the manifest and one `artifacts` entry per rendered page. Each entry records `path` relative to `work/`, `sha256`, `width`, and `height`. Run `cargo run --locked -p xtask -- evaluate --live-results <manifest>`. Check `local_export` and `host_ingestion` separately. Require `host_attested_ingestion` for live `A22`; it does not authenticate the provider. Redact credentials, authorization headers, and credentialed URLs before sharing evidence.
 
+## Reviewing translated editions
+
+Import each edition from its own source. Preserve its reading direction, page order, crop and spread geometry.
+Keep its cover, credits and other extras in order when they are part of the delivery.
+
+- Check any suggested registration against the edition's source geometry. Compare the actual native render and
+  the decoded export with that source at matching coordinates and scale. Use `qa package` on the file you deliver.
+- Inspect lettering, sound effects, balloon edges and marks at native resolution. A color donor from another
+  edition can leave faint duplicate lettering even when the artwork lines up.
+- On sparse panels, check where subject material meets bare paper and keep the surrounding paper clear. Compare
+  pale costume fabric with the source to confirm that its screen dots and shading remain visible.
+- When they appear in the edition, use matched crops from real pages to check eyes, pale fabric, lettering edges
+  and areas guided by color points. Compare small accents such as iris color with the approved palette and exact
+  appearance reference. Check character identity and appearance in the full panel.
+
 ## Historical Windows workstation checks
 
 The integrated workspace run on Windows 11 x64 with Rust `1.100.1` (`2026-11-28`) passed every local check on the locked dependency graph.

@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{Cursor, Read},
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -50,16 +50,16 @@ pub(crate) fn load(
     };
     b.validate().map_err(|e| invalid(e.to_string()))?;
     let auto_p = colorizer_vision::load_auto_protection(page, &masks, root)?;
-    if colorizer_ir::mask_digest(
-        page,
-        masks.revision,
-        [&b.p, &b.e, &b.u, &b.a],
-        &b.r,
-        auto_p.as_deref(),
-    )? != masks.mask_sha256
-    {
-        return Err(ColorizerError::DigestMismatch("mask rasters".into()));
-    }
+    masks.verify_digest(
+        root,
+        colorizer_ir::mask_digest(
+            page,
+            masks.revision,
+            [&b.p, &b.e, &b.u, &b.a],
+            &b.r,
+            auto_p.as_deref(),
+        )?,
+    )?;
     let regions: RegionEvidence =
         read(&path(root, format!("masks/{}.regions.json", page.page_id))?)?;
     if regions.schema_version != SCHEMA_VERSION
@@ -142,10 +142,19 @@ struct Override {
     #[serde(default)]
     r_png: Option<PathBuf>,
     reason: Option<String>,
+    reviewed_artwork: Option<ArtworkOverride>,
     #[serde(default)]
     allow_false_positive_removal: bool,
     #[serde(default)]
     regions: Vec<RequiredRegion>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArtworkOverride {
+    #[serde(flatten)]
+    review: ArtworkReview,
+    mask_png: PathBuf,
 }
 
 fn dual_plane(name: &str) -> ColorizerError {
@@ -162,12 +171,19 @@ fn load_plane(
     width: u32,
     height: u32,
 ) -> ColorizerResult<Option<Vec<u8>>> {
-    const MAX_BYTES: u64 = 32 * 1024 * 1024;
     let raw = match (inline, png_path) {
         (Some(_), Some(_)) => return Err(dual_plane(name)),
         (inline, None) => return Ok(inline),
         (None, Some(raw)) => raw,
     };
+    let bytes = read_plane_file(name, raw, base_dir)?;
+    Ok(Some(colorizer_vision::decode_gray_plane(
+        name, &bytes, width, height,
+    )?))
+}
+
+fn read_plane_file(name: &str, raw: &Path, base_dir: &Path) -> ColorizerResult<Vec<u8>> {
+    const MAX_BYTES: u64 = 32 * 1024 * 1024;
     let resolved = if raw.is_absolute() {
         raw.to_path_buf()
     } else {
@@ -226,27 +242,7 @@ fn load_plane(
         return Err(too_large());
     }
 
-    let mut reader = image::ImageReader::with_format(Cursor::new(&bytes), image::ImageFormat::Png);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(width);
-    limits.max_image_height = Some(height);
-    limits.max_alloc = Some(128 * 1024 * 1024);
-    reader.limits(limits);
-    let img = reader
-        .decode()
-        .map_err(|e| invalid(format!("mask override plane {name} PNG: {e}")))?;
-    if (img.width(), img.height()) != (width, height) {
-        return Err(invalid(format!(
-            "mask override plane {name} PNG dimensions must be {width}x{height}"
-        )));
-    }
-    // The decoder can expand 1-, 2-, and 4-bit grayscale, so check the IHDR sample depth too.
-    if !matches!(img.color(), image::ColorType::L8) || bytes.get(24) != Some(&8) {
-        return Err(invalid(format!(
-            "mask override plane {name} PNG must be 8-bit grayscale"
-        )));
-    }
-    Ok(Some(img.into_luma8().into_raw()))
+    Ok(bytes)
 }
 
 pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
@@ -387,6 +383,14 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
                         .collect(),
                     (None, None) => vec![0; p.len()],
                 };
+                let artwork = o
+                    .reviewed_artwork
+                    .as_ref()
+                    .map(|item| {
+                        read_plane_file("reviewed artwork", &item.mask_png, base_dir)
+                            .map(|bytes| (&item.review, bytes))
+                    })
+                    .transpose()?;
                 let (m, b, regions) = colorizer_vision::apply_mask_revision_with_options(
                     page,
                     &m,
@@ -403,6 +407,9 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
                     MaskRevisionOptions {
                         allow_false_positive_removal: o.allow_false_positive_removal,
                         reason: reason.as_deref().or(o.reason.as_deref()),
+                        reviewed_artwork: artwork.as_ref().map(|(review, png)| {
+                            colorizer_vision::ReviewedArtworkInput { review, png }
+                        }),
                     },
                 )?;
                 (m, b, regions, Some((r, o.regions, removed)))

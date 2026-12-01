@@ -269,6 +269,7 @@ fn correction_fixture(case: &str) -> (WorkRoot, Page, MaskSet, MaskBuffers) {
 const CORRECTION: MaskRevisionOptions<'static> = MaskRevisionOptions {
     allow_false_positive_removal: true,
     reason: Some("Correct an art outline"),
+    reviewed_artwork: None,
 };
 const FIRST_OUTLINE_PIXEL: usize = 16 * 100 + 50;
 const SECOND_OUTLINE_PIXEL: usize = FIRST_OUTLINE_PIXEL + 1;
