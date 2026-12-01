@@ -139,6 +139,7 @@ struct Override {
     r_png: Option<PathBuf>,
     reason: Option<String>,
     reviewed_artwork: Option<ArtworkOverride>,
+    reviewed_uncertainty: Option<crate::reviewed_uncertainty::UncertaintyReview>,
     #[serde(default)]
     allow_false_positive_removal: bool,
     #[serde(default)]
@@ -178,7 +179,7 @@ fn load_plane(
     )?))
 }
 
-fn read_plane_file(name: &str, raw: &Path, base_dir: &Path) -> ColorizerResult<Vec<u8>> {
+pub(crate) fn read_plane_file(name: &str, raw: &Path, base_dir: &Path) -> ColorizerResult<Vec<u8>> {
     const MAX_BYTES: u64 = 32 * 1024 * 1024;
     let resolved = if raw.is_absolute() {
         raw.to_path_buf()
@@ -375,6 +376,22 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
                         .collect(),
                     (None, None) => vec![0; p.len()],
                 };
+                let original_reason = reason.as_deref().or(o.reason.as_deref());
+                if removed
+                    && o.reviewed_uncertainty.is_some()
+                    && original_reason.is_none_or(|s| s.trim().is_empty())
+                {
+                    return Err(invalid(
+                        "removing proposed protection requires its own correction reason",
+                    ));
+                }
+                let inspection = o
+                    .reviewed_uncertainty
+                    .as_ref()
+                    .map(|review| {
+                        review.validate(base_dir, &m, &img, &before.u, &e, original_reason)
+                    })
+                    .transpose()?;
                 let artwork = o
                     .reviewed_artwork
                     .as_ref()
@@ -398,7 +415,7 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
                     &root,
                     MaskRevisionOptions {
                         allow_false_positive_removal: o.allow_false_positive_removal,
-                        reason: reason.as_deref().or(o.reason.as_deref()),
+                        reason: inspection.as_deref().or(original_reason),
                         reviewed_artwork: artwork.as_ref().map(|(review, png)| {
                             colorizer_vision::ReviewedArtworkInput { review, png }
                         }),

@@ -61,3 +61,16 @@ The manifest contains the page dimensions, source digest, mask and palette revis
 For a consumer that benefits from several hints across a large region, pass `--spacing <PIXELS>`, for example `--spacing 96`. The spacing must be a positive integer in source pixels. The command keeps each region’s default point first, then adds eligible grid points in reading order with clearance of at least two pixels. The grid steps are at least the requested spacing. Each region can emit up to 12 points in total. Small or narrow regions can still return only the default point. A consumer operating at a different resolution must map the hinted coordinates with the same transform as the source image.
 
 Coverage counts include all positive-A pixels above that ink threshold, the subset belonging to hinted regions, and the remainder. Each region contributes its pixel count once, even when it emits several points. The per-point `active_pixels` field describes the whole region. These counts measure the areas represented by sparse hints. They do not predict output quality. The deterministic image-geometry passes run on CPU. The existing compositor still selects its configured GPU or CPU backend.
+
+### Restore confirmed artwork within uncertain regions
+
+A detector rectangle can cross both lettering and illustrated material. To restore the material, use `masks revise` with the usual destination-page override and an optional `reviewed_uncertainty` object. It identifies the original page and current mask by `source_sha256` and `mask_sha256`. Supply `reviewer`, an inspection `reason`, and four images. Each image entry has a `png` path and the SHA-256 of its encoded bytes in `sha256`.
+
+| Entry | Contents in destination-page coordinates |
+| --- | --- |
+| `guide` | Registered RGB or RGBA color proposal |
+| `illustration` | Confirmed illustrated surfaces traced on this edition |
+| `support` | Samples where the registered color guide is reliable |
+| `keep` | This edition’s lettering, watermarks and other marks to preserve |
+
+The three masks are binary 8-bit grayscale PNGs. For every sample moving from uncertain to editable, the CLI checks both positive masks, the keep mask, the source ink level and the actual guide color. A stale digest or a single unsupported sample rejects the entire revision. The saved mask metadata records the reviewer, reason, sample count and input digests. Normal mask protections and the separate reason for removing an automatic protection false positive still apply.
