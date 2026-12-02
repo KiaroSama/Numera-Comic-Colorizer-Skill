@@ -65,6 +65,22 @@ On separate attempts, check that an undeclared size mismatch and a nonuniform sc
 4. Run `compose --project <path> --mode smooth-field`, then run QA and visual review before exporting losslessly. Compare the approved render with the source at native resolution: exact width and height, no changes to protected pixels, and no redrawn line art, textures, screentones, hatching, or object shapes.
 5. Write a manifest with `project_dir` and `package` paths relative to the manifest and one `artifacts` entry per rendered page. Each entry records `path` relative to `work/`, `sha256`, `width`, and `height`. Run `cargo run --locked -p xtask -- evaluate --live-results <manifest>`. Check `local_export` and `host_ingestion` separately. Require `host_attested_ingestion` for live `A22`; it does not authenticate the provider. Redact credentials, authorization headers, and credentialed URLs before sharing evidence.
 
+## Calibrating color before a batch
+
+Choose representative pages that cover the chapter's lighting, materials, and editorial boundaries. Compose a
+pilot at native size. Compare the actual render beside its canonical source and an approved color example. Use
+the user's target reference or the closest comparable official color publication. If a reference leaves a
+material or lighting decision uncertain, record that uncertainty before applying it to other pages.
+
+Match reference and rendered crops for each important material. Record its base color, highlights, and shadows
+under the relevant light. Check faces, costumes, props, and backgrounds together so each panel reads as one
+scene. Judge the native render and use its visual verdict alongside the machine report before starting the batch.
+
+Inspect solid white or gray patches inside illustrated areas against the source and the reference. If a detected
+paper or lettering region covers real artwork, use a reviewed, source-bound mask correction. Keep genuine bare
+paper, printed glyphs and their edges, and original ink protected. Recompose and recheck color coverage, contrast,
+and continuity before expanding the batch.
+
 ## Reviewing translated editions
 
 Import each edition from its own source. Preserve its reading direction, page order, crop and spread geometry.
