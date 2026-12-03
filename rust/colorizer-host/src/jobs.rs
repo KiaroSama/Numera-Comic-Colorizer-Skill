@@ -35,10 +35,9 @@ pub fn prepare_jobs_with_target_size(
         return Ok(Vec::new());
     }
     let _lock = root.lock()?;
-    let mut jobs = Vec::new();
     let mut pages = pages_needing_jobs(project).peekable();
     if pages.peek().is_none() {
-        return Ok(jobs);
+        return Ok(Vec::new());
     }
     let approved_cast = colorizer_ir::cast::approved_cast(root, project)?;
     style_lock.validate()?;
@@ -52,9 +51,13 @@ pub fn prepare_jobs_with_target_size(
         cast.validate_palette(color_bible)?;
     }
     let mut evidence = EvidenceCache::default();
+    let mut prepared = Vec::new();
     for page in pages {
         let (references, mut region_mappings) =
             input_bindings(root, color_bible, page, &mut evidence)?;
+        if let Some(cast) = &approved_cast {
+            validate_mapping_appearances(cast, &region_mappings)?;
+        }
         let route = select_capability_route(caps, mode, attachment_count(&references))?;
         if route == RouteSelection::PaletteOnlyFallback {
             for mapping in &mut region_mappings {
@@ -98,9 +101,13 @@ pub fn prepare_jobs_with_target_size(
             forbidden_changes: Vec::new(),
             attempt_budget: DEFAULT_MAX_IMAGE_ATTEMPTS,
         };
-        let prompt = build_prompt_pack(&job, route)?;
-        job.prompt_text = prompt.prompt.clone();
-        job.forbidden_changes = prompt.forbidden_changes.clone();
+        let PromptPack {
+            prompt,
+            forbidden_changes,
+            ..
+        } = build_prompt_pack(&job, route)?;
+        job.prompt_text = prompt;
+        job.forbidden_changes = forbidden_changes;
         let id = Sha256Digest::from_bytes(&serde_json::to_vec(&(
             &project.project_id,
             &job,
@@ -109,6 +116,17 @@ pub fn prepare_jobs_with_target_size(
         ))?);
         job.render_job_id = format!("job-{id}");
         job.validate()?;
+        prepared.push((job, route));
+    }
+
+    // Validate every page before publishing any request in the batch.
+    let mut jobs = Vec::with_capacity(prepared.len());
+    for (job, route) in prepared {
+        let prompt = PromptPack {
+            route,
+            prompt: job.prompt_text.clone(),
+            forbidden_changes: job.forbidden_changes.clone(),
+        };
         let prompt_bytes = json_bytes(&prompt)?;
         let job_bytes = json_bytes(&job)?;
         write_bytes(
@@ -381,6 +399,7 @@ pub(crate) fn validate_job_inputs(
         return Err(ColorizerError::StaleCastApproval);
     }
     if let Some(cast) = &approved_cast {
+        validate_mapping_appearances(cast, &job.region_mappings)?;
         for mapping in &job.region_mappings {
             for material in &mapping.materials {
                 cast.material_source(
@@ -415,6 +434,27 @@ pub(crate) fn validate_job_inputs(
         ))),
     }?;
     validate_job_references(root, job)
+}
+
+fn validate_mapping_appearances(
+    cast: &cast::ApprovedCast,
+    mappings: &[RegionColorMapping],
+) -> ColorizerResult<()> {
+    for mapping in mappings {
+        match (&mapping.character_id, &mapping.state_id) {
+            (Some(character), Some(state)) => {
+                cast.sheet_for(character, state)?;
+            }
+            (None, None) => {}
+            _ => {
+                return Err(ColorizerError::Validation(format!(
+                    "incomplete cast appearance for host region {}",
+                    mapping.region_id
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_job_references(

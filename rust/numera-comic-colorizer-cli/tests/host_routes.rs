@@ -1,7 +1,11 @@
+#[path = "support/approved_appearance.rs"]
+mod approved_appearance;
 #[path = "support/flow.rs"]
 #[allow(dead_code)]
 mod flow;
 mod support;
+
+use approved_appearance::{approve_appearance, saved_files};
 
 use colorizer_ir::{
     ArtifactRole, ColorBible, JobState, ReferenceBankFile, ReferenceSourceType,
@@ -383,4 +387,121 @@ fn palette_sheets_cannot_be_used_as_spatial_color_proposals() {
                 .is_file()
         );
     }
+}
+
+fn prepare_manual_binding(f: &Flow) {
+    f.lock_palette(1);
+    bind_palette_reference(f);
+    f.build_masks(1);
+    capabilities(f, "supported", Some(1));
+}
+
+fn assert_unapproved_host_binding(output: std::process::Output) {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !output.status.success() && stdout.contains("character-1:default"),
+        "unapproved manual binding must be refused: {stdout}"
+    );
+}
+
+#[test]
+fn host_preparation_rejects_a_manual_binding_outside_the_accepted_appearance() {
+    let f = Flow::new(1);
+    approve_appearance(&f, "summer");
+    prepare_manual_binding(&f);
+    let jobs = f.work.join("jobs");
+    let before = saved_files(&jobs);
+    let project = f.project();
+    let registry = fs::read(f.work.join("references/cast/registry.json")).unwrap();
+
+    let prepare = [
+        "jobs",
+        "prepare",
+        "--project",
+        f.project_arg(),
+        "--capabilities",
+        "capabilities.json",
+        "--mode",
+        "smooth-field",
+    ];
+    let prepared = run(f.temp.path(), prepare);
+    assert_unapproved_host_binding(prepared);
+    assert_eq!(saved_files(&jobs), before);
+    assert_eq!(f.project(), project);
+    assert_eq!(
+        fs::read(f.work.join("references/cast/registry.json")).unwrap(),
+        registry
+    );
+}
+
+fn archived_manual_job(f: &Flow) -> RenderJobRequest {
+    prepare_manual_binding(f);
+    let mut job = prepare(f).remove(0);
+    assert_eq!(job.region_mappings.len(), 1);
+    assert_eq!(job.region_mappings[0].state_id.as_deref(), Some("default"));
+    assert!(job.region_mappings[0].materials.is_empty());
+    // Model a retained pre-fix request prepared against this actual cast packet.
+    // Keep the originally prepared job geometry, palette, reference and prompt.
+    job.cast_approval_sha256 = Some(approve_appearance(f, "summer"));
+    job.validate().unwrap();
+    write(
+        f.work.join(format!("jobs/{}.json", job.render_job_id)),
+        &job,
+    );
+    job
+}
+
+#[test]
+fn an_archived_unapproved_manual_binding_cannot_consume_a_host_attempt() {
+    let f = Flow::new(1);
+    let job = archived_manual_job(&f);
+    let jobs = f.work.join("jobs");
+    let before = saved_files(&jobs);
+    let output = run(
+        f.temp.path(),
+        [
+            "jobs",
+            "begin-attempt",
+            "--project",
+            f.project_arg(),
+            "--job",
+            &job.render_job_id,
+            "--capabilities",
+            "capabilities.json",
+        ],
+    );
+    assert_unapproved_host_binding(output);
+    assert_eq!(saved_files(&jobs), before);
+    assert!(
+        !jobs
+            .join(format!("{}.attempts.json", job.render_job_id))
+            .exists()
+    );
+}
+
+#[test]
+fn the_accepted_manual_appearance_can_begin_a_host_attempt() {
+    let f = Flow::new(1);
+    let approved = approve_appearance(&f, "default");
+    prepare_manual_binding(&f);
+    assert_eq!(plan(&f)["route"], "source_edit_native_mask");
+    let job = prepare(&f).remove(0);
+    assert_eq!(job.cast_approval_sha256, Some(approved));
+    assert_eq!(job.region_mappings.len(), 1);
+    let mapping = &job.region_mappings[0];
+    assert_eq!(mapping.character_id.as_deref(), Some("character-1"));
+    assert_eq!(mapping.state_id.as_deref(), Some("default"));
+    assert!(mapping.materials.is_empty());
+    assert_eq!(mapping.srgb, [252, 255, 255]);
+    let attempt = f.ok([
+        "jobs",
+        "begin-attempt",
+        "--project",
+        f.project_arg(),
+        "--job",
+        &job.render_job_id,
+        "--capabilities",
+        "capabilities.json",
+    ]);
+    assert_eq!(attempt["attempt_id"], "attempt-0001");
 }

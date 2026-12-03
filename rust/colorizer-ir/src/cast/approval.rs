@@ -31,7 +31,7 @@ impl ApprovedCast {
             return Ok(None);
         }
         Err(ColorizerError::MissingArtifact(format!(
-            "approved cast appearance or non-cast prop {character_id}:{state_id}"
+            "approved cast appearance or non-cast prop {character_id}:{state_id}. Update the roster, register the required cast sheet, and accept the new packet"
         )))
     }
 

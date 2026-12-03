@@ -38,6 +38,8 @@ Use `import --reading-direction ltr` or `--reading-direction rtl` to override th
 
 For a new chapter with a cast-driven palette or an explicit cast review, use `numera-comic-colorizer-character-sheets` after import. Register each appearance, show the actual current sheets to the human, and wait for acceptance of the packet before palette lock or page coloring. When resuming a project with a cast roster, check the current decision with `cast status`. [Character sheet workflow](../numera-comic-colorizer-character-sheets/SKILL.md)
 
+Bind each named region to the exact accepted character and state, including when the swatch uses manual RGB. Use the roster's explicit non-cast prop entry for a named prop. If the diagnostic names a missing appearance, amend the roster, register its sheet, and obtain acceptance for the current packet.
+
 ## Color a translated edition
 
 Import each language from its own source. Preserve its page order, spreads, lettering, marks and any color inserts. Use the approved cast packet for that edition. When transferring a host-colored guide between scans, use `guide project` with that page’s source, editorial exclusions and panel geometry. Inspect an unlettered destination area where the donor has text. Ink, lettering and watermark samples must stay in the destination coordinates.

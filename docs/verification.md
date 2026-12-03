@@ -2,7 +2,15 @@
 
 ## Character correspondence verification
 
-The repository-owned [contract example](../examples/character-correspondence/) exercises current request preparation, import, palette publication, hints, required material attachments in the immutable job, and native masked composition. It covers two characters, including one coat in two distinct appearance states, using hand-authored geometric flats. **Reference-specific live visual acceptance is pending** until an authorized run supplies actual image inspection, verified forwarding to a compatible host, original bytes, artifact-bound visual review and decoded package evidence. The Linux fixture run with `--device auto` used CPU and reported `No hardware DX12 or Vulkan GPU found`. **Fresh physical GPU verification is pending** until a run records the actual physical adapter and backend. The historical results below retain their original scope. [Live acceptance procedure](character-correspondence-acceptance.md)
+The repository-owned [contract example](../examples/character-correspondence/) exercises request preparation, import, palette publication, hints, required material attachments, and native masked composition. It uses hand-authored geometric flats for two characters, including one coat in two distinct appearance states. The Linux fixture used CPU through `--device auto` and reported `No hardware DX12 or Vulkan GPU found`. Record reference-specific visual acceptance and physical GPU results separately for each authorized run. [Live acceptance procedure](character-correspondence-acceptance.md)
+
+## Active cast appearance
+
+A managed project checks each active named binding against the accepted character and exact appearance state. The check covers native composition, host job preparation and admission, and guide-color application. Manually chosen RGB and explicit non-cast props remain valid inputs. Image-derived colors also require the approved sheet digest and a crop inside an approved view. A palette can hold unused generic swatches for other appearances.
+
+The [tests-only CI run](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/runs/47116532651) reproduced the same bug on Linux and Windows, x64 and ARM64. A packet that accepted only `character-1:summer` allowed composition to color 640 pixels with `character-1:default`. The matching-state and legacy controls passed. Permanent tests exercise the wrong state, later-page rollback, matching manual color, declared props, unused palette entries, and the host and guide entry points.
+
+To use a new appearance, amend the roster, register the required sheet, and accept the resulting packet before activating the swatch.
 
 ## Audit round 07: reviewed masks and publication contracts
 
@@ -89,7 +97,18 @@ On separate attempts, check that an undeclared size mismatch and a nonuniform sc
 2. Prepare a full-page, source-bound job with `jobs prepare --project <path> --capabilities <path> --mode smooth-field`. Add `--target-size <WIDTHxHEIGHT>` if you are testing a known fixed-size preset. Record submission intent with `jobs begin-attempt` before calling the host. Use the current source and references bound to that job.
 3. Save the host's original output bytes under `work/`. Record their SHA-256 in the job result with `is_original: true`. Use `declared_transform` to report a verified `UniformScalePad` when the request does not declare that mapping. Ingest the successful result, and keep the source digest and attempt receipt. Do not substitute a preview or re-encoded file.
 4. Run `compose --project <path> --mode smooth-field`, then run QA and visual review before exporting losslessly. Compare the approved render with the source at native resolution: exact width and height, no changes to protected pixels, and no redrawn line art, textures, screentones, hatching, or object shapes.
-5. Write a manifest with `project_dir` and `package` paths relative to the manifest and one `artifacts` entry per rendered page. Each entry records `path` relative to `work/`, `sha256`, `width`, and `height`. Run `cargo run --locked -p xtask -- evaluate --live-results <manifest>`. Check `local_export` and `host_ingestion` separately. Require `host_attested_ingestion` for live `A22`; it does not authenticate the provider. Redact credentials, authorization headers, and credentialed URLs before sharing evidence.
+5. Write a manifest with `project_dir` and `package` paths relative to the manifest and one `artifacts` entry per rendered page. Each entry records `path` relative to `work/`, `sha256`, `width`, and `height`. Run the evaluator below. Check `local_export` and `host_ingestion` separately. Require `host_attested_ingestion` for live `A22`; it does not authenticate the provider. Redact credentials, authorization headers, and credentialed URLs before sharing evidence.
+
+### Run the evaluator locally
+
+Run `cargo run --locked -p xtask -- evaluate --live-results <manifest>` from a matching checkout when local builds are permitted.
+
+On Linux x64, use the short-lived `colorizer-live-evaluator-linux-x64` artifact from a successful CI run on the same commit. Confirm the run's `head_sha` matches the checkout and compare the ZIP's SHA-256 with the artifact digest from GitHub before extracting it. The developer evaluator uses the matching checkout's fixture data. Keep the chapter, manifest, and review evidence on the machine running the evaluator.
+
+```bash
+chmod +x ./xtask
+./xtask evaluate --workspace-root "/path/to/checkout" --live-results "/path/to/manifest.json"
+```
 
 ## Calibrating color before a batch
 

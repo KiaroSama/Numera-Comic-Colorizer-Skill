@@ -1,7 +1,11 @@
+#[path = "support/approved_appearance.rs"]
+mod approved_appearance;
 #[allow(dead_code)]
 #[path = "support/flow.rs"]
 mod flow;
 mod support;
+
+use approved_appearance::{approve_appearance, saved_files};
 
 use colorcore_rs::{linear_to_srgb_u8, srgb_u8_to_linear};
 use colorizer_ir::{ColorBible, MaskSet, Project, Sha256Digest};
@@ -265,20 +269,14 @@ fn region_flat_consumes_a_tiny_reviewed_accent_and_rejects_stale_input() {
     }
 }
 
-#[test]
-fn guide_colors_reject_mixed_projection_receipt_bindings_before_revision() {
-    let f = flow::Flow::new(1);
-    f.lock_palette(1);
-    f.build_masks(1);
+fn project_reviewed_fixture_guide(f: &Flow) -> (Value, Value) {
     let project = f.project();
     let page = &project.pages[0];
     let id = page.page_id.as_str();
+    let (width, height) = (page.width, page.height);
+    let current: MaskSet = read(f.work.join(format!("masks/{id}.json")));
     let directory = f.temp.path();
     let book = f.project_arg();
-    let (width, height) = (page.width, page.height);
-    let mask_path = f.work.join(format!("masks/{id}.json"));
-    let current: MaskSet = read(&mask_path);
-    let bible: ColorBible = read(f.work.join("color-bible.json"));
     RgbaImage::from_pixel(width, height, Rgba([240, 140, 80, 255]))
         .save(directory.join("guide.png"))
         .unwrap();
@@ -323,6 +321,79 @@ fn guide_colors_reject_mixed_projection_receipt_bindings_before_revision() {
         "projection.json",
     ];
     let projected = f.ok(projection_args);
+    (request, projected)
+}
+
+fn reviewed_guide_manifest(f: &Flow, receipt: &Value, original_receipt: &[u8]) -> Value {
+    let project = f.project();
+    let page = &project.pages[0];
+    let id = page.page_id.as_str();
+    let width = page.width;
+    let current: MaskSet = read(f.work.join(format!("masks/{id}.json")));
+    let bible: ColorBible = read(f.work.join("color-bible.json"));
+    let support = image::open(f.work.join(receipt["support_relpath"].as_str().unwrap()))
+        .unwrap()
+        .into_luma8();
+    let index = support
+        .as_raw()
+        .iter()
+        .position(|&value| value != 0)
+        .unwrap();
+    let labels = image::open(f.work.join(current.r_relpath.as_str()))
+        .unwrap()
+        .into_luma16();
+    json!({
+        "schema_version": 1,
+        "project_id": project.project_id,
+        "page_id": id,
+        "source_sha256": page.canonical_sha256,
+        "prior_mask_sha256": current.mask_sha256,
+        "palette_sha256": bible.content_sha256,
+        "guide_request_sha256": receipt["request_sha256"],
+        "guide_receipt_sha256": Sha256Digest::from_bytes(original_receipt),
+        "reviewer": "fixture-reviewer",
+        "reason": "Inspected the projected native color and source artwork.",
+        "samples": [{
+            "region_label": labels.as_raw()[index],
+            "xy": [(index % width as usize) as u32, (index / width as usize) as u32],
+            "max_rgb_distance": 0,
+            "swatch": {
+                "character_id": "character-1", "state_id": "default", "swatch_key": "cloth.base"
+            }
+        }]
+    })
+}
+
+#[test]
+fn guide_colors_reject_mixed_projection_receipt_bindings_before_revision() {
+    let f = flow::Flow::new(1);
+    f.lock_palette(1);
+    f.build_masks(1);
+    let project = f.project();
+    let page = &project.pages[0];
+    let id = page.page_id.as_str();
+    let directory = f.temp.path();
+    let book = f.project_arg();
+    let (width, height) = (page.width, page.height);
+    let mask_path = f.work.join(format!("masks/{id}.json"));
+    let current: MaskSet = read(&mask_path);
+    let (request, projected) = project_reviewed_fixture_guide(&f);
+    let binding = |name: &str| json!({"path": name, "sha256": Sha256Digest::from_file(directory.join(name)).unwrap()});
+    let request_path = directory.join("projection.json");
+    let projection_args = [
+        "guide",
+        "project",
+        "--project",
+        book,
+        "--page",
+        id,
+        "--donor-project",
+        book,
+        "--donor-page",
+        id,
+        "--request",
+        "projection.json",
+    ];
     let receipt_path = f.work.join(format!(
         "guides/{}/receipt.json",
         projected["request_sha256"].as_str().unwrap()
@@ -371,37 +442,7 @@ fn guide_colors_reject_mixed_projection_receipt_bindings_before_revision() {
     fs::write(&request_path, serde_json::to_vec(&second_request).unwrap()).unwrap();
     let second_receipt = f.ok(projection_args);
 
-    let support = image::open(f.work.join(receipt["support_relpath"].as_str().unwrap()))
-        .unwrap()
-        .into_luma8();
-    let index = support
-        .as_raw()
-        .iter()
-        .position(|&value| value != 0)
-        .unwrap();
-    let labels = image::open(f.work.join(current.r_relpath.as_str()))
-        .unwrap()
-        .into_luma16();
-    let mut colors = json!({
-        "schema_version": 1,
-        "project_id": project.project_id,
-        "page_id": id,
-        "source_sha256": page.canonical_sha256,
-        "prior_mask_sha256": current.mask_sha256,
-        "palette_sha256": bible.content_sha256,
-        "guide_request_sha256": receipt["request_sha256"],
-        "guide_receipt_sha256": Sha256Digest::from_bytes(&original_receipt),
-        "reviewer": "fixture-reviewer",
-        "reason": "Inspected the projected native color and source artwork.",
-        "samples": [{
-            "region_label": labels.as_raw()[index],
-            "xy": [(index % width as usize) as u32, (index / width as usize) as u32],
-            "max_rgb_distance": 0,
-            "swatch": {
-                "character_id": "character-1", "state_id": "default", "swatch_key": "cloth.base"
-            }
-        }]
-    });
+    let mut colors = reviewed_guide_manifest(&f, &receipt, &original_receipt);
     let colors_path = directory.join("colors.json");
     let args = [
         "masks",
@@ -534,4 +575,70 @@ fn guide_colors_reject_mixed_projection_receipt_bindings_before_revision() {
     fs::write(&colors_path, serde_json::to_vec(&colors).unwrap()).unwrap();
     let result = f.ok(args);
     assert_eq!(result["masks"]["revision"], current.revision + 1);
+}
+
+#[test]
+fn managed_guide_colors_require_the_exact_named_appearance() {
+    for state in ["default", "summer"] {
+        let f = Flow::new(1);
+        let approval = approve_appearance(&f, state);
+        f.lock_palette(1);
+        f.build_masks(1);
+        let (_, projected) = project_reviewed_fixture_guide(&f);
+        let receipt_path = f.work.join(format!(
+            "guides/{}/receipt.json",
+            projected["request_sha256"].as_str().unwrap()
+        ));
+        let original_receipt = fs::read(&receipt_path).unwrap();
+        let receipt: Value = serde_json::from_slice(&original_receipt).unwrap();
+        let mut manifest = reviewed_guide_manifest(&f, &receipt, &original_receipt);
+        manifest["cast_approval_sha256"] = json!(approval);
+        write(f.temp.path().join("colors.json"), &manifest);
+
+        let project = f.project();
+        let page = &project.pages[0];
+        let id = page.page_id.as_str();
+        let masks = f.work.join("masks");
+        let before = saved_files(&masks);
+        let regions = f.work.join(format!("regions/{id}.json"));
+        let region_bytes = fs::read(&regions).unwrap();
+        let registry = f.work.join("references/cast/registry.json");
+        let registry_bytes = fs::read(&registry).unwrap();
+        let args = [
+            "masks",
+            "guide-colors",
+            "--project",
+            f.project_arg(),
+            "--page",
+            id,
+            "--manifest",
+            "colors.json",
+        ];
+        if state == "default" {
+            let result = f.ok(args);
+            assert_eq!(result["masks"]["revision"], page.mask_rev.unwrap() + 1);
+            assert_eq!(
+                result["receipt"]["samples"][0]["output_srgb"],
+                json!([252, 255, 255])
+            );
+            assert!(
+                result["receipt"]["samples"][0]["pixel_count"]
+                    .as_u64()
+                    .unwrap()
+                    > 0
+            );
+        } else {
+            let result = run(f.temp.path(), args);
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                !result.status.success() && stdout.contains("character-1:default"),
+                "unapproved named guide swatch must be refused: {stdout}"
+            );
+            assert_eq!(f.project(), project);
+            assert_eq!(saved_files(&masks), before);
+            assert_eq!(fs::read(&regions).unwrap(), region_bytes);
+        }
+        assert_eq!(fs::read(&registry).unwrap(), registry_bytes);
+        assert_eq!(fs::read(&receipt_path).unwrap(), original_receipt);
+    }
 }

@@ -112,13 +112,34 @@ jobs:
           set -euo pipefail
           rustup toolchain install 1.100.1 --profile minimal
           rustup default 1.100.1
-      - name: Run offline evaluation and verify counts
+      - name: Run offline evaluation with the staged developer tool
         shell: bash
         run: |
           set -euo pipefail
-          REPORT="$(cargo run --locked -p xtask -- evaluate --offline)"
+          log() {
+            printf '[%s UTC] [%s] [live-evaluator] %s\n' "$(date -u '+%Y-%m-%d %H:%M:%S')" "$1" "$2"
+          }
+          trap 'log ERROR "Evaluator preparation or the offline acceptance matrix failed." >&2' ERR
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          log INFO "Building the developer evaluator from the checked-out revision."
+          cargo build --locked -p xtask
+          evaluator_dir="$RUNNER_TEMP/numera-live-evaluator"
+          install -d "$evaluator_dir"
+          evaluator="$evaluator_dir/xtask"
+          strip --strip-unneeded -o "$evaluator" target/debug/xtask
+          chmod +x "$evaluator"
+          log DEBUG "Running the acceptance matrix with the staged evaluator."
+          REPORT="$("$evaluator" evaluate --offline --workspace-root "$GITHUB_WORKSPACE")"
           printf '%s\n' "$REPORT" | jq '.counts'
           printf '%s\n' "$REPORT" | jq -e '(.cases | length) == 39 and (.counts.pass >= 37) and ((.counts.fail // 0) == 0)' >/dev/null
+      - name: Save developer evaluator for local live verification
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: colorizer-live-evaluator-linux-x64
+          path: ${{ runner.temp }}/numera-live-evaluator/xtask
+          retention-days: 1
+          compression-level: 9
+          if-no-files-found: error
 
   integrity:
     name: Schema, Manifest & Signing Integrity
