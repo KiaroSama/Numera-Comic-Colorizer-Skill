@@ -9,6 +9,11 @@ updates:
       timezone: "UTC"
     cooldown:
       default-days: 7
+    # Only this release requires unmaintained chrono on Windows (RUSTSEC-2026-0543).
+    # Keep later rars releases eligible for reviewed updates.
+    ignore:
+      - dependency-name: "rars"
+        versions: ["=0.13.2"]
     rebase-strategy: "auto"
     versioning-strategy: "auto"
     open-pull-requests-limit: 5

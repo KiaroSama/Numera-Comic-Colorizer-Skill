@@ -198,3 +198,129 @@ fn verify_label_only_derivation(f: &flow::Flow, scoped: &MaskSet, e: &[u8]) {
     let bytes = |m: &MaskSet| fs::read(root.resolve(&m.artwork_path().unwrap()).unwrap()).unwrap();
     assert_eq!(bytes(scoped), bytes(&fresh));
 }
+
+#[test]
+fn label_only_refinement_keeps_the_reviewed_artwork_coverage() {
+    let (temp, input) = support::chapter().unwrap();
+    let directory = temp.path();
+    let (width, height) = (32, 24);
+    let mut source = GrayImage::from_pixel(width, height, Luma([255]));
+    let mut subjects = GrayImage::new(width, height);
+    for left in [4, 20] {
+        for y in 8..14 {
+            for x in left..left + 6 {
+                source.put_pixel(x, y, Luma([175]));
+                subjects.put_pixel(x, y, Luma([255]));
+            }
+        }
+    }
+    source.save(input.join("page.png")).unwrap();
+    subjects.save(directory.join("subjects.png")).unwrap();
+    ok(
+        directory,
+        ["import", input.to_str().unwrap(), "--out", "story"],
+    );
+    let work = directory.join("story/work");
+    let project: Project = read(work.join("project.json"));
+    let page = &project.pages[0];
+    let id = page.page_id.as_str();
+    ok(
+        directory,
+        ["masks", "build", "--project", "story", "--page", id],
+    );
+    let mask_path = work.join(format!("masks/{id}.json"));
+    let initial: MaskSet = read(&mask_path);
+    let editable = subjects.as_raw();
+    let n = editable.len();
+    let proposal = json!({
+        "width": width,
+        "height": height,
+        "p": editable.iter().map(|&value| 255 - value).collect::<Vec<_>>(),
+        "e": editable,
+        "u": vec![0_u8; n],
+        "a": editable,
+        "r": editable.iter().map(|&value| u16::from(value != 0)).collect::<Vec<_>>(),
+        "allow_false_positive_removal": true,
+        "reason": "Inspected both illustrated subjects and the surrounding blank paper.",
+        "reviewed_artwork": {
+            "page_id": id,
+            "source_sha256": page.canonical_sha256,
+            "prior_mask_sha256": initial.mask_sha256,
+            "reviewer": "fixture-reviewer",
+            "reason": "Both isolated subjects are fully traced.",
+            "mask_png": "subjects.png",
+            "mask_sha256": Sha256Digest::from_file(directory.join("subjects.png")).unwrap()
+        }
+    });
+    fs::write(
+        directory.join("override.json"),
+        serde_json::to_vec(&proposal).unwrap(),
+    )
+    .unwrap();
+    let revised = ok(
+        directory,
+        [
+            "masks",
+            "revise",
+            "--project",
+            "story",
+            "--page",
+            id,
+            "--override",
+            "override.json",
+        ],
+    );
+    assert_eq!(revised[0]["regions"]["findings"], json!([]));
+    let current: MaskSet = read(&mask_path);
+    assert!(current.coverage.editable_ratio < 0.2);
+    assert_eq!(
+        current.reviewed_artwork.as_ref().unwrap().editable_ratio(),
+        1.0
+    );
+
+    let refined = ok(
+        directory,
+        [
+            "masks",
+            "refine",
+            "--project",
+            "story",
+            "--page",
+            id,
+            "--radius",
+            "1",
+        ],
+    );
+    assert_eq!(refined[0]["changed"], true);
+    assert_eq!(
+        refined[0]["regions"]["regions"].as_array().unwrap().len(),
+        2
+    );
+    let next: MaskSet = read(&mask_path);
+    for (before, after) in [
+        (&current.p_relpath, &next.p_relpath),
+        (&current.e_relpath, &next.e_relpath),
+        (&current.u_relpath, &next.u_relpath),
+        (&current.a_relpath, &next.a_relpath),
+    ] {
+        let pixels = |relative: &colorizer_ir::RelativeWorkPath| {
+            image::open(work.join(relative.as_str()))
+                .unwrap()
+                .into_luma8()
+        };
+        assert_eq!(pixels(before), pixels(after));
+    }
+    let inherited = next
+        .reviewed_artwork
+        .as_ref()
+        .expect("a label-only refinement must retain the verified artwork scope");
+    assert_eq!(
+        inherited.review,
+        current.reviewed_artwork.as_ref().unwrap().review
+    );
+    assert_eq!(
+        inherited.carried_from_mask_sha256.as_ref(),
+        Some(&current.mask_sha256)
+    );
+    assert_eq!(refined[0]["regions"]["findings"], json!([]));
+}
