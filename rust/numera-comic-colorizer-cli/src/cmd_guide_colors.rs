@@ -69,6 +69,22 @@ struct ProjectionBinding {
 }
 
 #[derive(Deserialize)]
+struct ProjectionFileBinding {
+    sha256: Sha256Digest,
+}
+
+#[derive(Deserialize)]
+struct ProjectionRequest {
+    #[serde(flatten)]
+    binding: ProjectionBinding,
+    guide: ProjectionFileBinding,
+    art: ProjectionFileBinding,
+    target_guard: ProjectionFileBinding,
+    donor_guard: ProjectionFileBinding,
+    panels: Vec<serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize)]
 struct ProjectionReceipt {
     #[serde(flatten)]
     binding: ProjectionBinding,
@@ -80,6 +96,11 @@ struct ProjectionReceipt {
     support_relpath: RelativeWorkPath,
     candidate_sha256: Sha256Digest,
     support_sha256: Sha256Digest,
+    guide_sha256: Sha256Digest,
+    art_sha256: Sha256Digest,
+    target_guard_sha256: Sha256Digest,
+    donor_guard_sha256: Sha256Digest,
+    registered_panels: usize,
 }
 
 #[derive(Serialize)]
@@ -169,14 +190,20 @@ fn read_projection(
         1024 * 1024,
         "projected guide request",
     )?;
-    let request: ProjectionBinding = serde_json::from_slice(&request_bytes)?;
-    if request != receipt.binding
-        || request.schema_version != SCHEMA_VERSION
+    let request: ProjectionRequest = serde_json::from_slice(&request_bytes)?;
+    if request.binding != receipt.binding
+        || request.binding.schema_version != SCHEMA_VERSION
         || receipt.method != "source-chroma-v1"
-        || request.page_id != page.page_id
-        || request.source_sha256 != page.canonical_sha256
-        || request.mask_sha256.as_ref() != Some(&current.mask_sha256)
+        || request.binding.page_id != page.page_id
+        || request.binding.source_sha256 != page.canonical_sha256
+        || request.binding.mask_sha256.as_ref() != Some(&current.mask_sha256)
         || receipt.request_sha256 != input.guide_request_sha256
+        || receipt.guide_sha256 != request.guide.sha256
+        || receipt.art_sha256 != request.art.sha256
+        || receipt.target_guard_sha256 != request.target_guard.sha256
+        || receipt.donor_guard_sha256 != request.donor_guard.sha256
+        || receipt.registered_panels != request.panels.len()
+        || !(1..=256).contains(&receipt.registered_panels)
         || (receipt.width, receipt.height) != (page.width, page.height)
         || receipt.candidate_relpath.as_str() != format!("{directory}/candidate.png")
         || receipt.support_relpath.as_str() != format!("{directory}/support.png")

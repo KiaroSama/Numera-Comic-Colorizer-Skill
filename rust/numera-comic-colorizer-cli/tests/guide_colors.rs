@@ -7,7 +7,7 @@ use colorcore_rs::{linear_to_srgb_u8, srgb_u8_to_linear};
 use colorizer_ir::{ColorBible, MaskSet, Project, Sha256Digest};
 use flow::{Flow, write};
 use image::{GrayImage, Luma, Rgba, RgbaImage};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::fs;
 use support::{chapter, ok, read, run};
 
@@ -263,4 +263,275 @@ fn region_flat_consumes_a_tiny_reviewed_accent_and_rejects_stale_input() {
     for (x, y) in [(0, 0), (1, 0), (2, 0), (width - 1, height - 1)] {
         assert_eq!(rendered.get_pixel(x, y), original.get_pixel(x, y));
     }
+}
+
+#[test]
+fn guide_colors_reject_mixed_projection_receipt_bindings_before_revision() {
+    let f = flow::Flow::new(1);
+    f.lock_palette(1);
+    f.build_masks(1);
+    let project = f.project();
+    let page = &project.pages[0];
+    let id = page.page_id.as_str();
+    let directory = f.temp.path();
+    let book = f.project_arg();
+    let (width, height) = (page.width, page.height);
+    let mask_path = f.work.join(format!("masks/{id}.json"));
+    let current: MaskSet = read(&mask_path);
+    let bible: ColorBible = read(f.work.join("color-bible.json"));
+    RgbaImage::from_pixel(width, height, Rgba([240, 140, 80, 255]))
+        .save(directory.join("guide.png"))
+        .unwrap();
+    GrayImage::from_pixel(width, height, Luma([255]))
+        .save(directory.join("art.png"))
+        .unwrap();
+    GrayImage::new(width, height)
+        .save(directory.join("guard.png"))
+        .unwrap();
+    let binding = |name: &str| json!({"path": name, "sha256": Sha256Digest::from_file(directory.join(name)).unwrap()});
+    let landmarks = [[0, 0], [width - 1, 0], [0, height - 1]];
+    let request = json!({
+        "schema_version": 1,
+        "page_id": id,
+        "source_sha256": page.canonical_sha256,
+        "mask_sha256": current.mask_sha256,
+        "donor_page_id": id,
+        "donor_source_sha256": page.canonical_sha256,
+        "guide": binding("guide.png"),
+        "art": binding("art.png"),
+        "target_guard": binding("guard.png"),
+        "donor_guard": binding("guard.png"),
+        "panels": [{
+            "bounds": [0, 0, width, height],
+            "target": landmarks, "donor": landmarks, "guide": landmarks
+        }]
+    });
+    let request_path = directory.join("projection.json");
+    fs::write(&request_path, serde_json::to_vec(&request).unwrap()).unwrap();
+    let projection_args = [
+        "guide",
+        "project",
+        "--project",
+        book,
+        "--page",
+        id,
+        "--donor-project",
+        book,
+        "--donor-page",
+        id,
+        "--request",
+        "projection.json",
+    ];
+    let projected = f.ok(projection_args);
+    let receipt_path = f.work.join(format!(
+        "guides/{}/receipt.json",
+        projected["request_sha256"].as_str().unwrap()
+    ));
+    let original_receipt = fs::read(&receipt_path).unwrap();
+    let receipt: Value = serde_json::from_slice(&original_receipt).unwrap();
+
+    // Produce another valid projection so every mixed field has real, verified provenance.
+    RgbaImage::from_pixel(width, height, Rgba([80, 140, 240, 255]))
+        .save(directory.join("second-guide.png"))
+        .unwrap();
+    let mut second_art = GrayImage::from_pixel(width, height, Luma([255]));
+    second_art.put_pixel(width - 1, height - 1, Luma([0]));
+    second_art.save(directory.join("second-art.png")).unwrap();
+    let mut second_guard = GrayImage::new(width, height);
+    second_guard.put_pixel(2, 1, Luma([255]));
+    second_guard
+        .save(directory.join("second-target-guard.png"))
+        .unwrap();
+    second_guard.put_pixel(3, 1, Luma([255]));
+    second_guard
+        .save(directory.join("second-donor-guard.png"))
+        .unwrap();
+    let mut second_request = request.clone();
+    for (field, name) in [
+        ("guide", "second-guide.png"),
+        ("art", "second-art.png"),
+        ("target_guard", "second-target-guard.png"),
+        ("donor_guard", "second-donor-guard.png"),
+    ] {
+        second_request[field] = binding(name);
+    }
+    let half = width / 2;
+    second_request["panels"] = json!(
+        [(0, half), (half, width - half)]
+            .into_iter()
+            .map(|(left, panel_width)| {
+                let points = [[left, 0], [left + panel_width - 1, 0], [left, height - 1]];
+                json!({
+                    "bounds": [left, 0, panel_width, height],
+                    "target": points, "donor": points, "guide": points
+                })
+            })
+            .collect::<Vec<_>>()
+    );
+    fs::write(&request_path, serde_json::to_vec(&second_request).unwrap()).unwrap();
+    let second_receipt = f.ok(projection_args);
+
+    let support = image::open(f.work.join(receipt["support_relpath"].as_str().unwrap()))
+        .unwrap()
+        .into_luma8();
+    let index = support
+        .as_raw()
+        .iter()
+        .position(|&value| value != 0)
+        .unwrap();
+    let labels = image::open(f.work.join(current.r_relpath.as_str()))
+        .unwrap()
+        .into_luma16();
+    let mut colors = json!({
+        "schema_version": 1,
+        "project_id": project.project_id,
+        "page_id": id,
+        "source_sha256": page.canonical_sha256,
+        "prior_mask_sha256": current.mask_sha256,
+        "palette_sha256": bible.content_sha256,
+        "guide_request_sha256": receipt["request_sha256"],
+        "guide_receipt_sha256": Sha256Digest::from_bytes(&original_receipt),
+        "reviewer": "fixture-reviewer",
+        "reason": "Inspected the projected native color and source artwork.",
+        "samples": [{
+            "region_label": labels.as_raw()[index],
+            "xy": [(index % width as usize) as u32, (index / width as usize) as u32],
+            "max_rgb_distance": 0,
+            "swatch": {
+                "character_id": "character-1", "state_id": "default", "swatch_key": "cloth.base"
+            }
+        }]
+    });
+    let colors_path = directory.join("colors.json");
+    let args = [
+        "masks",
+        "guide-colors",
+        "--project",
+        book,
+        "--page",
+        id,
+        "--manifest",
+        "colors.json",
+    ];
+    let snapshot = || {
+        let mut masks = fs::read_dir(f.work.join("masks"))
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (
+                    path.file_name().unwrap().to_string_lossy().into_owned(),
+                    fs::read(path).unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        masks.sort_by(|left, right| left.0.cmp(&right.0));
+        (
+            fs::read(f.work.join("project.json")).unwrap(),
+            fs::read(f.work.join(format!("regions/{id}.json"))).unwrap(),
+            masks,
+        )
+    };
+    let accepted = snapshot();
+    let mut bad_receipts = [
+        "guide_sha256",
+        "art_sha256",
+        "target_guard_sha256",
+        "donor_guard_sha256",
+        "registered_panels",
+    ]
+    .into_iter()
+    .map(|field| {
+        let mut mixed = receipt.clone();
+        mixed[field] = second_receipt[field].clone();
+        assert_ne!(
+            mixed[field], receipt[field],
+            "the fixture must change {field}"
+        );
+        (field, mixed)
+    })
+    .collect::<Vec<_>>();
+    let mut absent_count = receipt.clone();
+    absent_count
+        .as_object_mut()
+        .unwrap()
+        .remove("registered_panels");
+    bad_receipts.push(("missing registered_panels", absent_count));
+    let mut null_count = receipt.clone();
+    null_count["registered_panels"] = Value::Null;
+    bad_receipts.push(("null registered_panels", null_count));
+    for (case, invalid_receipt) in bad_receipts {
+        let mixed_bytes = serde_json::to_vec(&invalid_receipt).unwrap();
+        fs::write(&receipt_path, &mixed_bytes).unwrap();
+        colors["guide_receipt_sha256"] = json!(Sha256Digest::from_bytes(&mixed_bytes));
+        fs::write(&colors_path, serde_json::to_vec(&colors).unwrap()).unwrap();
+        let output = run(directory, args);
+        assert!(
+            !output.status.success(),
+            "guide colors accepted {case} despite the archived request"
+        );
+        assert_eq!(
+            snapshot(),
+            accepted,
+            "rejection must preserve accepted state for {case}"
+        );
+        assert_eq!(fs::read(&receipt_path).unwrap(), mixed_bytes);
+    }
+
+    let mut absent_panels = request.clone();
+    absent_panels.as_object_mut().unwrap().remove("panels");
+    let mut bad_requests = vec![("missing panels", absent_panels, 1)];
+    for (case, panels, count) in [
+        ("null panels", Value::Null, 1),
+        ("non-array panels", json!({}), 1),
+        ("empty panels", json!([]), 0),
+        (
+            "too many panels",
+            json!(vec![request["panels"][0].clone(); 257]),
+            257,
+        ),
+    ] {
+        let mut invalid_request = request.clone();
+        invalid_request["panels"] = panels;
+        bad_requests.push((case, invalid_request, count));
+    }
+    let candidate_bytes =
+        fs::read(f.work.join(receipt["candidate_relpath"].as_str().unwrap())).unwrap();
+    let support_bytes =
+        fs::read(f.work.join(receipt["support_relpath"].as_str().unwrap())).unwrap();
+    for (case, invalid_request, count) in bad_requests {
+        let raw = serde_json::to_vec(&invalid_request).unwrap();
+        let request_sha256 = Sha256Digest::from_bytes(&raw);
+        let prefix = format!("guides/{request_sha256}");
+        let archive = f.work.join(&prefix);
+        fs::create_dir_all(&archive).unwrap();
+        fs::write(archive.join("request.json"), &raw).unwrap();
+        fs::write(archive.join("candidate.png"), &candidate_bytes).unwrap();
+        fs::write(archive.join("support.png"), &support_bytes).unwrap();
+        let mut matching_receipt = receipt.clone();
+        matching_receipt["request_sha256"] = json!(request_sha256);
+        matching_receipt["candidate_relpath"] = json!(format!("{prefix}/candidate.png"));
+        matching_receipt["support_relpath"] = json!(format!("{prefix}/support.png"));
+        matching_receipt["registered_panels"] = json!(count);
+        let receipt_bytes = serde_json::to_vec(&matching_receipt).unwrap();
+        fs::write(archive.join("receipt.json"), &receipt_bytes).unwrap();
+        let mut request_colors = colors.clone();
+        request_colors["guide_request_sha256"] = json!(request_sha256);
+        request_colors["guide_receipt_sha256"] = json!(Sha256Digest::from_bytes(&receipt_bytes));
+        fs::write(&colors_path, serde_json::to_vec(&request_colors).unwrap()).unwrap();
+        assert!(
+            !run(directory, args).status.success(),
+            "guide colors accepted {case} with consistent archive paths and file digests"
+        );
+        assert_eq!(
+            snapshot(),
+            accepted,
+            "rejection must preserve accepted state for {case}"
+        );
+    }
+
+    fs::write(&receipt_path, &original_receipt).unwrap();
+    colors["guide_receipt_sha256"] = json!(Sha256Digest::from_bytes(&original_receipt));
+    fs::write(&colors_path, serde_json::to_vec(&colors).unwrap()).unwrap();
+    let result = f.ok(args);
+    assert_eq!(result["masks"]["revision"], current.revision + 1);
 }
