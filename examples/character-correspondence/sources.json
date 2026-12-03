@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "sources": [
+    {
+      "reference_id": "mira-winter",
+      "character_id": "mira",
+      "state_id": "winter",
+      "path": "references/sheet.png",
+      "sha256": "f555d9ebc18147591d77d262821986e0ed7638fdf33201848695e0724f4ed72f"
+    },
+    {
+      "reference_id": "ren-summer",
+      "character_id": "ren",
+      "state_id": "summer",
+      "path": "references/sheet.png",
+      "sha256": "f555d9ebc18147591d77d262821986e0ed7638fdf33201848695e0724f4ed72f"
+    },
+    {
+      "reference_id": "mira-spring",
+      "character_id": "mira",
+      "state_id": "spring",
+      "path": "references/sheet.png",
+      "sha256": "f555d9ebc18147591d77d262821986e0ed7638fdf33201848695e0724f4ed72f"
+    }
+  ]
+}

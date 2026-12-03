@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "numera-comic-colorizer",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Colorize manga, manhwa, manhua, and comics with a source-preserving Rust toolkit. Review six-view cast sheets before coloring, then verify the rendered pages before export.",
   "author": {
     "name": "KiaroSama",

@@ -49,6 +49,9 @@ enum Command {
         out: Option<PathBuf>,
     },
     Evaluate {
+        /// Read evaluation fixtures from this source checkout.
+        #[arg(long)]
+        workspace_root: Option<PathBuf>,
         #[arg(
             long,
             conflicts_with = "live_results",
@@ -109,9 +112,14 @@ fn emit(value: &impl Serialize, out: Option<&Path>) -> Result<()> {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .canonicalize()?;
+    let root = match &cli.command {
+        Command::Evaluate {
+            workspace_root: Some(root),
+            ..
+        } => root.to_path_buf(),
+        _ => Path::new(env!("CARGO_MANIFEST_DIR")).join(".."),
+    }
+    .canonicalize()?;
     match cli.command {
         Command::Verify => verify::run(&root, cli.json),
         Command::Package {

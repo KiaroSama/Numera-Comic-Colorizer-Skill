@@ -1,0 +1,184 @@
+{
+  "schema_version": 1,
+  "request_id": "0f5816f3157279b995a0c28c62da3af765c19679e6298226ff9373d0d1a87fb0",
+  "project_id": "comic-db0fe79f84711287",
+  "batch": 1,
+  "batch_count": 1,
+  "batch_size": 256,
+  "cast_packet_sha256": null,
+  "palette_revision": null,
+  "palette_sha256": null,
+  "palette_proposal_sha256": null,
+  "references": [
+    {
+      "source": {
+        "reference_id": "mira-spring",
+        "character_id": "mira",
+        "state_id": "spring",
+        "path": "references/sheet.png",
+        "sha256": "f555d9ebc18147591d77d262821986e0ed7638fdf33201848695e0724f4ed72f"
+      },
+      "oriented": {
+        "path": "reference-f555d9ebc18147591d77d262821986e0ed7638fdf33201848695e0724f4ed72f.png",
+        "sha256": "cf61163e1db12c5335af7cc49cff04f0e727ce82346dbfeae2003c98565702a6"
+      },
+      "dimensions": [
+        18,
+        6
+      ]
+    },
+    {
+      "source": {
+        "reference_id": "mira-winter",
+        "character_id": "mira",
+        "state_id": "winter",
+        "path": "references/sheet.png",
+        "sha256": "f555d9ebc18147591d77d262821986e0ed7638fdf33201848695e0724f4ed72f"
+      },
+      "oriented": {
+        "path": "reference-f555d9ebc18147591d77d262821986e0ed7638fdf33201848695e0724f4ed72f.png",
+        "sha256": "cf61163e1db12c5335af7cc49cff04f0e727ce82346dbfeae2003c98565702a6"
+      },
+      "dimensions": [
+        18,
+        6
+      ]
+    },
+    {
+      "source": {
+        "reference_id": "ren-summer",
+        "character_id": "ren",
+        "state_id": "summer",
+        "path": "references/sheet.png",
+        "sha256": "f555d9ebc18147591d77d262821986e0ed7638fdf33201848695e0724f4ed72f"
+      },
+      "oriented": {
+        "path": "reference-f555d9ebc18147591d77d262821986e0ed7638fdf33201848695e0724f4ed72f.png",
+        "sha256": "cf61163e1db12c5335af7cc49cff04f0e727ce82346dbfeae2003c98565702a6"
+      },
+      "dimensions": [
+        18,
+        6
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "page_id": "p00001",
+      "dimensions": [
+        72,
+        32
+      ],
+      "canonical": {
+        "path": "source/p00001.png",
+        "sha256": "103da78288dc2a5ddacf0ca625563a3668148d6183b778b7a72376226ad8b584"
+      },
+      "mask_rev": 1,
+      "mask_sha256": "adc6494209333c20578f67149a427109b0dbf2e3e8a705f8c29c01c93bc1701f",
+      "region_evidence_sha256": "fe82e59adda821963b6309404e886353763909c235878d4e3857b5af3728b0f0",
+      "labels": {
+        "path": "masks/p00001-1-adc6494209333c20578f67149a427109b0dbf2e3e8a705f8c29c01c93bc1701f-r.png",
+        "sha256": "fe1e715c65442f4e4f411b548d9b4a9427dbbec7630a52cc1809b6032ff6cb79"
+      },
+      "overlay": {
+        "path": "p00001-labels.png",
+        "sha256": "38bf501651a3d1c62344b6875bb4fd6bff5d5c8f4f6d0f29033eb7c68a2a97e6"
+      },
+      "regions": [
+        {
+          "label": 1,
+          "bounds": [
+            0,
+            1,
+            24,
+            31
+          ],
+          "interior": [
+            0,
+            1
+          ],
+          "membership_sha256": "a17c861a1e15a32dca17bc97180c54b0484f8f79c2e86cc00a2a93e0fb55e31a",
+          "overlay_rgb": [
+            158,
+            55,
+            121
+          ],
+          "detail": {
+            "asset": {
+              "path": "p00001-label-1.png",
+              "sha256": "f2180a39537fc21cdcca3a69bdb70aca4de7a7d9a07b2c12be1938f5c2327a21"
+            },
+            "page_rect": [
+              0,
+              0,
+              32,
+              32
+            ]
+          }
+        },
+        {
+          "label": 2,
+          "bounds": [
+            24,
+            1,
+            22,
+            31
+          ],
+          "interior": [
+            24,
+            1
+          ],
+          "membership_sha256": "caa3e06b3c97f58e4cf3167c8f4ca74da6c98b0e1581c38ac800318149accf36",
+          "overlay_rgb": [
+            60,
+            110,
+            242
+          ],
+          "detail": {
+            "asset": {
+              "path": "p00001-label-2.png",
+              "sha256": "1c31c6c823fa21d1a07e3ab277c2cf79228d4b0931af1c5dbe9b3ed3923485c7"
+            },
+            "page_rect": [
+              16,
+              0,
+              38,
+              32
+            ]
+          }
+        },
+        {
+          "label": 3,
+          "bounds": [
+            46,
+            1,
+            26,
+            31
+          ],
+          "interior": [
+            49,
+            1
+          ],
+          "membership_sha256": "ff411d002cc622ad2c50d577b592c6372a828667d496fa2eb0803a40fb62fa64",
+          "overlay_rgb": [
+            218,
+            166,
+            107
+          ],
+          "detail": {
+            "asset": {
+              "path": "p00001-label-3.png",
+              "sha256": "c688d27dfd30d828db573109f73588d74fa81e6a63e38e605689bcb5a2df65a1"
+            },
+            "page_rect": [
+              38,
+              0,
+              34,
+              32
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

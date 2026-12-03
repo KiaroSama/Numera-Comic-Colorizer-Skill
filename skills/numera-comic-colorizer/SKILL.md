@@ -38,6 +38,8 @@ Use `import --reading-direction ltr` or `--reading-direction rtl` to override th
 
 For a new chapter with a cast-driven palette or an explicit cast review, use `numera-comic-colorizer-character-sheets` after import. Register each appearance, show the actual current sheets to the human, and wait for acceptance of the packet before palette lock or page coloring. When resuming a project with a cast roster, check the current decision with `cast status`. [Character sheet workflow](../numera-comic-colorizer-character-sheets/SKILL.md)
 
+Bind each named region to the exact accepted character and state, including when the swatch uses manual RGB. Use the roster's explicit non-cast prop entry for a named prop. If the diagnostic names a missing appearance, amend the roster, register its sheet, and obtain acceptance for the current packet.
+
 ## Color a translated edition
 
 Import each language from its own source. Preserve its page order, spreads, lettering, marks and any color inserts. Use the approved cast packet for that edition. When transferring a host-colored guide between scans, use `guide project` with that page’s source, editorial exclusions and panel geometry. Inspect an unlettered destination area where the donor has text. Ink, lettering and watermark samples must stay in the destination coordinates.
@@ -62,9 +64,9 @@ For large pages, pass grayscale PNG planes to `masks revise` through the [mask o
 
 ## Supplied character images
 
-Use the [character reference workflow](references/reference-research.md#supplied-character-artwork) when the user supplies colored character artwork. Build and inspect the page masks, optionally refine narrow outline gaps with `masks refine`, then assign explicit character, costume state, part, crop, and current page-region labels in a manifest. Import it with `references character-import`. Review the staged image patches and provisional colors before locking the palette. Do not infer that importing a portrait automatically identifies its matching character on the manga page.
+Open the supplied artwork and canonical manga pages. Reuse any current accepted cast packet and approved views. Build and inspect the masks, then use `references correspondence-prepare` to obtain native-size reference images, page overlays and exact editable regions. Use the active agent's vision to match character, appearance, part and reference crop. Keep ambiguous or occluded parts unresolved. When vision is unavailable, record automatic matching as pending and use explicit manual mappings if available. [Character reference workflow](references/reference-research.md#supplied-character-artwork)
 
-Use `masks hints` after approval to export source-bound interior color controls. Use `compose --mode region-flat --device auto` for native base-color application. For material-guided smooth-field proposals, follow the [host image contract](references/host-image-tools.md#character-material-bindings) and preserve source texture. After changing masks, reimport every affected part's target assignments and use `palette rebind-materials` to reconfirm several character states together; never reuse stale label numbers.
+Import the proposal with `references correspondence-import`. Inspect its mapping, overlays and staged patch colors before completing Stage 3 palette approval. Use `masks hints` for approved interior controls and `compose --mode region-flat --device auto` for native base colors. For reference-guided smooth-field rendering, forward the verified canonical source and every required patch from the immutable job, retain the actual invocation receipt, and complete local composition and visual review. [Host image contract](references/host-image-tools.md#character-material-bindings)
 
 ## Delivery quality
 

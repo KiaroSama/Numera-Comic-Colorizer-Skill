@@ -87,6 +87,7 @@ fn colors(
     p: &Page,
     regions: &RegionEvidence,
     bible: &ColorBible,
+    approved_cast: Option<&cast::ApprovedCast>,
     lighting: Option<&SceneLightingOverride>,
     deps: &mut Vec<PaletteDependency>,
 ) -> ColorizerResult<RegionColorPlan> {
@@ -105,6 +106,9 @@ fn colors(
             .srgb
             .ok_or_else(|| invalid("resolved region has no RGB swatch"))?;
         if let (Some(c), Some(s), Some(k)) = (&r.character_id, &r.state_id, &r.swatch_key) {
+            if let Some(cast) = approved_cast {
+                cast.sheet_for(c, s)?;
+            }
             let swatch = bible
                 .characters
                 .iter()
@@ -306,6 +310,7 @@ pub(crate) fn run(
                 page,
                 &regions,
                 &bible,
+                approved_cast.as_ref(),
                 scene.lighting_for(&page.page_id)?,
                 &mut deps,
             )?;

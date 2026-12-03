@@ -468,3 +468,88 @@ fn explicit_empty_cast_still_needs_human_approval() {
     fs::remove_file(f.work.join("references/cast/registry.json")).unwrap();
     assert!(require_approval(&root, &f.project()).is_err());
 }
+
+#[test]
+fn correspondence_requires_the_current_cast_packet_and_an_authorized_view() {
+    let f = Fixture::new();
+    f.ok(["masks", "build", "--project", f.project_arg()]);
+    let id = f.project().pages[0].page_id.clone();
+    let appearances = json!([{"character_id":"mira","state_id":"winter"}]);
+    roster(&f, appearances.clone());
+    write(&f, "sheet.json", &sheet(&f));
+    cast(&f, "register", "--sheet", "sheet.json");
+    let cast_packet = packet(&f);
+    let sheet = &cast_packet["sheets"][0]["sheet"]["image"];
+    let mut catalog = json!({"schema_version":1,"sources":[{"reference_id":"mira-winter","character_id":"mira",
+        "state_id":"winter","path":sheet["path"],"sha256":sheet["sha256"]}]});
+    write(&f, "catalog.json", &catalog);
+    let args = [
+        "references",
+        "correspondence-prepare",
+        "--project",
+        f.project_arg(),
+        "--page",
+        id.as_str(),
+        "--sources",
+        "catalog.json",
+    ];
+    assert!(!support::run(f.temp.path(), args).status.success());
+    accept(&f);
+    catalog["sources"][0]["state_id"] = json!("summer");
+    write(&f, "catalog.json", &catalog);
+    assert!(!support::run(f.temp.path(), args).status.success());
+    catalog["sources"][0]["state_id"] = json!("winter");
+    write(&f, "catalog.json", &catalog);
+    let receipt = f.ok(args);
+    let request: Value = support::read(f.work.join(receipt["request_path"].as_str().unwrap()));
+    assert_eq!(request["cast_packet_sha256"], cast_packet["packet_sha256"]);
+    assert_eq!(
+        request["references"][0]["approved_views"]
+            .as_array()
+            .unwrap()
+            .len(),
+        6
+    );
+    let region = &request["pages"][0]["regions"][0];
+    let mut proposal = json!({"schema_version":1,"request_id":receipt["request_id"],"request_sha256":receipt["request_sha256"],
+        "assignments":[{"decision":"proposed","page_id":id,"label":region["label"],"page_point":region["interior"],
+        "character_id":"mira","state_id":"winter","part":"coat","references":[{"reference_id":"mira-winter","crop":[18,2,4,4]}],
+        "reason":"Coat matches the approved sheet."}],"unresolved":[]});
+    let submit = |proposal: &Value| {
+        write(&f, "proposal.json", proposal);
+        support::run(
+            f.temp.path(),
+            [
+                "references",
+                "correspondence-import",
+                "--project",
+                f.project_arg(),
+                "--proposal",
+                "proposal.json",
+            ],
+        )
+    };
+    assert!(!submit(&proposal).status.success());
+    proposal["assignments"][0]["references"][0]["crop"] = json!([2, 2, 4, 4]);
+    write(
+        &f,
+        "expanded.json",
+        &json!({"schema_version":1,"appearances":appearances,"non_cast_props":[{"character_id":"lantern","state_id":"brass"}]}),
+    );
+    cast(&f, "scope", "--roster", "expanded.json");
+    accept(&f);
+    let rejection = submit(&proposal);
+    assert!(!rejection.status.success());
+    assert!(String::from_utf8_lossy(&rejection.stdout).contains("stale correspondence"));
+    assert!(!f.work.join("references/palette-proposal.json").exists());
+    let refreshed = f.ok(args);
+    proposal["request_id"] = refreshed["request_id"].clone();
+    proposal["request_sha256"] = refreshed["request_sha256"].clone();
+    let accepted = submit(&proposal);
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stdout)
+    );
+    assert!(f.project().color_bible_rev.is_none());
+}

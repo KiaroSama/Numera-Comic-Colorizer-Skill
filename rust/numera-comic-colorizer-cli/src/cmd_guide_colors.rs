@@ -270,17 +270,20 @@ fn sample_color(
     parent: &RequiredRegion,
     material: [u8; 3],
     bible: &ColorBible,
-    managed: bool,
+    approved_cast: Option<&cast::ApprovedCast>,
 ) -> ColorizerResult<[u8; 3]> {
     let existing_identity = (&parent.character_id, &parent.state_id, &parent.swatch_key);
     match (&sample.swatch, existing_identity) {
-        (None, (None, None, None)) if !managed => Ok(material),
+        (None, (None, None, None)) if approved_cast.is_none() => Ok(material),
         (Some(swatch), (character, state, _))
             if character
                 .as_ref()
                 .is_none_or(|id| id == &swatch.character_id)
                 && state.as_ref().is_none_or(|id| id == &swatch.state_id) =>
         {
+            if let Some(cast) = approved_cast {
+                cast.sheet_for(&swatch.character_id, &swatch.state_id)?;
+            }
             bible
                 .characters
                 .iter()
@@ -311,7 +314,7 @@ fn label_regions(
     bible: &ColorBible,
     masks: &mut MaskBuffers,
     old: &BTreeMap<u16, &RequiredRegion>,
-    managed: bool,
+    approved_cast: Option<&cast::ApprovedCast>,
 ) -> ColorizerResult<Vec<Selection>> {
     let mut labels = (1..=u16::MAX).filter(|label| !old.contains_key(label));
     let mut parents: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
@@ -345,7 +348,7 @@ fn label_regions(
                 .ok_or_else(|| ColorizerError::BudgetExhausted("native region labels".into()))?,
             guide_srgb: guide.pixels.linear_rgb(index).map(linear_to_srgb_u8),
             matching_srgb,
-            output_srgb: sample_color(sample, parent, matching_srgb, bible, managed)?,
+            output_srgb: sample_color(sample, parent, matching_srgb, bible, approved_cast)?,
             pixel_count: 0,
         });
     }
@@ -449,7 +452,7 @@ pub(crate) fn run(
 
     let (projection, guide) = read_projection(root, page, &input, &current)?;
     let old = checked_regions(&previous, &colorizer_vision::region_census(&masks)?)?;
-    let selections = label_regions(&input, &guide, &bible, &mut masks, &old, approved.is_some())?;
+    let selections = label_regions(&input, &guide, &bible, &mut masks, &old, approved.as_ref())?;
     let selected_parents: BTreeSet<_> = input
         .samples
         .iter()

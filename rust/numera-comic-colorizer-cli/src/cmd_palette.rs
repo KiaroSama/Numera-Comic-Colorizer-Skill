@@ -1,4 +1,4 @@
-use crate::{cli::Palette, files::*};
+use crate::{cli::Palette, files::*, pending_materials};
 use colorizer_ir::*;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -104,7 +104,7 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
     let root = open(project_path)?;
     let lock = root.lock()?;
     let mut p = load_project_unlocked(&root)?;
-    let bank: ReferenceBankFile =
+    let mut bank: ReferenceBankFile =
         optional(&path(&root, "references/bank.json")?)?.unwrap_or_default();
     if let Palette::Propose { file, .. } = action {
         let mut proposed: ColorBible = match file {
@@ -130,27 +130,31 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
         crate::files::json(&root, "references/palette-proposal.json", &proposed)?;
         return value(proposed);
     }
+    let mut pending = pending_materials::load(&root)?;
+    let mut promoted = false;
+    let mut publish = |project: &Project, mut proposal: ColorBible| {
+        crate::material_bindings::approve(&mut proposal);
+        promoted = pending_materials::promote_used(&root, &proposal, &mut pending, &mut bank)?;
+        lock_palette(project, &proposal, &bank)
+    };
     let mut affected = std::collections::BTreeMap::new();
     let (bible, appearance) = match action {
         Palette::Lock { file, .. } => {
             if p.color_bible_rev.is_some() {
                 return Err(invalid("use palette revise for an existing locked palette"));
             }
-            let mut proposal = match file {
+            let proposal = match file {
                 Some(f) => read(&f)?,
                 None => read(&path(&root, "references/palette-proposal.json")?)?,
             };
-            crate::material_bindings::approve(&mut proposal);
-            let locked = lock_palette(&p, &proposal, &bank)?;
+            let locked = publish(&p, proposal)?;
             p.color_bible_rev = Some(locked.revision);
             (locked, None)
         }
         Palette::RebindMaterials { file, .. } => {
             let old: ColorBible = read(&path(&root, PALETTE)?)?;
             let file = file.unwrap_or(path(&root, "references/palette-proposal.json")?);
-            let mut proposed: ColorBible = read(&file)?;
-            crate::material_bindings::approve(&mut proposed);
-            let revised = lock_palette(&p, &proposed, &bank)?;
+            let revised = publish(&p, read(&file)?)?;
             let deps: Vec<PaletteDependency> =
                 optional(&path(&root, DEPENDENCIES)?)?.unwrap_or_default();
             affected = rebind_material_anchors(&mut p, &old, &revised, &deps)?;
@@ -171,8 +175,7 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
             if let Some(s) = swatch {
                 change(&mut proposal, &character, &state, &s)?;
             }
-            crate::material_bindings::approve(&mut proposal);
-            let revised = lock_palette(&p, &proposal, &bank)?;
+            let revised = publish(&p, proposal)?;
             let deps: Vec<PaletteDependency> =
                 optional(&path(&root, DEPENDENCIES)?)?.unwrap_or_default();
             affected = revise_character_palette(&mut p, &old, &revised, &character, &state, &deps)?;
@@ -181,8 +184,19 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
         Palette::Propose { .. } => return Err(invalid("unexpected palette action")),
     };
     let selected = appearance.as_ref().map(|(c, s)| (c.as_str(), s.as_str()));
-    let (paths, assignments) = palette_paths(&root, &p, &bible, selected)?;
+    let (mut paths, assignments) = palette_paths(&root, &p, &bible, selected)?;
+    let bank_updates = if promoted {
+        paths.push(RelativeWorkPath::new(pending_materials::PENDING)?);
+        paths.push(RelativeWorkPath::new(pending_materials::BANK)?);
+        Some((bounded_json_bytes(&bank)?, bounded_json_bytes(&pending)?))
+    } else {
+        None
+    };
     with_artifact_transaction(&root, &lock, &paths, || {
+        if let Some((published, remaining)) = bank_updates {
+            bytes(&path(&root, pending_materials::BANK)?, &published)?;
+            bytes(&path(&root, pending_materials::PENDING)?, &remaining)?;
+        }
         for regions in assignments.values() {
             colorizer_review::write_region_evidence(&root, regions)?;
         }
