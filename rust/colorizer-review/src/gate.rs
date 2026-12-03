@@ -80,6 +80,9 @@ fn assess(
     if project.pages.is_empty() {
         blockers.push("project contains no pages".into());
     }
+    if let Err(error) = cast::require_approval(root, project) {
+        blockers.push(format!("human cast approval is not current: {error}"));
+    }
     for page in &project.pages {
         match qa::inspect_page(project, root, page, &policy) {
             Err(error) => blockers.push(format!(

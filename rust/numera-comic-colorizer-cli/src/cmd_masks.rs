@@ -354,8 +354,11 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
             };
             let policy = ProtectionPolicy::default();
             let (m, b, r, old) = if let Some((current, buffers, evidence, bindings)) = transformed {
-                let (m, b, r) =
-                    colorizer_vision::apply_mask_revision(page, &current, buffers, &root)?;
+                let (m, b, r) = if matches!(action, Masks::Refine { .. }) {
+                    colorizer_vision::apply_label_revision(page, &current, buffers, &root)?
+                } else {
+                    colorizer_vision::apply_mask_revision(page, &current, buffers, &root)?
+                };
                 (m, b, r, Some((evidence, bindings, false)))
             } else if let Masks::Revise {
                 r#override, reason, ..
