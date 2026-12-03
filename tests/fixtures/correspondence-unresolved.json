@@ -1,0 +1,13 @@
+[
+  {"valid": true, "row": {"page_id": "p00001", "label": 1, "reason": "Ambiguous flat."}},
+  {"valid": true, "row": {"page_id": "p00001", "label": 1, "part": null, "character_id": null, "state_id": null, "reason": "Ambiguous flat."}},
+  {"valid": true, "row": {"page_id": "p00001", "character_id": "mira", "state_id": "winter", "reason": "Occluded appearance."}},
+  {"valid": true, "row": {"page_id": "p00001", "label": null, "character_id": "mira", "state_id": "winter", "part": "buckle", "reason": "Unseen buckle."}},
+  {"valid": true, "row": {"page_id": "p00001", "label": 1, "character_id": "mira", "state_id": "winter", "part": "coat", "reason": "Ambiguous coat boundary."}},
+  {"valid": false, "row": {"page_id": "p00001", "reason": "No location or appearance."}},
+  {"valid": false, "row": {"page_id": "p00001", "label": null, "reason": "No location."}},
+  {"valid": false, "row": {"page_id": "p00001", "character_id": "mira", "reason": "State missing."}},
+  {"valid": false, "row": {"page_id": "p00001", "label": 1, "state_id": "winter", "reason": "Character missing."}},
+  {"valid": false, "row": {"page_id": "p00001", "label": 1, "part": "coat", "reason": "Part without appearance."}},
+  {"valid": false, "row": {"page_id": "p00001", "label": 1, "character_id": "mira", "state_id": null, "reason": "State is null."}}
+]

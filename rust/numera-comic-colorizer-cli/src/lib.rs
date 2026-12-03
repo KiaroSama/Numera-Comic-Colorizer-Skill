@@ -5,6 +5,7 @@ pub mod cli;
 mod cmd_cast;
 mod cmd_compose;
 mod cmd_core;
+mod cmd_correspondence;
 mod cmd_export;
 mod cmd_guide;
 mod cmd_guide_colors;
@@ -16,6 +17,7 @@ mod cmd_workflow;
 mod files;
 mod logging;
 mod material_bindings;
+mod pending_materials;
 mod reviewed_uncertainty;
 
 use cli::{Batch, Cli, Command, Jobs, Masks, Palette, Qa, References, Repair};
@@ -38,7 +40,9 @@ fn workspace(command: &Command) -> Option<&Path> {
         | Command::Status { project } => Some(project),
         Command::References {
             action:
-                References::Discover { project }
+                References::CorrespondencePrepare { project, .. }
+                | References::CorrespondenceImport { project, .. }
+                | References::Discover { project }
                 | References::Ingest { project, .. }
                 | References::CharacterImport { project, .. },
         } => Some(project),

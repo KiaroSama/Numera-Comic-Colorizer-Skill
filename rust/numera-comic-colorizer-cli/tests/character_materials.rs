@@ -739,3 +739,6 @@ fn refined_regions_share_reference_bindings_across_hints_host_and_compose() {
     assert!(output.get_pixel(5, 14)[0] > output.get_pixel(5, 14)[2]);
     assert!(output.get_pixel(25, 14)[2] > output.get_pixel(25, 14)[0]);
 }
+
+#[path = "support/correspondence_handoff.rs"]
+mod correspondence_handoff;

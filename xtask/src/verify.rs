@@ -23,11 +23,14 @@ pub(crate) const SKILL_FILES: [&str; 2] = [
     "skills/numera-comic-colorizer/SKILL.md",
     "skills/numera-comic-colorizer-character-sheets/SKILL.md",
 ];
-const SCHEMAS: [&str; 10] = [
+const SCHEMAS: [&str; 13] = [
     "project",
     "references",
     "color-bible",
     "character-references",
+    "correspondence-sources",
+    "correspondence-request",
+    "correspondence-result",
     "style-lock",
     "masks",
     "host-capabilities",

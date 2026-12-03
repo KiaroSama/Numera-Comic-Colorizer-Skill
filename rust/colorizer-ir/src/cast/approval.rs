@@ -3,7 +3,7 @@
 //! The exact approved-rendition check adapts Builder's cast_gate.rs at
 //! 7fd01562e6e60054e4f363cf83277f49b77faf5a, copyright Kiaro Sama, GPL-3.0-or-later.
 
-use super::{Appearance, ApprovalPacket, Image};
+use super::{Appearance, ApprovalPacket, Image, Sheet};
 use crate::{ColorBible, ColorizerError, ColorizerResult, MaterialSample, Sha256Digest};
 
 pub struct ApprovedCast(pub(super) ApprovalPacket);
@@ -11,6 +11,28 @@ pub struct ApprovedCast(pub(super) ApprovalPacket);
 impl ApprovedCast {
     pub fn packet_sha256(&self) -> &Sha256Digest {
         &self.0.packet_sha256
+    }
+
+    /// Return the approved sheet, or None for a declared non-cast prop.
+    pub fn sheet_for(&self, character_id: &str, state_id: &str) -> ColorizerResult<Option<&Sheet>> {
+        let body = &self.0.body;
+        if let Some(record) = body
+            .sheets
+            .iter()
+            .find(|row| row.sheet.character_id == character_id && row.sheet.state_id == state_id)
+        {
+            return Ok(Some(&record.sheet));
+        }
+        if body
+            .non_cast_props
+            .binary_search(&Appearance::new(character_id, state_id))
+            .is_ok()
+        {
+            return Ok(None);
+        }
+        Err(ColorizerError::MissingArtifact(format!(
+            "approved cast appearance or non-cast prop {character_id}:{state_id}"
+        )))
     }
 
     /// Identify the approved source image for a material crop.
@@ -21,13 +43,7 @@ impl ApprovedCast {
         state_id: &str,
         material: &MaterialSample,
     ) -> ColorizerResult<Option<&Image>> {
-        let body = &self.0.body;
-        if let Some(record) = body
-            .sheets
-            .iter()
-            .find(|row| row.sheet.character_id == character_id && row.sheet.state_id == state_id)
-        {
-            let sheet = &record.sheet;
+        if let Some(sheet) = self.sheet_for(character_id, state_id)? {
             if material.source_sha256 != sheet.image.sha256 {
                 return Err(ColorizerError::DigestMismatch(format!(
                     "approved color sheet for {character_id}:{state_id}"
@@ -44,16 +60,7 @@ impl ApprovedCast {
             }
             return Ok(Some(&sheet.image));
         }
-        if body
-            .non_cast_props
-            .binary_search(&Appearance::new(character_id, state_id))
-            .is_ok()
-        {
-            return Ok(None);
-        }
-        Err(ColorizerError::MissingArtifact(format!(
-            "approved cast appearance or non-cast prop {character_id}:{state_id}"
-        )))
+        Ok(None)
     }
 
     /// Check the source identity and geometry of the image-derived swatches in a palette.

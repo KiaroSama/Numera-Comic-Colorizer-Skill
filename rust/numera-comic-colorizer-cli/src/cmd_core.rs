@@ -131,7 +131,9 @@ pub(crate) fn import(
 
 pub(crate) fn references(action: References) -> ColorizerResult<Value> {
     let project_path = match &action {
-        References::Discover { project }
+        References::CorrespondencePrepare { project, .. }
+        | References::CorrespondenceImport { project, .. }
+        | References::Discover { project }
         | References::Ingest { project, .. }
         | References::CharacterImport { project, .. } => project,
     };
@@ -142,6 +144,20 @@ pub(crate) fn references(action: References) -> ColorizerResult<Value> {
         optional(&path(&root, "references/bank.json")?)?.unwrap_or_default();
     let mut briefs = Vec::new();
     let (submission, explicit) = match action {
+        References::CorrespondencePrepare {
+            sources,
+            page,
+            batch,
+            batch_size,
+            ..
+        } => {
+            return crate::cmd_correspondence::prepare(
+                &root, &p, &sources, page, batch, batch_size,
+            );
+        }
+        References::CorrespondenceImport { proposal, .. } => {
+            return crate::cmd_correspondence::import(&root, &_lock, &p, &mut bank, &proposal);
+        }
         References::CharacterImport { manifest, .. } => {
             return crate::character_import::import(&root, &_lock, &p, &mut bank, &manifest);
         }

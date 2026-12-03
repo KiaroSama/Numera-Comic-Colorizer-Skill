@@ -103,6 +103,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Status failed.' }
 | `import` | Import images, folders, comic archives, or PDF. Use `--reading-direction ltr` or `--reading-direction rtl` to override chapter metadata. |
 | `cast scope`, `cast plan`, `cast register`, `cast approval-packet`, `cast human-approve`, `cast status` | Declare the cast, reuse measured angles, register the sheets and save the human's decision on the current packet. |
 | `references discover`, `references ingest` | Find local evidence and verify staged references. Use `--record-search-round <CHARACTER[:STATE]> --search-round-id <ID>` with `ingest` to record a completed search. |
+| `references correspondence-prepare`, `references correspondence-import` | Prepare an image packet for agent vision and stage its source-bound proposals for palette review. |
+| `references character-import` | Stage explicit manual material crops and target labels. |
 | `palette propose`, `palette lock`, `palette revise` | Manage versioned palettes and style decisions. |
 | `masks build`, `masks inspect`, `masks revise` | Set and review the regions where colors may change. |
 | `masks refine`, `masks import-detections`, `masks hints` | [Split editable flats, import uncertain detector geometry, and export interior color hints](docs/rust-colorization-toolkit.md). |
@@ -158,7 +160,7 @@ Run `qa package` on the exact output. It detects the encoding and reopens the de
 
 In your host, invoke `numera-comic-colorizer-character-sheets` to prepare six-view color references for each look in the chapter. Reuse verified views and request only missing angles. Show the actual registered PNGs before asking the human to approve the packet. Once a workspace has a cast roster, the CLI requires current acceptance for page coloring. The packet belongs to that imported workspace, so an approval from another edition does not carry over. [Character sheet workflow](skills/numera-comic-colorizer-character-sheets/SKILL.md)
 
-To color a character from supplied artwork, use `references character-import` with explicit character, outfit, part, crop and page-region assignments. The reference workflow covers native color application and material-guided host jobs. [Reference workflow](skills/numera-comic-colorizer/references/reference-research.md#supplied-character-artwork) · [Sample manifest](examples/character-references/materials.json) · [JSON Schema](schemas/character-references.schema.json)
+With supplied character artwork, the agent inspects the actual page and reference images, proposes the appearance and material for each editable label, and records ambiguity. The local CLI verifies the returned mapping against current evidence before palette approval. An explicit manual import is available when assignments are known. [Reference workflow](skills/numera-comic-colorizer/references/reference-research.md#supplied-character-artwork) · [Replayable correspondence example](examples/character-correspondence/) · [Live acceptance](docs/character-correspondence-acceptance.md) · [Manual material manifest](examples/character-references/materials.json)
 
 For pages shared by two language editions, register a color proposal against each original with `guide project`. [Paired-edition guides](docs/paired-edition-guides.md)
 

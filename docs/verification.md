@@ -1,5 +1,9 @@
 # Verification
 
+## Character correspondence verification
+
+The repository-owned [contract example](../examples/character-correspondence/) exercises current request preparation, import, palette publication, hints, required material attachments in the immutable job, and native masked composition. It covers two characters, including one coat in two distinct appearance states, using hand-authored geometric flats. **Reference-specific live visual acceptance is pending** until an authorized run supplies actual image inspection, verified forwarding to a compatible host, original bytes, artifact-bound visual review and decoded package evidence. The Linux fixture run with `--device auto` used CPU and reported `No hardware DX12 or Vulkan GPU found`. **Fresh physical GPU verification is pending** until a run records the actual physical adapter and backend. The historical results below retain their original scope. [Live acceptance procedure](character-correspondence-acceptance.md)
+
 ## Audit round 06: terminal recovery and saved-render provenance
 
 The round-06 baseline is published `v1.0.3`, commit `cb0da41ddd76bf3ab4d4dccc1991e42ea0bfa588`. The clean Linux baseline passed 185 tests with zero failures and one opt-in timing benchmark ignored. The previous audit PR was already merged before this review; its findings were not reopened without a fresh failing reproduction.

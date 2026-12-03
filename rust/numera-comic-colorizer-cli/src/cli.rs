@@ -162,6 +162,29 @@ impl From<ReadingDirection> for colorizer_io::ReadingDirection {
 
 #[derive(Subcommand)]
 pub enum References {
+    /// Prepare visual evidence from whole work-relative character images and editable pages.
+    CorrespondencePrepare {
+        #[arg(long)]
+        project: PathBuf,
+        /// Target-free catalog. Its image paths are relative to the project work directory.
+        #[arg(long)]
+        sources: PathBuf,
+        #[arg(long, required = true)]
+        page: Vec<String>,
+        /// One-based selection of up to 256 labels, in page ID and numeric label order.
+        #[arg(long, default_value_t = 1)]
+        batch: usize,
+        /// Maximum labels per packet (1..256). Lower this for small host input budgets.
+        #[arg(long, default_value_t = 256)]
+        batch_size: usize,
+    },
+    /// Validate original-space matches against their packet and stage a provisional palette.
+    CorrespondenceImport {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        proposal: PathBuf,
+    },
     /// Propose character colors and material guidance from assigned local image crops.
     CharacterImport {
         #[arg(long)]

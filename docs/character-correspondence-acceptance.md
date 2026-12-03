@@ -1,0 +1,31 @@
+# Character correspondence live acceptance
+
+The owner reviews the code and checks on the exact proposed commit and records the merge decision in the PR. A live reference-specific verdict also needs authorized artwork, a vision-capable session and an actual image tool. The local fixture checks deterministic contracts. [Issue #19](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/issues/19) · [Verification history](verification.md) · [Replayable fixture](../examples/character-correspondence/)
+
+## Agent handoff
+
+> Run reference-specific acceptance from the exact commit I identify, with the authorized pages, character artwork and permitted image destination I provide. Open the actual images and propose mappings yourself. Preserve the evidence for each verdict below. If a prerequisite is missing, record the last verified artifact, the missing prerequisite and the command or action that resumes that same run.
+
+Use PowerShell 7 on Windows. Record UTC time, checkout SHA (`git rev-parse HEAD`), CLI version and binary SHA-256 (`Get-FileHash -Algorithm SHA256`), OS/architecture and actual callable tools. Select at least two authorized pages with two distinguishable characters and include another appearance state where available. Include a nonuniform material, small accent, occluded or ambiguous detail, and lettering, linework and screen tones. Retain originals and current cast/mask evidence. Keep private art and credentialed URLs out of public evidence.
+
+1. **Inspect and prepare.** Open the actual pages and supplied originals. Check approved cast views and record any genuinely required owner decision. Stage original reference files in the project's work directory. Write the source catalog, build current masks, and run `references correspondence-prepare` with the selected pages. Inspect the canonical page, native label raster, overlay, relevant detail crops and full-size oriented references. For mixed materials review the mask, refine it and prepare a fresh packet. [Source catalog, batching and command syntax](../skills/numera-comic-colorizer/references/reference-research.md#supplied-character-artwork)
+2. **Propose and review.** Save the actual vision response and request-bound proposal. Explain comparable identity, costume and material details and the retained uncertainty for every label. Run `references correspondence-import`. Review the mapping, staged evidence and overlays; complete the existing palette approval and any needed rebind. Record what remains unresolved or explicitly excluded, and inspect `masks hints` on the selected pages.
+3. **Forward the materials.** Discover capabilities from the actual image tool's schema and observed behavior. Use `plan` and `jobs prepare`, both with `--mode smooth-field` and the current capabilities file. Verify and forward the canonical source and every required unique PNG. Retain association IDs even when two associations share one upload. Verify the 16-bit label raster, membership and source-space coordinates. Use exact masks when supported or explicit bounds, points and associations with local masking. Apply only the documented transform. [Host routes and receipt fields](../skills/numera-comic-colorizer/references/host-image-tools.md#character-material-bindings)
+4. **Bind the actual attempt.** Run `jobs begin-attempt` before submission. Retain the returned attempt ID, actual external handle if available and a sanitized local forwarding receipt. Reconcile an unknown outcome on its original attempt. Retrieve the exact original bytes under `work/`. Check the digest, geometry and artifact role and run `jobs ingest` with truthful metadata. An eligible spatial candidate must come from a successful attempt. Record unknown provenance as unknown.
+5. **Compose and inspect.** Use `compose --mode smooth-field --device auto` and record actual local backend, adapter and fallback reason. Record remote device information only when the tool reports it. Check the full pages and native-resolution crops beside canonical sources and reference patches. Inspect identity and outfit continuity, small accents, material variation, cross-character contamination, source dimensions, bit depth and alpha. Verify exact protected and uncertain samples and preservation of lettering, ink, edges, hatching, shadows and screen tones. Keep repair and final review separate and identify who actually performed each pass.
+6. **Verify the delivery.** Run `qa check`, `qa review-pack`, actual artifact-bound visual review and `qa verify-review`. Export losslessly and run `qa package` on the resulting package. The live evaluator manifest contains `project_dir` and `package` relative to the manifest plus an `artifacts` row for each rendered page with work-relative `path`, `sha256`, `width` and `height`. Run `cargo run --locked -p xtask -- evaluate --live-results <manifest>`. Check `local_export` and `host_ingestion` and require `host_attested_ingestion` for live A22. [Live evaluator](verification.md#opt-in-source-bound-live-host-smoke)
+
+## Record the verdict
+
+For each row retain the status (`pass`, `fail` or `pending`), reason and artifact or receipt. Tie the record to its source commit and binary. The first seven rows must pass for reference-specific live acceptance. Track a fresh physical GPU verdict independently, including when local composition used CPU fallback.
+
+| Verdict | Evidence |
+| --- | --- |
+| Actual visual correspondence | Opened sources and references, actual vision response, identified native evidence points and crops |
+| Current binding and ambiguity | Current packet, reviewed mappings, accepted palette and unresolved or excluded items |
+| Actual material forwarding | Sanitized actual invocation or asset IDs tied to source, patches, association IDs, labels and transform |
+| Original output and attempt | Successful source-bound attempt, original bytes, measured geometry and digest |
+| Source preservation | Native comparisons and measured protected and uncertain samples |
+| Visual color and material quality | Artifact-bound visual review of state, small parts, reference appearance and continuity |
+| QA and decoded package | QA, current review receipts, lossless decoded-package checks and live evaluator results |
+| Physical GPU | Fresh physical adapter, backend and device verification, or reason evidence is pending |

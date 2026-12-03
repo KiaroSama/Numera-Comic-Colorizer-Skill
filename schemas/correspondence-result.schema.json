@@ -1,0 +1,310 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "correspondence-result.schema.json",
+  "description": "Account for every selected page label exactly once. page_point is an original page pixel belonging to the chosen label. Reference crops use original-oriented pixel coordinates. Unseen appearance parts may be unresolved without a label. Confidence is diagnostic only.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "request_id",
+    "request_sha256",
+    "assignments",
+    "unresolved"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "request_id": {
+      "$ref": "#/$defs/sha256"
+    },
+    "request_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "assignments": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/assignment"
+      },
+      "maxItems": 256
+    },
+    "unresolved": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/unresolved"
+      },
+      "maxItems": 256
+    },
+    "provenance": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/note"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,128}(?![\\s\\S])",
+      "not": {
+        "enum": [
+          ".",
+          ".."
+        ]
+      }
+    },
+    "sha256": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "rect": {
+      "type": "array",
+      "prefixItems": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        }
+      ],
+      "minItems": 4,
+      "items": false
+    },
+    "point": {
+      "type": "array",
+      "prefixItems": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        }
+      ],
+      "minItems": 2,
+      "items": false
+    },
+    "note": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "\\S"
+    },
+    "crop": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reference_id",
+        "crop"
+      ],
+      "properties": {
+        "reference_id": {
+          "$ref": "#/$defs/id"
+        },
+        "crop": {
+          "$ref": "#/$defs/rect"
+        }
+      }
+    },
+    "assignment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "decision",
+        "page_id",
+        "label",
+        "character_id",
+        "state_id",
+        "part",
+        "references",
+        "page_point",
+        "reason"
+      ],
+      "properties": {
+        "decision": {
+          "enum": [
+            "proposed",
+            "unresolved"
+          ]
+        },
+        "page_id": {
+          "$ref": "#/$defs/id"
+        },
+        "label": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "character_id": {
+          "$ref": "#/$defs/id"
+        },
+        "state_id": {
+          "$ref": "#/$defs/id"
+        },
+        "part": {
+          "$ref": "#/$defs/id"
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/crop"
+          },
+          "maxItems": 64
+        },
+        "page_point": {
+          "$ref": "#/$defs/point"
+        },
+        "reason": {
+          "$ref": "#/$defs/note"
+        },
+        "confidence": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "proposed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "references": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    "unresolved": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "page_id",
+        "reason"
+      ],
+      "properties": {
+        "page_id": {
+          "$ref": "#/$defs/id"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "character_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "part": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "$ref": "#/$defs/note"
+        }
+      },
+      "oneOf": [
+        {
+          "description": "A region with no known appearance.",
+          "required": [
+            "label"
+          ],
+          "properties": {
+            "label": {
+              "type": "integer"
+            },
+            "character_id": {
+              "type": "null"
+            },
+            "state_id": {
+              "type": "null"
+            },
+            "part": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "description": "A known character and state, optionally located in a region or narrowed to a part.",
+          "required": [
+            "character_id",
+            "state_id"
+          ],
+          "properties": {
+            "character_id": {
+              "type": "string"
+            },
+            "state_id": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -44,16 +44,30 @@ pub(crate) fn path(root: &WorkRoot, name: impl Into<String>) -> ColorizerResult<
     root.resolve(&RelativeWorkPath::new(name)?)
 }
 pub(crate) fn read<T: DeserializeOwned>(path: &Path) -> ColorizerResult<T> {
+    Ok(serde_json::from_slice(&read_json_bytes(path)?)?)
+}
+
+const JSON_BYTE_LIMIT: usize = 16 * 1024 * 1024;
+
+pub(crate) fn read_json_bytes(path: &Path) -> ColorizerResult<Vec<u8>> {
     let mut bytes = Vec::new();
     File::open(path)?
-        .take(16 * 1024 * 1024 + 1)
+        .take(JSON_BYTE_LIMIT as u64 + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > 16 * 1024 * 1024 {
+    check_json_bytes(bytes)
+}
+
+pub(crate) fn bounded_json_bytes<T: Serialize>(value: &T) -> ColorizerResult<Vec<u8>> {
+    check_json_bytes(serde_json::to_vec_pretty(value)?)
+}
+
+fn check_json_bytes(bytes: Vec<u8>) -> ColorizerResult<Vec<u8>> {
+    if bytes.len() > JSON_BYTE_LIMIT {
         return Err(ColorizerError::BudgetExhausted(
             "JSON manifest bytes".into(),
         ));
     }
-    Ok(serde_json::from_slice(&bytes)?)
+    Ok(bytes)
 }
 pub(crate) fn optional<T: DeserializeOwned>(path: &Path) -> ColorizerResult<Option<T>> {
     match read(path) {

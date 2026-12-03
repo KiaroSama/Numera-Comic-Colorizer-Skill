@@ -29,6 +29,16 @@ pub(crate) struct ScopedPage {
 impl ScopedPage {
     pub(crate) fn load(root: &WorkRoot, page: &Page) -> ColorizerResult<Self> {
         let (masks, buffers, regions) = cmd_masks::load(root, page)?;
+        Self::from_buffers(root, page, masks, &buffers, regions)
+    }
+
+    pub(crate) fn from_buffers(
+        root: &WorkRoot,
+        page: &Page,
+        masks: MaskSet,
+        buffers: &colorizer_vision::MaskBuffers,
+        regions: RegionEvidence,
+    ) -> ColorizerResult<Self> {
         let labels_sha256 = Sha256Digest::from_file(root.resolve(&masks.r_relpath)?)?;
         let mut geometry: BTreeMap<u16, ([u32; 4], [u32; 2])> = BTreeMap::new();
         for (i, &label) in buffers.r.iter().enumerate().filter(|(_, v)| **v != 0) {
@@ -50,6 +60,15 @@ impl ScopedPage {
             geometry,
             labels_sha256,
         })
+    }
+
+    pub(crate) fn scope_is_current(&self, scope: &AnchorScope) -> ColorizerResult<bool> {
+        let mut expected = self.scope(scope.target.label)?;
+        if scope.membership_sha256.is_none() {
+            // Earlier scopes authenticate the entire label raster instead.
+            expected.membership_sha256 = None;
+        }
+        Ok(&expected == scope)
     }
 
     pub(crate) fn scope(&self, label: u16) -> ColorizerResult<AnchorScope> {
@@ -190,12 +209,7 @@ pub(crate) fn assignments(
                 entry.insert(ScopedPage::load(root, page)?);
             }
             let loaded = pages.get_mut(&scope.page_id).expect("loaded page");
-            let mut expected = loaded.scope(scope.target.label)?;
-            if scope.membership_sha256.is_none() {
-                // Earlier scopes authenticate the entire label raster instead.
-                expected.membership_sha256 = None;
-            }
-            if expected != *scope {
+            if !loaded.scope_is_current(scope)? {
                 return Err(invalid("stale material target geometry"));
             }
             let regions = &mut loaded.regions;
