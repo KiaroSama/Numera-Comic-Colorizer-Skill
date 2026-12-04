@@ -255,6 +255,7 @@ fn input_bindings(
             let mut mapping = RegionColorMapping {
                 target: anchor.scope.as_ref().map(|s| s.target.clone()),
                 materials: Vec::new(),
+                selected_material_ref_id: None,
                 region_id: anchor.target_region_id.clone(),
                 character_id: Some(character.character_id.clone()),
                 state_id: Some(character.state_id.clone()),
@@ -272,6 +273,18 @@ fn input_bindings(
                 ));
             }
             mapping.materials.clone_from(&swatch.materials);
+            if let Some(material) = swatch
+                .materials
+                .iter()
+                .find(|material| material.ref_id == anchor.reference_id)
+            {
+                if material.source_crop != anchor.reference_crop {
+                    return Err(ColorizerError::Conflict(
+                        "selected material crop differs from the approved region".into(),
+                    ));
+                }
+                mapping.selected_material_ref_id = Some(material.ref_id.clone());
+            }
             required.insert(anchor.reference_id.as_str());
             required.extend(swatch.evidence_ids.iter().map(String::as_str));
             if let Some(old) = mappings.insert(mapping.region_id.clone(), mapping.clone())
@@ -572,6 +585,68 @@ pub(crate) fn validate_attempt_route(
     Ok(())
 }
 
+fn validate_submission_materials(
+    root: &WorkRoot,
+    project: &Project,
+    job: &RenderJobRequest,
+) -> ColorizerResult<()> {
+    let mut material_mappings = job
+        .region_mappings
+        .iter()
+        .filter(|mapping| !mapping.materials.is_empty() || mapping.target.is_some())
+        .peekable();
+    if material_mappings.peek().is_none() {
+        return Ok(());
+    }
+    let page = project
+        .pages
+        .iter()
+        .find(|page| page.page_id == job.page_id)
+        .ok_or_else(|| ColorizerError::Conflict("job page no longer exists".into()))?;
+    let bible = read_json(&path(root, "color-bible.json")?)?;
+    validate_locked_palette(project, &bible)?;
+    let (_, current) = input_bindings(root, &bible, page, &mut EvidenceCache::default())?;
+    let by_region: BTreeMap<_, _> = current
+        .iter()
+        .map(|mapping| (&mapping.region_id, mapping))
+        .collect();
+    for mapping in material_mappings {
+        let approved = by_region.get(&mapping.region_id);
+        if mapping.materials.is_empty() && approved.is_none_or(|row| row.materials.is_empty()) {
+            continue;
+        }
+        let selected = match (
+            mapping.selected_material_ref_id.as_deref(),
+            mapping.materials.as_slice(),
+        ) {
+            (Some(selected), _) => selected,
+            (None, [material]) => material.ref_id.as_str(),
+            (None, _) => {
+                return Err(ColorizerError::Conflict(
+                    "ambiguous legacy material selection; prepare a new job".into(),
+                ));
+            }
+        };
+        let matches = approved.is_some_and(|approved| {
+            approved.character_id == mapping.character_id
+                && approved.state_id == mapping.state_id
+                && approved.swatch_key == mapping.swatch_key
+                && approved.srgb == mapping.srgb
+                && approved.materials == mapping.materials
+                && approved.selected_material_ref_id.as_deref() == Some(selected)
+                && (job.expected_role == ArtifactRole::PaletteSheet
+                    || approved.target == mapping.target)
+        });
+        if !matches {
+            return Err(ColorizerError::Conflict(format!(
+                "selected material differs from the approved region {}; prepare a new job",
+                mapping.region_id
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub fn begin_attempt(
     root: &WorkRoot,
     job_id: &str,
@@ -584,6 +659,7 @@ pub fn begin_attempt(
     if let Some((_, error)) = stale_job_context(&project, &job) {
         return Err(error);
     }
+    validate_submission_materials(root, &project, &job)?;
     if caps.original_retrieval != CapabilitySupport::Supported {
         return Err(ColorizerError::Conflict(
             "prove original artifact retrieval before beginning a host attempt".into(),

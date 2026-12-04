@@ -6,11 +6,15 @@ The four signed v1.2.0 ZIPs each contained 59 entries. Their archived README lin
 
 The CLI regression fixtures check the actual serialized 16 MiB boundary and the integrity of prior artifacts after rejected palette or reference updates. A two-page host fixture also exercises a later immutable request conflict, preserves prior files and retries the batch. The journal recovery suite checks interrupted creation of a new request and retention of existing requests, prompts and attempt history.
 
-A correspondence re-review now copies the current confidence into a provisional or newly retargeted anchor. An unchanged, verified anchor retains its reviewed confidence. The regression follows the draft through palette publication and compares the stored value with the evidence reviewed.
+A correspondence re-review copies an explicitly supplied confidence into a provisional or newly retargeted anchor. Omission retains its previous value, and an explicit zero updates it. An unchanged, verified anchor retains its reviewed confidence. The regression follows the draft through palette publication and checks that another anchor and its original correspondence record remain unchanged.
+
+The published v1.2.0 CLI generated identical host prompts when two reviewed crops for one material were swapped between regions. The job initializer now carries the reviewed selection by page and label. The normal and repair prompts expose the selected association alongside available material references. A pending archived request with more than one eligible crop needs fresh preparation before submission so the host can identify the choice.
 
 The initial round-08 native run recorded subprocess timeouts in the Windows x64 CLI fixtures. The Windows CI test harness now runs its tests serially and allows each fixture process up to 90 seconds to exit. The fixtures retain their original output, state and byte-level assertions, and the native job remains time-bounded. [Initial CI](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/runs/47403629996/job/145288363539)
 
 The workspace uses lopdf 0.48.0. Its PDF real objects accept f64, while the project's saved geometry retains f32 precision. The PDF tests include a finite source value above the representable f32 range and require import to reject it. [Upstream release](https://github.com/J-F-Liu/lopdf/releases/tag/v0.48.0)
+
+The GPU backend uses wgpu 30.0.2. Version 31 removes the enabled `parking_lot` feature and changes the queue submission API used by the backend. A major upgrade needs updated GPU code and fresh physical parity evidence. [wgpu 31 changes](https://github.com/gfx-rs/wgpu/blob/v31.0.0/CHANGELOG.md)
 
 ## Character correspondence verification
 
