@@ -46,10 +46,15 @@ pub(crate) fn promote_used(
     proposal: &ColorBible,
     pending: &mut PendingMaterials,
     bank: &mut ReferenceBankFile,
+    appearance: Option<(&str, &str)>,
 ) -> ColorizerResult<bool> {
+    let eligible = |s: &&CharacterState| {
+        appearance.is_none_or(|(c, a)| s.character_id == c && s.state_id == a)
+    };
     let used: BTreeSet<_> = proposal
         .characters
         .iter()
+        .filter(eligible)
         .flat_map(|s| s.swatches.values())
         .flat_map(|s| s.materials.iter().map(|m| m.ref_id.as_str()))
         .collect();
@@ -68,7 +73,7 @@ pub(crate) fn promote_used(
     if selected.is_empty() {
         return Ok(false);
     }
-    for state in &proposal.characters {
+    for state in proposal.characters.iter().filter(eligible) {
         for key in state.swatches.keys() {
             pending
                 .profiles

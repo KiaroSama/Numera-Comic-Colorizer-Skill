@@ -588,7 +588,13 @@ pub(crate) fn stage(
         let mut approved = proposal.clone();
         crate::material_bindings::approve(&mut approved);
         let mut review_bank = bank.clone();
-        pending_materials::promote_used(root, &approved, &mut pending.clone(), &mut review_bank)?;
+        pending_materials::promote_used(
+            root,
+            &approved,
+            &mut pending.clone(),
+            &mut review_bank,
+            None,
+        )?;
         let locked = lock_palette(project, &approved, &review_bank)?;
         let cast_to_verify = report.and(cast.as_ref());
         crate::material_bindings::assignments(root, project, &locked, cast_to_verify, None)?;

@@ -51,6 +51,15 @@ Download the signed ZIP for your platform from the [latest GitHub release](https
 
 All five formats include both `numera-comic-colorizer` and `numera-comic-colorizer-character-sheets`. Claude Code reads [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json). The [Agent Plugins marketplace](.agents/plugins/marketplace.json) points to the same repository.
 
+Hermes Agent reads the root `plugin.json` using its [Agent Plugins v1 adapter](https://hermes-agent.nousresearch.com/docs/developer-guide/plugins#portable-agent-plugins-v1-packages). Install and enable the skills, then use the signed CLI from the platform ZIP above.
+
+```sh
+hermes plugins install KiaroSama/Numera-Comic-Colorizer-Skill --no-enable
+hermes plugins enable numera-comic-colorizer
+```
+
+In Hermes, use `skill_view` with `numera-comic-colorizer:numera-comic-colorizer` for colorization or `numera-comic-colorizer:numera-comic-colorizer-character-sheets` for cast sheets.
+
 To install the skill through the Claude Code marketplace, run:
 
 ```sh

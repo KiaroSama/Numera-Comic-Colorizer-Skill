@@ -292,6 +292,9 @@ pub enum Palette {
         project: PathBuf,
         #[arg(long)]
         file: Option<PathBuf>,
+        /// Publish this appearance from the current proposal and retain the remaining edits.
+        #[arg(long, conflicts_with_all = ["file", "swatch"])]
+        from_staged: bool,
         #[arg(long)]
         character: String,
         #[arg(long)]

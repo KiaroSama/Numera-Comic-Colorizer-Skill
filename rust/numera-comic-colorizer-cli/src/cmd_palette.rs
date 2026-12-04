@@ -1,7 +1,10 @@
-use crate::{cli::Palette, files::*, pending_materials};
+use crate::{character_import::PROPOSAL, cli::Palette, files::*, pending_materials};
 use colorizer_ir::*;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 pub(crate) const PALETTE: &str = "color-bible.json";
 pub(crate) const DEPENDENCIES: &str = "palette-dependencies.json";
@@ -51,12 +54,12 @@ fn save(root: &WorkRoot, bible: &ColorBible) -> ColorizerResult<()> {
         }
         memory.push('\n');
     }
-    crate::files::json(
-        root,
-        format!("references/palette-{}.json", bible.revision),
-        bible,
+    let encoded = bounded_json_bytes(bible)?;
+    bytes(
+        &path(root, format!("references/palette-{}.json", bible.revision))?,
+        &encoded,
     )?;
-    crate::files::json(root, PALETTE, bible)?;
+    bytes(&path(root, PALETTE)?, &encoded)?;
     bytes(&path(root, "color-memory.md")?, memory.as_bytes())
 }
 
@@ -94,6 +97,86 @@ fn change(
     Ok(())
 }
 
+fn proposal_digest(p: &ColorBible) -> ColorizerResult<Sha256Digest> {
+    Ok(Sha256Digest::from_bytes(&serde_json::to_vec(&(
+        p.revision,
+        &p.characters,
+    ))?))
+}
+
+fn select_staged(
+    root: &WorkRoot,
+    current: &ColorBible,
+    character: &str,
+    state: &str,
+) -> ColorizerResult<(ColorBible, ColorBible)> {
+    let draft: ColorBible = read(&path(root, PROPOSAL)?)?;
+    if draft.schema_version != SCHEMA_VERSION {
+        return Err(invalid("unsupported staged palette schema"));
+    }
+    if draft.revision != current.revision {
+        return Err(ColorizerError::StaleRevision {
+            expected: current.revision,
+            actual: draft.revision,
+        });
+    }
+    if draft.locked || draft.content_sha256 != proposal_digest(&draft)? {
+        return Err(invalid(
+            "staged palette changed; review and restage it with palette propose --file",
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    if draft
+        .characters
+        .iter()
+        .any(|s| !seen.insert((&s.character_id, &s.state_id)))
+    {
+        return Err(invalid("duplicate appearance in staged palette"));
+    }
+    let selected = |s: &CharacterState| s.character_id == character && s.state_id == state;
+    let change = draft
+        .characters
+        .iter()
+        .find(|s| selected(s))
+        .ok_or_else(|| invalid("named appearance is absent from the staged palette"))?;
+    let mut candidate = current.clone();
+    if let Some(previous) = candidate.characters.iter_mut().find(|s| selected(s)) {
+        previous.clone_from(change);
+    } else {
+        candidate.characters.push(change.clone());
+    }
+    Ok((candidate, draft))
+}
+
+/// Keep published order for existing states. New staged states retain their review order.
+fn rebase_staged(
+    draft: ColorBible,
+    published: &ColorBible,
+    selected: (&str, &str),
+) -> ColorizerResult<Vec<u8>> {
+    let mut next = published.clone();
+    next.locked = false;
+    let positions: BTreeMap<_, _> = published
+        .characters
+        .iter()
+        .enumerate()
+        .map(|(i, s)| ((s.character_id.as_str(), s.state_id.as_str()), i))
+        .collect();
+    for state in draft.characters {
+        let key = (state.character_id.as_str(), state.state_id.as_str());
+        if key == selected {
+            continue;
+        }
+        if let Some(&index) = positions.get(&key) {
+            next.characters[index] = state;
+        } else {
+            next.characters.push(state);
+        }
+    }
+    next.content_sha256 = proposal_digest(&next)?;
+    bounded_json_bytes(&next)
+}
+
 pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
     let project_path = match &action {
         Palette::Propose { project, .. }
@@ -123,21 +206,20 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
             return Err(invalid("palette proposal schema or base revision"));
         }
         proposed.locked = false;
-        proposed.content_sha256 = Sha256Digest::from_bytes(&serde_json::to_vec(&(
-            proposed.revision,
-            &proposed.characters,
-        ))?);
-        crate::files::json(&root, "references/palette-proposal.json", &proposed)?;
+        proposed.content_sha256 = proposal_digest(&proposed)?;
+        bytes(&path(&root, PROPOSAL)?, &bounded_json_bytes(&proposed)?)?;
         return value(proposed);
     }
     let mut pending = pending_materials::load(&root)?;
     let mut promoted = false;
-    let mut publish = |project: &Project, mut proposal: ColorBible| {
+    let mut publish = |project: &Project, mut proposal: ColorBible, scope: Option<(&str, &str)>| {
         crate::material_bindings::approve(&mut proposal);
-        promoted = pending_materials::promote_used(&root, &proposal, &mut pending, &mut bank)?;
+        promoted =
+            pending_materials::promote_used(&root, &proposal, &mut pending, &mut bank, scope)?;
         lock_palette(project, &proposal, &bank)
     };
     let mut affected = std::collections::BTreeMap::new();
+    let mut rebased_draft = None;
     let (bible, appearance) = match action {
         Palette::Lock { file, .. } => {
             if p.color_bible_rev.is_some() {
@@ -147,14 +229,14 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
                 Some(f) => read(&f)?,
                 None => read(&path(&root, "references/palette-proposal.json")?)?,
             };
-            let locked = publish(&p, proposal)?;
+            let locked = publish(&p, proposal, None)?;
             p.color_bible_rev = Some(locked.revision);
             (locked, None)
         }
         Palette::RebindMaterials { file, .. } => {
             let old: ColorBible = read(&path(&root, PALETTE)?)?;
             let file = file.unwrap_or(path(&root, "references/palette-proposal.json")?);
-            let revised = publish(&p, read(&file)?)?;
+            let revised = publish(&p, read(&file)?, None)?;
             let deps: Vec<PaletteDependency> =
                 optional(&path(&root, DEPENDENCIES)?)?.unwrap_or_default();
             affected = rebind_material_anchors(&mut p, &old, &revised, &deps)?;
@@ -162,29 +244,45 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
         }
         Palette::Revise {
             file,
+            from_staged,
             character,
             state,
             swatch,
             ..
         } => {
             let old: ColorBible = read(&path(&root, PALETTE)?)?;
-            let mut proposal = match file {
-                Some(f) => read(&f)?,
-                None => old.clone(),
+            let (mut proposal, draft) = if from_staged {
+                let (proposal, draft) = select_staged(&root, &old, &character, &state)?;
+                (proposal, Some(draft))
+            } else {
+                (
+                    match file {
+                        Some(f) => read(&f)?,
+                        None => old.clone(),
+                    },
+                    None,
+                )
             };
             if let Some(s) = swatch {
                 change(&mut proposal, &character, &state, &s)?;
             }
-            let revised = publish(&p, proposal)?;
+            let scope = (character.as_str(), state.as_str());
+            let revised = publish(&p, proposal, from_staged.then_some(scope))?;
             let deps: Vec<PaletteDependency> =
                 optional(&path(&root, DEPENDENCIES)?)?.unwrap_or_default();
             affected = revise_character_palette(&mut p, &old, &revised, &character, &state, &deps)?;
+            if let Some(draft) = draft {
+                rebased_draft = Some(rebase_staged(draft, &revised, scope)?);
+            }
             (revised, Some((character, state)))
         }
         Palette::Propose { .. } => return Err(invalid("unexpected palette action")),
     };
     let selected = appearance.as_ref().map(|(c, s)| (c.as_str(), s.as_str()));
     let (mut paths, assignments) = palette_paths(&root, &p, &bible, selected)?;
+    if rebased_draft.is_some() {
+        paths.push(RelativeWorkPath::new(PROPOSAL)?);
+    }
     let bank_updates = if promoted {
         paths.push(RelativeWorkPath::new(pending_materials::PENDING)?);
         paths.push(RelativeWorkPath::new(pending_materials::BANK)?);
@@ -193,6 +291,9 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
         None
     };
     with_artifact_transaction(&root, &lock, &paths, || {
+        if let Some(draft) = rebased_draft {
+            bytes(&path(&root, PROPOSAL)?, &draft)?;
+        }
         if let Some((published, remaining)) = bank_updates {
             bytes(&path(&root, pending_materials::BANK)?, &published)?;
             bytes(&path(&root, pending_materials::PENDING)?, &remaining)?;

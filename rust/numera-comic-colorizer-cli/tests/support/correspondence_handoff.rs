@@ -4,6 +4,230 @@ use serde_json::{Value, json};
 use std::{fs, path::Path};
 
 #[test]
+fn staged_appearances_can_be_approved_individually_after_the_first_lock() {
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/character-correspondence");
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path();
+    let work = cwd.join("Book/work");
+    let catalog = fixture.join("sources.json");
+    support::ok(
+        cwd,
+        [
+            "import",
+            fixture.join("page.png").to_str().unwrap(),
+            "--out",
+            "Book",
+        ],
+    );
+    support::ok(cwd, ["masks", "build", "--project", "Book"]);
+    fs::copy(fixture.join("sheet.png"), work.join("references/sheet.png")).unwrap();
+    let expected: Value = support::read(fixture.join("result.json"));
+    let prepare = || {
+        support::ok(
+            cwd,
+            [
+                "references",
+                "correspondence-prepare",
+                "--project",
+                "Book",
+                "--sources",
+                catalog.to_str().unwrap(),
+                "--page",
+                "p00001",
+            ],
+        )
+    };
+    let import = |mut result: Value| {
+        let packet = prepare();
+        result["request_id"] = packet["request_id"].clone();
+        result["request_sha256"] = packet["request_sha256"].clone();
+        write(cwd.join("proposal.json"), &result);
+        support::ok(
+            cwd,
+            [
+                "references",
+                "correspondence-import",
+                "--project",
+                "Book",
+                "--proposal",
+                "proposal.json",
+            ],
+        );
+    };
+    let mut winter = expected.clone();
+    winter["assignments"].as_array_mut().unwrap().truncate(1);
+    winter["unresolved"] = json!([
+        {"page_id":"p00001","label":2,"reason":"Awaiting review."},
+        {"page_id":"p00001","label":3,"reason":"Awaiting review."},
+    ]);
+    import(winter);
+    support::ok(cwd, ["palette", "lock", "--project", "Book"]);
+    let first: Value = support::read(work.join("color-bible.json"));
+    import(expected);
+    let staged = work.join("references/palette-proposal.json");
+    let original: Value = support::read(&staged);
+    let select = |character: &str, state: &str| {
+        support::run(
+            cwd,
+            [
+                "palette",
+                "revise",
+                "--from-staged",
+                "--project",
+                "Book",
+                "--character",
+                character,
+                "--state",
+                state,
+            ],
+        )
+    };
+    let state_snapshot = || {
+        [
+            "project.json",
+            "color-bible.json",
+            "references/bank.json",
+            "references/correspondence-materials.json",
+            "references/palette-proposal.json",
+            "masks/p00001.regions.json",
+        ]
+        .map(|name| Sha256Digest::from_file(work.join(name)).unwrap())
+    };
+
+    let initial = state_snapshot();
+    assert!(!select("ren", "absent").status.success());
+    let strict = support::run(
+        cwd,
+        [
+            "palette",
+            "revise",
+            "--project",
+            "Book",
+            "--character",
+            "ren",
+            "--state",
+            "summer",
+            "--file",
+            staged.to_str().unwrap(),
+        ],
+    );
+    assert!(!strict.status.success());
+    assert_eq!(state_snapshot(), initial);
+
+    let restage = |draft: &Value| {
+        write(cwd.join("reviewed.json"), draft);
+        support::ok(
+            cwd,
+            [
+                "palette",
+                "propose",
+                "--project",
+                "Book",
+                "--file",
+                "reviewed.json",
+            ],
+        );
+    };
+    let mut ambiguous = original.clone();
+    let extra = ambiguous["characters"][0].clone();
+    ambiguous["characters"].as_array_mut().unwrap().push(extra);
+    restage(&ambiguous);
+    let ambiguous_state = state_snapshot();
+    assert!(!select("mira", "winter").status.success());
+    assert_eq!(state_snapshot(), ambiguous_state);
+
+    // A failing assignment after in-memory promotion must retain the entire reviewable draft.
+    let mut damaged = original.clone();
+    let ren = damaged["characters"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|s| s["character_id"] == "ren")
+        .unwrap();
+    ren["anchors"][0]["scope"]["target"]["bounds"] = json!([1, 1, 1, 1]);
+    restage(&damaged);
+    let damaged_state = state_snapshot();
+    assert!(!select("ren", "summer").status.success());
+    assert_eq!(state_snapshot(), damaged_state);
+    restage(&original);
+
+    let result = select("ren", "summer");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    let locked: Value = support::read(work.join("color-bible.json"));
+    assert_eq!(locked["revision"], 2);
+    assert_eq!(locked["characters"][0], first["characters"][0]);
+    assert_eq!(locked["characters"][1]["character_id"], "ren");
+    assert_eq!(locked["characters"].as_array().unwrap().len(), 2);
+    let draft: Value = support::read(&staged);
+    assert_eq!(draft["revision"], 2);
+    assert_eq!(draft["characters"][1], locked["characters"][1]);
+    let spring = |p: &Value| {
+        p["characters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["state_id"] == "spring")
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(spring(&draft), spring(&original));
+    let pending: Value = support::read(work.join("references/correspondence-materials.json"));
+    assert_eq!(pending["records"].as_array().unwrap().len(), 1);
+    assert_eq!(pending["records"][0]["state_id"], "spring");
+    assert!(pending["profiles"]["mira:spring:coat"].is_string());
+    let published: Value = support::read(work.join("references/bank.json"));
+    assert!(
+        published["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["state_id"] != "spring")
+    );
+    let before_retry = state_snapshot();
+    assert!(!select("ren", "summer").status.success());
+    assert_eq!(state_snapshot(), before_retry);
+    let rebased_bytes = fs::read(&staged).unwrap();
+    write(&staged, &original);
+    let stale_state = state_snapshot();
+    assert!(!select("mira", "spring").status.success());
+    assert_eq!(state_snapshot(), stale_state);
+    fs::write(&staged, rebased_bytes).unwrap();
+
+    let result = select("mira", "spring");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    let final_palette: Value = support::read(work.join("color-bible.json"));
+    assert_eq!(final_palette["revision"], 3);
+    assert_eq!(final_palette["characters"].as_array().unwrap().len(), 3);
+    assert_eq!(final_palette["characters"][1], locked["characters"][1]);
+    let hints = support::ok(
+        cwd,
+        ["masks", "hints", "--project", "Book", "--page", "p00001"],
+    );
+    assert_eq!(hints["palette_rev"], 3);
+    let colors: Vec<_> = hints["hints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| (&h["region_id"], &h["srgb"]))
+        .collect();
+    assert_eq!(
+        serde_json::to_value(colors).unwrap(),
+        json!([[1, [160, 55, 50]], [2, [45, 65, 164]], [3, [50, 154, 60]]])
+    );
+    let pending: Value = support::read(work.join("references/correspondence-materials.json"));
+    assert_eq!(pending["records"], json!([]));
+}
+
+#[test]
 fn correspondence_example_binds_approved_hints_host_patches_and_native_pixels() {
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/character-correspondence");

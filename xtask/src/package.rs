@@ -65,8 +65,24 @@ pub(crate) fn run(
         [
             "LICENSE",
             "README.md",
-            "docs/signing/publisher.json",
             "config/qa-policy.json",
+            "docs/architecture.md",
+            "docs/character-correspondence-acceptance.md",
+            "docs/compatibility.md",
+            "docs/known-limitations.md",
+            "docs/paired-edition-guides.md",
+            "docs/performance.md",
+            "docs/rust-colorization-toolkit.md",
+            "docs/signing/publisher.json",
+            "docs/specification.md",
+            "docs/verification.md",
+            "examples/character-correspondence/README.md",
+            "examples/character-correspondence/page.png",
+            "examples/character-correspondence/request.json",
+            "examples/character-correspondence/result.json",
+            "examples/character-correspondence/sheet.png",
+            "examples/character-correspondence/sources.json",
+            "examples/character-references/materials.json",
             verify::INVENTORY,
         ]
         .map(str::to_owned),
@@ -156,7 +172,7 @@ mod tests {
     }
 
     #[test]
-    fn source_sha_and_normalized_version_are_written_inside_archive() {
+    fn archive_contains_provenance_and_replayable_character_reference_inputs() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let scratch = tempfile::tempdir().unwrap();
         let bin = scratch.path().join("fixture");
@@ -186,6 +202,31 @@ mod tests {
             .read_to_string(&mut provenance)
             .unwrap();
         assert_eq!(provenance, format!("version={version}\nsource_sha={sha}\n"));
+        for path in [
+            "docs/character-correspondence-acceptance.md",
+            "docs/verification.md",
+            "examples/character-references/materials.json",
+        ] {
+            assert!(zip.by_name(path).is_ok(), "archive is missing {path}");
+        }
+        // Replaying the packet requires the original page, sheet, and bound JSON bytes.
+        let fixture = "examples/character-correspondence";
+        for name in [
+            "README.md",
+            "page.png",
+            "sheet.png",
+            "sources.json",
+            "request.json",
+            "result.json",
+        ] {
+            let path = format!("{fixture}/{name}");
+            let mut packed = Vec::new();
+            zip.by_name(&path)
+                .unwrap_or_else(|_| panic!("archive is missing {path}"))
+                .read_to_end(&mut packed)
+                .unwrap();
+            assert_eq!(packed, fs::read(root.join(&path)).unwrap(), "{path}");
+        }
     }
     #[test]
     fn target_names_match_the_release_matrix() {
