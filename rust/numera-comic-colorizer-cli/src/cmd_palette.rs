@@ -251,7 +251,8 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
             ..
         } => {
             let old: ColorBible = read(&path(&root, PALETTE)?)?;
-            let (mut proposal, draft) = if from_staged {
+            let staged = from_staged || (file.is_none() && swatch.is_none());
+            let (mut proposal, draft) = if staged {
                 let (proposal, draft) = select_staged(&root, &old, &character, &state)?;
                 (proposal, Some(draft))
             } else {
@@ -267,7 +268,7 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
                 change(&mut proposal, &character, &state, &s)?;
             }
             let scope = (character.as_str(), state.as_str());
-            let revised = publish(&p, proposal, from_staged.then_some(scope))?;
+            let revised = publish(&p, proposal, staged.then_some(scope))?;
             let deps: Vec<PaletteDependency> =
                 optional(&path(&root, DEPENDENCIES)?)?.unwrap_or_default();
             affected = revise_character_palette(&mut p, &old, &revised, &character, &state, &deps)?;

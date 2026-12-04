@@ -43,7 +43,7 @@ jq -e --slurpfile expected "$fixture/result.json" \
 request_path=$(jq -er '.request_path' packet.json)
 jq -e --slurpfile expected "$fixture/request.json" '. == $expected[0]' "Book/work/${request_path%$'\r'}" >/dev/null
 "$cli" --json references correspondence-import --project Book --proposal "$fixture/result.json" | jq -e '.unresolved_count == 1' >/dev/null
-"$cli" palette lock --project Book
-"$cli" masks hints --project Book --page p00001
+"$cli" --json palette lock --project Book | jq -e '.palette.characters | length == 3' >/dev/null
+"$cli" --json masks hints --project Book --page p00001 | jq -e '.hints | length == 3' >/dev/null
 "$cli" --json compose --project Book --mode region-flat --device auto | jq -e 'length == 1 and .[0].protected_changed_pixels == 0' >/dev/null
 log INFO "Portable correspondence replay passed."

@@ -73,11 +73,18 @@ pub(crate) fn promote_used(
     if selected.is_empty() {
         return Ok(false);
     }
+    let promoted: BTreeSet<_> = selected.iter().map(|r| r.ref_id.as_str()).collect();
     for state in proposal.characters.iter().filter(eligible) {
-        for key in state.swatches.keys() {
-            pending
-                .profiles
-                .remove(&profile_key(&state.character_id, &state.state_id, key));
+        for (key, swatch) in &state.swatches {
+            if swatch
+                .materials
+                .iter()
+                .any(|m| promoted.contains(m.ref_id.as_str()))
+            {
+                pending
+                    .profiles
+                    .remove(&profile_key(&state.character_id, &state.state_id, key));
+            }
         }
     }
     ingest_references(

@@ -480,7 +480,9 @@ pub(crate) fn run(
             evidence: details,
         });
     }
-    let case_failure = counts.get("fail").copied().unwrap_or(0) > 0;
+    let case_failure = evidence
+        .iter()
+        .any(|row| !accepted_status(&row.case.id, row.status));
     let live_status = live.as_ref().map(|result| match result {
         Ok(report) => json!(report),
         Err(error) => json!({"status":"fail","local_export":"fail","evidence":error.to_string()}),
@@ -502,6 +504,14 @@ pub(crate) fn run(
         .all(|v| v),
         "one or more executable evaluations failed",
     )
+}
+
+fn accepted_status(id: &str, status: &str) -> bool {
+    status == "pass"
+        || matches!(
+            (id, status),
+            ("A22", "pending_live_host") | ("A27", "pending_hardware")
+        )
 }
 
 fn live_case(mut detail: String, live: Option<&Result<LiveEvidence>>) -> (&'static str, String) {
@@ -543,6 +553,21 @@ fn raster_evidence(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_live_host_and_physical_gpu_may_remain_pending() {
+        assert!(super::accepted_status("A01", "pass"));
+        assert!(super::accepted_status("A22", "pending_live_host"));
+        assert!(super::accepted_status("A27", "pending_hardware"));
+        for (id, status) in [
+            ("A01", "not_exercised"),
+            ("A26", "pending_hardware"),
+            ("A27", "fail"),
+            ("A22", "pending_hardware"),
+        ] {
+            assert!(!super::accepted_status(id, status));
+        }
+    }
+
     use super::fixture::save;
     use super::*;
     use colorizer_ir::{CapabilitySupport, HostCapabilities, ValidatedCandidate};
