@@ -177,7 +177,7 @@ The GPU parity fixture used an 8 KiB tile budget. CPU and GPU preserved protecte
 
 ## GitHub Actions CI and security workflows
 
-[The Semgrep workflow](../.github/workflows/semgrep.yml) pins `semgrep/semgrep:1.188.0@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8`. The digest identifies the multi-architecture OCI manifest index published for that tag (verified against Docker Hub on 2026-12-03).
+[The Semgrep workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/semgrep.yml) pins `semgrep/semgrep:1.188.0@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8`. The digest identifies the multi-architecture OCI manifest index published for that tag (verified against Docker Hub on 2026-12-03).
 
 To refresh the pin, query the [Docker Hub tag metadata](https://hub.docker.com/v2/repositories/semgrep/semgrep/tags/1.188.0) for the intended version. Use the top-level index digest, not an individual platform digest. Update the tag and digest together, then confirm that Semgrep CI, including SARIF upload, passes on the updated commit.
 
@@ -210,7 +210,7 @@ Local verification downloaded the `windows-x64` release archive and signatures i
 
 ## Release source checks for `v1.0.1` and later
 
-Dispatch the release workflow from an existing `vMAJOR.MINOR.PATCH` tag on `main`. Prerelease suffixes are allowed. The workflow checks the workspace and plugin versions at that commit, requires the tag's Gitleaks push job to pass, and reuses binaries from a successful eight-job manual CI run on the exact SHA. It prefers the latest matching `main` run and accepts a matching tag run only when no `main` run exists. The protected `numera-signing` jobs re-fetch the tag, sign the Windows executables and all four release archives, verify checksums and signatures, and create GitHub provenance attestations. Replacing assets requires an explicit manual choice. The `v1.0` results above predate this workflow. [Release workflow](../.github/workflows/release.yml)
+Dispatch the release workflow from an existing `vMAJOR.MINOR.PATCH` tag on `main`. Prerelease suffixes are allowed. The workflow checks the workspace and plugin versions at that commit, requires the tag's Gitleaks push job to pass, and reuses binaries from a successful eight-job manual CI run on the exact SHA. It prefers the latest matching `main` run and accepts a matching tag run only when no `main` run exists. The protected `numera-signing` jobs re-fetch the tag, sign the Windows executables and all four release archives, verify checksums and signatures, and create GitHub provenance attestations. Replacing assets requires an explicit manual choice. The `v1.0` results above predate this workflow. [Release workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/release.yml)
 
 ## Canonical binary and T12 end-to-end verification
 

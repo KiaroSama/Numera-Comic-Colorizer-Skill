@@ -117,6 +117,7 @@ pub(crate) fn qa(action: Qa) -> ColorizerResult<Value> {
             project: p,
             page,
             policy,
+            ..
         } => {
             let (root, p) = project(&p)?;
             let policy = match policy {

@@ -77,3 +77,8 @@ Each host mapping includes its numeric label, source-space bounding box, a pixel
 When mask edits change the region labels, include every affected character part in the new manifest and set `"replace_targets": true` for each part whose old target list must be replaced. Review the staged proposal, then run `palette rebind-materials --project .\Book`. This command changes only scoped material assignments and allows several states to be confirmed together. The replacement releases a prior matching assignment only when its page and exact labelled pixel membership still match. Reusing a numeric label for different pixels preserves a new manual assignment. Rebinding invalidates affected renders. Unrelated manual assignments remain intact.
 
 Before using a material-guided host candidate, smooth-field composition checks the registered proposal for changes to protected samples, unsupported chromatic contours, damaged ink, structural edge mismatches and screentone-energy drift. A failed check leaves the earlier rendered artifacts intact. These numerical checks complement visual review.
+
+
+### Approve additional staged appearances
+
+After the first palette lock, inspect the current proposal. Run `palette revise --project BOOK --character ID --state STATE` for each appearance you accept. The selected state and its evidence become current together. The other draft appearances stay provisional and can be reviewed in either order. A stale proposal requires a fresh packet. Supplying `--file` still requires a full palette with changes confined to the named state. Use `rebind-materials` for reviewed anchor-only changes across existing appearances.

@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 use clap::Parser;
-use numera_comic_colorizer_cli::{cli::Cli, run};
+use numera_comic_colorizer_cli::{
+    cli::{Cli, Command, Qa},
+    run,
+};
 use std::{
     io::{self, Write},
     process::ExitCode,
@@ -9,8 +12,30 @@ use std::{
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let json = cli.json;
+    let fail_on_defects = matches!(
+        &cli.command,
+        Command::Qa {
+            action: Qa::Check {
+                fail_on_defects: true,
+                ..
+            }
+        }
+    );
     let (value, code) = match run(cli) {
-        Ok(value) => (value, ExitCode::SUCCESS),
+        Ok(value) => {
+            let failed = fail_on_defects
+                && !value.as_array().is_some_and(|pages| {
+                    !pages.is_empty() && pages.iter().all(|page| page["passed"] == true)
+                });
+            (
+                value,
+                if failed {
+                    ExitCode::FAILURE
+                } else {
+                    ExitCode::SUCCESS
+                },
+            )
+        }
         Err(error) => {
             if !json {
                 eprintln!("{}: {error}", error.code());

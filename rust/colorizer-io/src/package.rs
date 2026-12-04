@@ -11,6 +11,7 @@ use flate2::bufread::ZlibDecoder;
 use lopdf::{Dictionary, Document, Object, Stream, content::Content};
 use std::{
     fs,
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
 };
 
@@ -32,18 +33,27 @@ pub fn verify_package(
     let format = if path.is_dir() {
         ExportFormat::PngDir
     } else {
-        match path
-            .extension()
-            .and_then(|s| s.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref()
-        {
-            Some("cbz") => ExportFormat::Cbz,
-            Some("pdf") => ExportFormat::Pdf,
-            _ => {
-                return Err(ColorizerError::UnsupportedInput(
-                    "unknown package type".into(),
-                ));
+        // Explicit export formats can have any filename. Prefer the container we wrote.
+        let mut reader = BufReader::new(fs::File::open(path)?);
+        let header = reader.fill_buf()?;
+        if header.starts_with(b"%PDF-") {
+            ExportFormat::Pdf
+        } else if header.starts_with(b"PK\x03\x04") {
+            ExportFormat::Cbz
+        } else {
+            match path
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+            {
+                Some("cbz") => ExportFormat::Cbz,
+                Some("pdf") => ExportFormat::Pdf,
+                _ => {
+                    return Err(ColorizerError::UnsupportedInput(
+                        "unknown package type".into(),
+                    ));
+                }
             }
         }
     };

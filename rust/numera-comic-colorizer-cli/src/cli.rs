@@ -287,9 +287,11 @@ pub enum Palette {
         #[arg(long)]
         file: Option<PathBuf>,
     },
+    /// Approve one staged appearance, revise an explicit palette, or change a locked swatch.
     Revise {
         #[arg(long)]
         project: PathBuf,
+        /// Explicit full palette. Only the named appearance may differ.
         #[arg(long)]
         file: Option<PathBuf>,
         #[arg(long)]
@@ -403,6 +405,9 @@ pub enum Qa {
         page: Option<String>,
         #[arg(long)]
         policy: Option<PathBuf>,
+        /// Write the full QA report and exit unsuccessfully if any page fails.
+        #[arg(long)]
+        fail_on_defects: bool,
     },
     ReviewPack {
         #[arg(long)]

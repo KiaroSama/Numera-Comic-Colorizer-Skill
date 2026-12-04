@@ -4,7 +4,7 @@
 
 Colorize manga, manhwa, manhua, and comics while preserving the original ink, text, and screentones.
 
-[![CI status](https://img.shields.io/github/actions/workflow/status/KiaroSama/Numera-Comic-Colorizer-Skill/ci.yml?branch=main&style=flat-square&color=16a34a)](.github/workflows/ci.yml)
+[![CI status](https://img.shields.io/github/actions/workflow/status/KiaroSama/Numera-Comic-Colorizer-Skill/ci.yml?branch=main&style=flat-square&color=16a34a)](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/KiaroSama/Numera-Comic-Colorizer-Skill?style=flat-square&color=2563eb)](LICENSE)
 [![Latest tag](https://img.shields.io/github/v/tag/KiaroSama/Numera-Comic-Colorizer-Skill?style=flat-square&color=ea580c&label=tag)](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags)
 [![Latest release](https://img.shields.io/github/v/release/KiaroSama/Numera-Comic-Colorizer-Skill?style=flat-square&color=dc2626&label=release)](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/releases)
@@ -137,7 +137,7 @@ For large pages, give `masks revise --override <file>` a JSON manifest with `wid
 
 For fixed-size host output, pass `jobs prepare --target-size <WIDTHxHEIGHT>` if you know the preset in advance. The host can also provide a verified `UniformScalePad` mapping in the result's optional `declared_transform` field. Registration allows at most a `1.01` ratio between the two scales to account for pixel rounding. It maps the proposal back to `(page.width, page.height)` without resizing the source. The CLI quarantines undeclared size mismatches and nonuniform distortions beyond that tolerance.
 
-Treat previews as unfinished. Before `export`, run `qa check` and `qa verify-review`. There is no force-export bypass.
+Treat previews as unfinished. Before `export`, run `qa check --fail-on-defects` and `qa verify-review`. Strict QA writes the full page reports and exits unsuccessfully if any page fails. Plain `qa check` returns a report for repair planning. After export, pass the actual output path to `qa package`, including filenames with a custom extension. There is no force-export bypass.
 
 ```text
 export --project <path> --out <path> [--format png-dir|cbz|pdf] [--quality very-low|low|medium|high|lossless]
@@ -188,7 +188,7 @@ The logger redacts credentials, authorization headers, credentialed URLs, and ra
 
 ## Testing and verification
 
-Use the toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml). Dispatch the primary CI workflow manually for the exact pull request head and the final `main` commit. Gitleaks runs automatically on each push. The hosted CI jobs use these verification commands. [CI workflow](.github/workflows/ci.yml)
+Use the toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml). Dispatch the primary CI workflow manually for the exact pull request head and the final `main` commit. Gitleaks runs automatically on each push. The hosted CI jobs use these verification commands. [CI workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/ci.yml)
 
 ```powershell
 cargo fmt --all --check
@@ -203,7 +203,7 @@ Offline evaluation uses local fixtures. It does not test a live host route or pr
 
 ## Releases and tags
 
-For `v1.0.6` and later, dispatch the release workflow from the selected version tag after a successful Gitleaks run on the tag push. The tag must point to a commit on `main`. Release uses the latest manual CI run on `main` for that exact commit. If no such run exists, dispatch CI from the version tag. Release reuses the four CI binaries, Authenticode-signs both Windows binaries in the protected `numera-signing` environment, and publishes provenance attestations for the finished ZIPs. The signed `SHA256SUMS` covers the ZIPs and `PROVENANCE.json`. Replacing assets on an existing release requires `allow_overwrite`. [Version tags](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags) · [Release workflow](.github/workflows/release.yml)
+For `v1.0.6` and later, dispatch the release workflow from the selected version tag after a successful Gitleaks run on the tag push. The tag must point to a commit on `main`. Release uses the latest manual CI run on `main` for that exact commit. If no such run exists, dispatch CI from the version tag. Release reuses the four CI binaries, Authenticode-signs both Windows binaries in the protected `numera-signing` environment, and publishes provenance attestations for the finished ZIPs. The signed `SHA256SUMS` covers the ZIPs and `PROVENANCE.json`. Replacing assets on an existing release requires `allow_overwrite`. [Version tags](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags) · [Release workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/release.yml)
 
 Use the trusted source copy of [`docs/signing/publisher.json`](docs/signing/publisher.json) to obtain the public key. Do not trust a replacement key solely because it came with the ZIP. In PowerShell 7, change to the download directory. The following commands require OpenSSL on `PATH` and a trusted source checkout at the example path. Replace the ZIP name with the asset you downloaded. Verify the signatures and checksum before extracting the ZIP.
 

@@ -137,6 +137,7 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
         promoted = pending_materials::promote_used(&root, &proposal, &mut pending, &mut bank)?;
         lock_palette(project, &proposal, &bank)
     };
+    let mut remaining_draft = None;
     let mut affected = std::collections::BTreeMap::new();
     let (bible, appearance) = match action {
         Palette::Lock { file, .. } => {
@@ -170,7 +171,13 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
             let old: ColorBible = read(&path(&root, PALETTE)?)?;
             let mut proposal = match file {
                 Some(f) => read(&f)?,
-                None => old.clone(),
+                None if swatch.is_some() => old.clone(),
+                None => {
+                    let (selected, draft) =
+                        crate::staged_palette::select(&root, &old, &character, &state)?;
+                    remaining_draft = Some(draft);
+                    selected
+                }
             };
             if let Some(s) = swatch {
                 change(&mut proposal, &character, &state, &s)?;
@@ -185,6 +192,12 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
     };
     let selected = appearance.as_ref().map(|(c, s)| (c.as_str(), s.as_str()));
     let (mut paths, assignments) = palette_paths(&root, &p, &bible, selected)?;
+    let draft_update = if let (Some(draft), Some(named)) = (remaining_draft, selected) {
+        paths.push(RelativeWorkPath::new(crate::character_import::PROPOSAL)?);
+        Some(crate::staged_palette::remaining(&bible, draft, named)?)
+    } else {
+        None
+    };
     let bank_updates = if promoted {
         paths.push(RelativeWorkPath::new(pending_materials::PENDING)?);
         paths.push(RelativeWorkPath::new(pending_materials::BANK)?);
@@ -193,6 +206,9 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
         None
     };
     with_artifact_transaction(&root, &lock, &paths, || {
+        if let Some(draft) = draft_update {
+            bytes(&path(&root, crate::character_import::PROPOSAL)?, &draft)?;
+        }
         if let Some((published, remaining)) = bank_updates {
             bytes(&path(&root, pending_materials::BANK)?, &published)?;
             bytes(&path(&root, pending_materials::PENDING)?, &remaining)?;

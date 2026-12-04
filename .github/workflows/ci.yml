@@ -252,6 +252,8 @@ jobs:
             --out-dir dist-smoke
           test -f "dist-smoke/numera-comic-colorizer-${PKG_VERSION}-${MATRIX_PLATFORM}.zip"
           test -f "dist-smoke/numera-comic-colorizer-${PKG_VERSION}-${MATRIX_PLATFORM}.zip.sha256"
+          .github/scripts/check-packaged-replay.sh \
+            "dist-smoke/numera-comic-colorizer-${PKG_VERSION}-${MATRIX_PLATFORM}.zip" "$MATRIX_BIN"
           rm -rf dist-smoke
       - name: Verify offline import with the staged CLI
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

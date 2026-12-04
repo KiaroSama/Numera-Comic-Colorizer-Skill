@@ -2,7 +2,7 @@
 
 This repository-owned fixture has one 72 × 32 page with three editable flats separated by partially transparent ink, and one 18 × 6 nonuniform color sheet. The hand-authored proposal assigns Mira's winter coat to the left red patch, Ren's summer sleeve to the middle blue patch and Mira's spring coat to the right green patch. An unseen buckle stays unresolved. The flat shapes and colors exercise local contracts and make no claim about vision or live image generation.
 
-From the checkout root, run these commands in PowerShell 7, using an empty output directory. The CLI writes the oriented sheet, overlay, labels and detail crops during preparation. Compare the returned identifiers to the supplied result before importing it.
+From the checkout or extracted release root, run these commands in PowerShell 7, using an empty output directory. For a release, add its `bin` directory to this session’s PATH or invoke the binary there directly. The CLI writes the oriented sheet, overlay, labels and detail crops during preparation. Compare the returned identifiers to the supplied result before importing it.
 
 ```powershell
 $ErrorActionPreference = 'Stop'

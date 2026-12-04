@@ -19,6 +19,7 @@ mod logging;
 mod material_bindings;
 mod pending_materials;
 mod reviewed_uncertainty;
+mod staged_palette;
 
 use cli::{Batch, Cli, Command, Jobs, Masks, Palette, Qa, References, Repair};
 use colorizer_ir::{ColorizerResult, LogLevel};
