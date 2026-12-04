@@ -590,12 +590,39 @@ fn validate_submission_materials(
     project: &Project,
     job: &RenderJobRequest,
 ) -> ColorizerResult<()> {
-    let mut material_mappings = job
+    let has_material_inputs = job
         .region_mappings
         .iter()
-        .filter(|mapping| !mapping.materials.is_empty() || mapping.target.is_some())
-        .peekable();
-    if material_mappings.peek().is_none() {
+        .any(|mapping| !mapping.materials.is_empty() || mapping.target.is_some())
+        || job
+            .references
+            .iter()
+            .any(|reference| reference.role == "character_material_patch");
+    let Some(bible) = optional_json(&path(root, "color-bible.json")?)? else {
+        return if has_material_inputs
+            || project.cast_scope_active
+            || job.cast_approval_sha256.is_some()
+        {
+            Err(ColorizerError::MissingArtifact(
+                "current locked palette".into(),
+            ))
+        } else {
+            Ok(())
+        };
+    };
+    validate_locked_palette(project, &bible)?;
+    if !has_material_inputs
+        && !bible
+            .characters
+            .iter()
+            .flat_map(|state| &state.anchors)
+            .any(|anchor| {
+                anchor
+                    .scope
+                    .as_ref()
+                    .is_some_and(|scope| scope.page_id == job.page_id)
+            })
+    {
         return Ok(());
     }
     let page = project
@@ -603,17 +630,27 @@ fn validate_submission_materials(
         .iter()
         .find(|page| page.page_id == job.page_id)
         .ok_or_else(|| ColorizerError::Conflict("job page no longer exists".into()))?;
-    let bible = read_json(&path(root, "color-bible.json")?)?;
-    validate_locked_palette(project, &bible)?;
-    let (_, current) = input_bindings(root, &bible, page, &mut EvidenceCache::default())?;
-    let by_region: BTreeMap<_, _> = current
+    let (references, current) = input_bindings(root, &bible, page, &mut EvidenceCache::default())?;
+    let mut required: BTreeMap<_, _> = current
         .iter()
+        .filter(|mapping| !mapping.materials.is_empty())
         .map(|mapping| (&mapping.region_id, mapping))
         .collect();
-    for mapping in material_mappings {
-        let approved = by_region.get(&mapping.region_id);
-        if mapping.materials.is_empty() && approved.is_none_or(|row| row.materials.is_empty()) {
-            continue;
+    for mapping in &job.region_mappings {
+        let Some(approved) = required.remove(&mapping.region_id) else {
+            if mapping.materials.is_empty() {
+                continue;
+            }
+            return Err(ColorizerError::Conflict(format!(
+                "selected material differs from the approved region {}; prepare a new job",
+                mapping.region_id
+            )));
+        };
+        if mapping.materials.is_empty() {
+            return Err(ColorizerError::Conflict(format!(
+                "job is missing the approved material for region {}; prepare a new job",
+                mapping.region_id
+            )));
         }
         let selected = match (
             mapping.selected_material_ref_id.as_deref(),
@@ -627,22 +664,45 @@ fn validate_submission_materials(
                 ));
             }
         };
-        let matches = approved.is_some_and(|approved| {
-            approved.character_id == mapping.character_id
-                && approved.state_id == mapping.state_id
-                && approved.swatch_key == mapping.swatch_key
-                && approved.srgb == mapping.srgb
-                && approved.materials == mapping.materials
-                && approved.selected_material_ref_id.as_deref() == Some(selected)
-                && (job.expected_role == ArtifactRole::PaletteSheet
-                    || approved.target == mapping.target)
-        });
+        let target_matches = if job.expected_role == ArtifactRole::PaletteSheet {
+            mapping.target.is_none()
+        } else {
+            approved.target == mapping.target
+        };
+        let matches = approved.character_id == mapping.character_id
+            && approved.state_id == mapping.state_id
+            && approved.swatch_key == mapping.swatch_key
+            && approved.srgb == mapping.srgb
+            && approved.materials == mapping.materials
+            && approved.selected_material_ref_id.as_deref() == Some(selected)
+            && target_matches;
         if !matches {
             return Err(ColorizerError::Conflict(format!(
                 "selected material differs from the approved region {}; prepare a new job",
                 mapping.region_id
             )));
         }
+    }
+    if let Some((region, _)) = required.first_key_value() {
+        return Err(ColorizerError::Conflict(format!(
+            "job is missing the approved material for region {region}; prepare a new job"
+        )));
+    }
+    let actual_patches: BTreeMap<_, _> = job
+        .references
+        .iter()
+        .filter(|reference| reference.role == "character_material_patch")
+        .map(|reference| (&reference.ref_id, reference))
+        .collect();
+    let approved_patches: BTreeMap<_, _> = references
+        .iter()
+        .filter(|reference| reference.role == "character_material_patch")
+        .map(|reference| (&reference.ref_id, reference))
+        .collect();
+    if actual_patches != approved_patches {
+        return Err(ColorizerError::Conflict(
+            "material attachments differ from the approved regions; prepare a new job".into(),
+        ));
     }
     Ok(())
 }

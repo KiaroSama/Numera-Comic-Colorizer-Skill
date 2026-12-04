@@ -365,6 +365,60 @@ fn an_inconsistent_or_ambiguous_request_cannot_spend_an_attempt() {
 }
 
 #[test]
+fn removing_all_material_evidence_cannot_spend_an_attempt() {
+    let fixture = setup(1, false, false, true);
+    let original = &fixture.jobs[0];
+    let id = original["render_job_id"].as_str().unwrap();
+    let history = fixture.work.join(format!("jobs/{id}.attempts.json"));
+    let begin = [
+        "jobs",
+        "begin-attempt",
+        "--project",
+        "Book",
+        "--job",
+        id,
+        "--capabilities",
+        "caps.json",
+    ];
+    let mut stripped = original.clone();
+    for row in stripped["region_mappings"].as_array_mut().unwrap() {
+        let row = row.as_object_mut().unwrap();
+        row.remove("selected_material_ref_id");
+        row.remove("materials");
+        row.remove("target");
+    }
+    stripped["references"] = json!([]);
+    let mut all_missing = stripped.clone();
+    all_missing["region_mappings"] = json!([]);
+    let mut one_missing = original.clone();
+    one_missing["region_mappings"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    for mut job in [stripped, all_missing, one_missing] {
+        record_job(&fixture, &mut job);
+        let rejected = support::run(fixture.temp.path(), begin);
+        assert!(!rejected.status.success());
+        assert!(String::from_utf8_lossy(&rejected.stdout).contains("approved material for region"));
+        assert!(!history.exists());
+    }
+
+    record_job(&fixture, &mut original.clone());
+    let palette = fixture.work.join("color-bible.json");
+    let saved = fixture.temp.path().join("saved-palette.json");
+    fs::rename(&palette, &saved).unwrap();
+    let rejected = support::run(fixture.temp.path(), begin);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stdout).contains("current locked palette"));
+    assert!(!history.exists());
+    fs::rename(saved, palette).unwrap();
+    assert_eq!(
+        support::ok(fixture.temp.path(), begin)["attempt_id"],
+        "attempt-0001"
+    );
+}
+
+#[test]
 fn a_legacy_request_with_one_unambiguous_material_remains_usable() {
     let fixture = setup(1, false, false, false);
     let mut job = fixture.jobs[0].clone();
