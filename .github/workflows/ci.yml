@@ -245,28 +245,15 @@ jobs:
           PKG_VERSION="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "xtask") | .version')"
           REPORTED_VERSION=$("./bin/${MATRIX_BIN}" --version)
           test "${REPORTED_VERSION%$'\r'}" = "numera-comic-colorizer $PKG_VERSION"
+          archive_dir=$(mktemp -d .ci-portable.XXXXXXXX)
+          trap 'rm -rf -- "$archive_dir"' EXIT
           cargo run --locked -p xtask -- package \
             --target "$MATRIX_PLATFORM" \
             --version "$PKG_VERSION" \
             --binary "bin/${MATRIX_BIN}" \
-            --out-dir dist-smoke
-          test -f "dist-smoke/numera-comic-colorizer-${PKG_VERSION}-${MATRIX_PLATFORM}.zip"
-          test -f "dist-smoke/numera-comic-colorizer-${PKG_VERSION}-${MATRIX_PLATFORM}.zip.sha256"
-          rm -rf dist-smoke
-      - name: Verify offline import with the staged CLI
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        env:
-          MATRIX_BIN: ${{ matrix.bin }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          smoke_dir=$(mktemp -d .ci-smoke.XXXXXXXX)
-          trap 'rm -rf -- "$smoke_dir"' EXIT
-          cli="./bin/$MATRIX_BIN"
-          "$cli" import examples/host-exchange/work/originals/page.png --out "$smoke_dir" --json \
-            | jq -e '(.pages | length) == 1' >/dev/null
-          "$cli" cast status --project "$smoke_dir/work" --json \
-            | jq -e '.status == "legacy" and .packet_sha256 == null' >/dev/null
+            --out-dir "$archive_dir"
+          .github/scripts/check-portable-archive.sh \
+            "$archive_dir/numera-comic-colorizer-${PKG_VERSION}-${MATRIX_PLATFORM}.zip" "$MATRIX_BIN"
       - name: Save verified release binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

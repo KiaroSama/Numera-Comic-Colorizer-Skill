@@ -34,7 +34,7 @@ pub fn prepare_jobs_with_target_size(
     if project.status == ProjectStatus::Completed {
         return Ok(Vec::new());
     }
-    let _lock = root.lock()?;
+    let lock = root.lock()?;
     let mut pages = pages_needing_jobs(project).peekable();
     if pages.peek().is_none() {
         return Ok(Vec::new());
@@ -52,6 +52,7 @@ pub fn prepare_jobs_with_target_size(
     }
     let mut evidence = EvidenceCache::default();
     let mut prepared = Vec::new();
+    let mut missing = Vec::new();
     for page in pages {
         let (references, mut region_mappings) =
             input_bindings(root, color_bible, page, &mut evidence)?;
@@ -116,28 +117,35 @@ pub fn prepare_jobs_with_target_size(
         ))?);
         job.render_job_id = format!("job-{id}");
         job.validate()?;
-        prepared.push((job, route));
+        let request = RelativeWorkPath::new(format!("jobs/{}.json", job.render_job_id))?;
+        let prompt = RelativeWorkPath::new(format!("jobs/{}.prompt.json", job.render_job_id))?;
+        for destination in [&request, &prompt] {
+            if !root.resolve(destination)?.try_exists()? {
+                missing.push(destination.clone());
+            }
+        }
+        prepared.push((job, route, request, prompt));
     }
 
-    // Validate every page before publishing any request in the batch.
-    let mut jobs = Vec::with_capacity(prepared.len());
-    for (job, route) in prepared {
-        let prompt = PromptPack {
-            route,
-            prompt: job.prompt_text.clone(),
-            forbidden_changes: job.forbidden_changes.clone(),
-        };
-        let prompt_bytes = json_bytes(&prompt)?;
-        let job_bytes = json_bytes(&job)?;
-        write_bytes(
-            &path(root, format!("jobs/{}.prompt.json", job.render_job_id))?,
-            &prompt_bytes,
-            false,
-        )?;
-        write_bytes(&request_path(root, &job.render_job_id)?, &job_bytes, false)?;
-        jobs.push(job);
+    let publish = || {
+        let mut jobs = Vec::with_capacity(prepared.len());
+        for (job, route, request_path, prompt_path) in prepared {
+            let prompt = PromptPack {
+                route,
+                prompt: job.prompt_text.clone(),
+                forbidden_changes: job.forbidden_changes.clone(),
+            };
+            write_json(&root.resolve(&prompt_path)?, &prompt, false)?;
+            write_json(&root.resolve(&request_path)?, &job, false)?;
+            jobs.push(job);
+        }
+        Ok(jobs)
+    };
+    if missing.is_empty() {
+        publish()
+    } else {
+        with_artifact_transaction(root, &lock, &missing, publish)
     }
-    Ok(jobs)
 }
 
 fn pages_needing_jobs(project: &Project) -> impl Iterator<Item = &Page> {

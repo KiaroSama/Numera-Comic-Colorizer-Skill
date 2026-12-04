@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Exercise the documented offline workflow using only files from the portable ZIP.
+set -Eeuo pipefail
+
+log() {
+    local level=$1
+    shift
+    case "$level" in
+        INFO|WARNING|ERROR|DEBUG) ;;
+        *) level=ERROR; set -- "Invalid logging level." ;;
+    esac
+    printf '%s [%s] %s\n' "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" "$level" "$*" >&2
+}
+
+trap 'status=$?; log ERROR "Portable archive check failed at line $LINENO (exit $status)."; exit "$status"' ERR
+archive_dir=$(cd "$(dirname "$1")" && pwd)
+archive_name=$(basename "$1")
+binary=$2
+log INFO "Verifying the portable archive checksum."
+(cd "$archive_dir" && sha256sum --check "$archive_name.sha256")
+scratch=$(mktemp -d)
+trap 'if ! rm -rf -- "$scratch"; then log WARNING "Could not remove the temporary replay directory."; fi' EXIT
+cd "$scratch"
+mkdir portable
+if [[ "$binary" == *.exe ]]; then
+    PORTABLE_ZIP=$(cygpath -w "$archive_dir/$archive_name") pwsh -NoProfile -NonInteractive \
+        -Command '$ErrorActionPreference = "Stop"; Expand-Archive -LiteralPath $env:PORTABLE_ZIP -DestinationPath portable'
+else
+    unzip -q "$archive_dir/$archive_name" -d portable
+fi
+cli="./portable/bin/$binary"
+fixture=./portable/examples/character-correspondence
+log DEBUG "Running legacy import and cast status with the extracted CLI."
+"$cli" --json import ./portable/examples/host-exchange/work/originals/page.png --out Legacy | jq -e '(.pages | length) == 1' >/dev/null
+"$cli" --json cast status --project Legacy/work | jq -e '.status == "legacy" and .packet_sha256 == null' >/dev/null
+log INFO "Replaying the bundled character correspondence example."
+"$cli" --json import "$fixture/page.png" --out Book | jq -e '(.pages | length) == 1' >/dev/null
+"$cli" masks build --project Book
+cp "$fixture/sheet.png" Book/work/references/sheet.png
+"$cli" --json references correspondence-prepare --project Book --sources "$fixture/sources.json" --page p00001 > packet.json
+jq -e --slurpfile expected "$fixture/result.json" \
+    '.request_id == $expected[0].request_id and .request_sha256 == $expected[0].request_sha256' packet.json >/dev/null
+request_path=$(jq -er '.request_path' packet.json)
+jq -e --slurpfile expected "$fixture/request.json" '. == $expected[0]' "Book/work/${request_path%$'\r'}" >/dev/null
+"$cli" --json references correspondence-import --project Book --proposal "$fixture/result.json" | jq -e '.unresolved_count == 1' >/dev/null
+"$cli" palette lock --project Book
+"$cli" masks hints --project Book --page p00001
+"$cli" --json compose --project Book --mode region-flat --device auto | jq -e 'length == 1 and .[0].protected_changed_pixels == 0' >/dev/null
+log INFO "Portable correspondence replay passed."

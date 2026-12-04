@@ -322,6 +322,11 @@ fn add_part(
                 a.scope = Some(scope);
                 a.verified = false;
             }
+            if !a.verified
+                && let Some(confidence) = target.confidence
+            {
+                a.confidence = confidence;
+            }
         } else {
             state.anchors.push(RegionAnchor {
                 target_region_id: region,

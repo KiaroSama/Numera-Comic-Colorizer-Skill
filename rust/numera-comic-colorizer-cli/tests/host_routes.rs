@@ -505,3 +505,59 @@ fn the_accepted_manual_appearance_can_begin_a_host_attempt() {
     ]);
     assert_eq!(attempt["attempt_id"], "attempt-0001");
 }
+
+#[test]
+fn later_immutable_conflict_preserves_the_host_batch_and_allows_retry() {
+    let f = Flow::new(2);
+    f.lock_palette(2);
+    f.build_masks(2);
+    capabilities(&f, "supported", Some(1));
+    let jobs = prepare(&f);
+    assert_eq!(jobs.len(), 2);
+    let directory = f.work.join("jobs");
+    let expected = saved_files(&directory);
+    for job in &jobs {
+        fs::remove_file(directory.join(format!("{}.prompt.json", job.render_job_id))).unwrap();
+    }
+    fs::remove_file(directory.join(format!("{}.json", jobs[0].render_job_id))).unwrap();
+    let retained = directory.join(format!("{}.json", jobs[1].render_job_id));
+    let original = fs::read(&retained).unwrap();
+    // The retained request is still readable, but its bytes differ from the immutable record.
+    fs::write(&retained, serde_json::to_vec(&jobs[1]).unwrap()).unwrap();
+    let before = saved_files(&directory);
+
+    let output = run(
+        f.temp.path(),
+        [
+            "jobs",
+            "prepare",
+            "--project",
+            f.project_arg(),
+            "--capabilities",
+            "capabilities.json",
+            "--mode",
+            "smooth-field",
+        ],
+    );
+    assert!(!output.status.success());
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("immutable exchange file differs"),
+        "{error}"
+    );
+    assert!(
+        saved_files(&directory) == before,
+        "failed batch published additional requests or prompts"
+    );
+    fs::write(retained, original).unwrap();
+    for _ in 0..2 {
+        assert_eq!(prepare(&f).len(), 2);
+        assert!(
+            saved_files(&directory) == expected,
+            "retry changed immutable batch"
+        );
+    }
+}
