@@ -228,9 +228,9 @@ fn staged_approval_preserves_the_other_appearance_and_explicit_file_contract() {
             ["masks", "hints", "--project", "Book", "--page", "p00001"],
         );
         assert_eq!(hints["hints"].as_array().unwrap().len(), 3);
-        assert_eq!(
-            read::<Value>(work.join("references/palette-3.json")),
-            final_palette["palette"]
-        );
+        let stored: colorizer_ir::ColorBible = read(work.join("references/palette-3.json"));
+        let reported: colorizer_ir::ColorBible =
+            serde_json::from_value(final_palette["palette"].clone()).unwrap();
+        assert_eq!(stored, reported);
     }
 }
