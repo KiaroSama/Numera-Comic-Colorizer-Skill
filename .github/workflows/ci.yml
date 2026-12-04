@@ -215,7 +215,13 @@ jobs:
         env:
           MATRIX_TARGET: ${{ matrix.target }}
         shell: bash
-        run: cargo test --workspace --all-targets --all-features --locked --target "$MATRIX_TARGET" --no-fail-fast
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            # Each integration test launches real CLI processes and writes its own workspace.
+            export RUST_TEST_THREADS=1
+          fi
+          cargo test --workspace --all-targets --all-features --locked --target "$MATRIX_TARGET" --no-fail-fast
       - name: Test workspace documentation
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         env:

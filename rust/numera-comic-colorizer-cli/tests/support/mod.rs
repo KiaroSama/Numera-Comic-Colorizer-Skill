@@ -23,7 +23,10 @@ pub fn run<const N: usize>(cwd: &Path, args: [&str; N]) -> Output {
         .stdout(File::options().write(true).open(stdout.path()).unwrap())
         .stderr(File::options().write(true).open(stderr.path()).unwrap());
     let mut child = command.spawn().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
+    // Windows CI can take more than 20 seconds to start and run a fixture CLI.
+    // Keep a bounded hang guard independent of product-level time budgets.
+    let timeout = Duration::from_secs(if cfg!(windows) { 90 } else { 20 });
+    let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -31,7 +34,7 @@ pub fn run<const N: usize>(cwd: &Path, args: [&str; N]) -> Output {
             result => {
                 let _ = child.kill();
                 let _ = child.wait();
-                panic!("CLI did not finish for {args:?}: {result:?}");
+                panic!("CLI did not finish within {timeout:?} for {args:?}: {result:?}");
             }
         }
     };

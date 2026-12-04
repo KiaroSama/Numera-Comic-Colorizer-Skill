@@ -8,6 +8,8 @@ The CLI regression fixtures check the actual serialized 16 MiB boundary and the 
 
 A correspondence re-review now copies the current confidence into a provisional or newly retargeted anchor. An unchanged, verified anchor retains its reviewed confidence. The regression follows the draft through palette publication and compares the stored value with the evidence reviewed.
 
+The initial round-08 native run recorded subprocess timeouts in the Windows x64 CLI fixtures. The Windows CI test harness now runs its tests serially and allows each fixture process up to 90 seconds to exit. The fixtures retain their original output, state and byte-level assertions, and the native job remains time-bounded. [Initial CI](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/runs/47403629996/job/145288363539)
+
 The workspace uses lopdf 0.48.0. Its PDF real objects accept f64, while the project's saved geometry retains f32 precision. The PDF tests include a finite source value above the representable f32 range and require import to reject it. [Upstream release](https://github.com/J-F-Liu/lopdf/releases/tag/v0.48.0)
 
 ## Character correspondence verification
