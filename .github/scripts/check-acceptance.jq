@@ -7,4 +7,4 @@ all(.cases[];
   (.id == "A22" and .status == "pending_live_host") or
   (.id == "A27" and .status == "pending_hardware")
 ) and
-(.counts.pass == ([.cases[] | select(.status == "pass")] | length))
+(.counts == (reduce .cases[] as $case ({}; .[$case.status] += 1)))

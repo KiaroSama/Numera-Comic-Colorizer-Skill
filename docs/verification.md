@@ -88,6 +88,8 @@ The integrated Linux audit run passed 180 tests with zero failures and the same 
 
 The primary CI matrix runs the tests without changed-path filters on Linux x64/arm64 and Windows x64/arm64. For the latest PR head, verify formatting, Clippy and Rustdoc with warnings denied, `xtask verify`, dependency and license reports, offline acceptance, test packaging, and the security and dependency workflows.
 
+The A35 probe installs both skills in five temporary plugin targets. Its child process uses a private temporary state directory for installer locks. CI runs the staged evaluator with a regular file as the caller’s state path, then checks that the file still holds its original contents. CI also checks every case ID and status against the summary counts.
+
 The audit Linux runner's `doctor --json` reported CPU fallback because no hardware DX12/Vulkan GPU was available. Offline acceptance had 37 passing cases, one `pending_hardware` case (`A27`), and one `pending_live_host` case (`A22`). Hosted CPU CI and synthetic host fixtures do not verify physical GPU execution or a live host route. The Windows, GPU, and live-host results below are historical; the procedures in the next two sections do not record new runs.
 
 ## Opt-in GPU workstation check

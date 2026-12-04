@@ -48,6 +48,11 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    #[command(hide = true)]
+    EvaluateInstaller {
+        workspace_root: PathBuf,
+        scratch: PathBuf,
+    },
     Evaluate {
         /// Read evaluation fixtures from this source checkout.
         #[arg(long)]
@@ -116,6 +121,10 @@ fn run() -> Result<()> {
         Command::Evaluate {
             workspace_root: Some(root),
             ..
+        }
+        | Command::EvaluateInstaller {
+            workspace_root: root,
+            ..
         } => root.to_path_buf(),
         _ => Path::new(env!("CARGO_MANIFEST_DIR")).join(".."),
     }
@@ -141,6 +150,7 @@ fn run() -> Result<()> {
             licenses::dependencies(&root, out.as_deref(), cli.json)
         }
         Command::Licenses { out } => licenses::run(&root, out.as_deref(), cli.json),
+        Command::EvaluateInstaller { scratch, .. } => evaluate::installer::run(&root, &scratch),
         Command::Evaluate {
             live_results,
             out,
