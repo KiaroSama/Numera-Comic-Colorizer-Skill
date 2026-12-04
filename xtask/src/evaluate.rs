@@ -52,7 +52,7 @@ fn require(condition: bool, message: &str) -> Result<()> {
 }
 
 mod fixture;
-pub(crate) mod installer;
+mod installer;
 
 fn io_case() -> Result<String> {
     let temp = tempfile::tempdir()?;

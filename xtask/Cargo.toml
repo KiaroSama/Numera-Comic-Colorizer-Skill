@@ -16,7 +16,7 @@ colorcore-rs.workspace = true
 colorizer-gpu.workspace = true
 colorizer-host.workspace = true
 colorizer-review.workspace = true
-colorizer-install.workspace = true
+colorizer-install = { workspace = true, features = ["verification"] }
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
