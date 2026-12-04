@@ -52,6 +52,7 @@ fn require(condition: bool, message: &str) -> Result<()> {
 }
 
 mod fixture;
+mod installer;
 
 fn io_case() -> Result<String> {
     let temp = tempfile::tempdir()?;
@@ -236,46 +237,6 @@ fn raster_case(device: Device) -> Result<(String, bool)> {
     ))
 }
 
-fn install_case(root: &Path) -> Result<String> {
-    use colorizer_install::{InstallMode, PluginFormat, apply_install, plan_install};
-    let temp = tempfile::tempdir()?;
-    let skills = verify::SKILL_FILES
-        .map(|path| fs::read(root.join(path)))
-        .into_iter()
-        .collect::<std::io::Result<Vec<_>>>()?;
-    for (index, format) in [
-        PluginFormat::AgentPlugins,
-        PluginFormat::ClaudeCode,
-        PluginFormat::Codex,
-        PluginFormat::Cursor,
-        PluginFormat::Antigravity,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let target = temp.path().join(format!("host café {index}"));
-        fs::create_dir_all(target.join("skills/revayat-comic"))?;
-        let marker = target.join("skills/revayat-comic/SKILL.md");
-        fs::write(&marker, b"separately owned")?;
-        let plan = plan_install(root, &target, format, InstallMode::Install, None, false)?;
-        apply_install(&plan)?;
-        for (path, expected) in verify::SKILL_FILES.into_iter().zip(&skills) {
-            require(
-                &fs::read(target.join(path))? == expected,
-                "installed skill differs from the packaged skill",
-            )?;
-        }
-        require(
-            fs::read(&marker)? == b"separately owned",
-            "installer changed unrelated plugin",
-        )?;
-    }
-    Ok(
-        "Installed both skills through all five formats in Unicode paths and verified unrelated plugin bytes."
-            .into(),
-    )
-}
-
 #[derive(Deserialize)]
 struct LiveBundle {
     project_dir: String,
@@ -441,7 +402,7 @@ pub(crate) fn run(
     )?;
     let io = io_case();
     let exchange = exchange_case(root);
-    let install = install_case(root);
+    let install = installer::verify_in_isolation(root);
     let raster = raster_case(device);
     let live = live_path.map(live);
     let mut evidence = Vec::new();

@@ -334,7 +334,11 @@ fn add_part(
                 reference_crop: sample.source_crop,
                 swatch_key: part.part.clone(),
                 verified: false,
-                confidence: target.confidence.unwrap_or(1.0),
+                confidence: target.confidence.unwrap_or(if target.sample_id.is_some() {
+                    0.0
+                } else {
+                    1.0
+                }),
                 scope: Some(scope),
             });
         }

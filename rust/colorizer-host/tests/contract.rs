@@ -350,6 +350,23 @@ fn rejects_unknown_job_and_out_of_bounds_crop() {
     assert_eq!(ex.state(), JobState::AwaitingHostRender);
 }
 #[test]
+fn omitted_primary_preserves_historical_managed_request_digest() {
+    let mut job: RenderJobRequest =
+        serde_json::from_str(include_str!("../../../examples/host-exchange/request.json")).unwrap();
+    job.cast_approval_sha256 = Some(Sha256Digest::from_bytes(b"synthetic prior cast approval"));
+    job.region_mappings = serde_json::from_value(serde_json::json!([{
+        "region_id":"face-1","character_id":null,"state_id":null,
+        "swatch_key":"base","srgb":[200,160,140]
+    }]))
+    .unwrap();
+    job.validate().unwrap();
+    assert_eq!(
+        job.managed_request_digest().unwrap().unwrap().as_str(),
+        "7a99f7e379ad37612cebe8e7593df1b01cbe15f7222d5a558949879c8dea3196"
+    );
+}
+
+#[test]
 fn repair_prompt_only_names_the_failed_region_and_evidence() {
     let mut ex = Exchange::new();
     let region = RegionId::new("face-1").unwrap();
@@ -358,6 +375,7 @@ fn repair_prompt_only_names_the_failed_region_and_evidence() {
         .map(|id| RegionColorMapping {
             target: None,
             materials: vec![],
+            selected_material_ref_id: None,
             region_id: RegionId::new(id).unwrap(),
             character_id: None,
             state_id: None,

@@ -156,6 +156,8 @@ pub struct RegionColorMapping {
     pub target: Option<crate::RegionTarget>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub materials: Vec<crate::MaterialSample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_material_ref_id: Option<String>,
     pub region_id: RegionId,
     pub character_id: Option<String>,
     pub state_id: Option<String>,
@@ -339,6 +341,13 @@ impl RenderJobRequest {
                         "unbound character material patch".into(),
                     ));
                 }
+            }
+            if let Some(selected) = &mapping.selected_material_ref_id
+                && !seen.contains(selected)
+            {
+                return Err(ColorizerError::Conflict(
+                    "unbound selected material patch".into(),
+                ));
             }
         }
         Ok(())
