@@ -285,6 +285,17 @@ fn only_rechecked_repair_revisions_spend_the_persisted_budget() {
         report[0]["hard_gate_failures"],
         failed[0]["hard_gate_failures"]
     );
+    let chapter = run(
+        f.temp.path(),
+        ["qa", "check", "--fail-on-defects", "--project", p],
+    );
+    assert_eq!(chapter.status.code(), Some(1));
+    let rows: Vec<Value> = serde_json::from_slice(&chapter.stdout).unwrap();
+    assert!(rows.iter().any(|row| row["passed"] == true));
+    assert!(
+        rows.iter()
+            .any(|row| row["page_id"] == page.as_str() && row["passed"] == false)
+    );
     assert_eq!(plan()["blocked"], true);
     assert_eq!(plan()["plans"][0]["items"][0]["round"], 3);
     f.compose();

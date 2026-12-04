@@ -46,4 +46,5 @@ jq -e --slurpfile expected "$fixture/request.json" '. == $expected[0]' "Book/wor
 "$cli" --json palette lock --project Book | jq -e '.palette.characters | length == 3' >/dev/null
 "$cli" --json masks hints --project Book --page p00001 | jq -e '.hints | length == 3' >/dev/null
 "$cli" --json compose --project Book --mode region-flat --device auto | jq -e 'length == 1 and .[0].protected_changed_pixels == 0' >/dev/null
-log INFO "Portable correspondence replay passed."
+"$cli" --json qa check --fail-on-defects --project Book | jq -e 'length == 1 and .[0].passed == true' >/dev/null
+log INFO "Portable correspondence replay and page QA passed."

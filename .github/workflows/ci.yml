@@ -131,7 +131,7 @@ jobs:
           log DEBUG "Running the acceptance matrix with the staged evaluator."
           REPORT="$("$evaluator" evaluate --offline --workspace-root "$GITHUB_WORKSPACE")"
           printf '%s\n' "$REPORT" | jq '.counts'
-          printf '%s\n' "$REPORT" | jq -e '(.cases | length) == 39 and (.counts.pass >= 37) and ((.counts.fail // 0) == 0)' >/dev/null
+          printf '%s\n' "$REPORT" | jq -e -f .github/scripts/check-acceptance.jq >/dev/null
       - name: Save developer evaluator for local live verification
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

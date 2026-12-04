@@ -63,6 +63,31 @@ pub fn count_protected_pixel_diffs(
         .filter(|&i| masks.protected(i) && source.pixel_bytes(i) != output.pixel_bytes(i))
         .count() as u64)
 }
+// The saved raster can only represent discrete sRGB samples. Predict that encoding
+// from the source and approved palette before comparing adjacent-pixel energy.
+fn encoded_baseline_luminance(
+    rgb: [f32; 3],
+    luminance: f32,
+    factor: [f32; 3],
+    alpha: u8,
+    depth: BitDepth,
+) -> f32 {
+    let blend = if luminance <= ComposeOptions::default().preserve_black_ink_threshold {
+        0.0
+    } else {
+        f32::from(alpha) / 255.0
+    };
+    let levels = match depth {
+        BitDepth::Rgba8 => f32::from(u8::MAX),
+        BitDepth::Rgba16 => f32::from(u16::MAX),
+    };
+    relative_luminance(std::array::from_fn(|c| {
+        let sample = rgb[c] * (1.0 - blend * (1.0 - factor[c]));
+        let encoded = (linear_to_srgb_f32(sample) * levels).round();
+        srgb_to_linear(encoded / levels)
+    }))
+}
+
 pub fn check_spatial_correspondence(
     source: &CanonicalImage,
     candidate: &CanonicalImage,
@@ -133,6 +158,7 @@ pub fn check_spatial_correspondence(
             .or_default()
             .add([y, expected, yg]);
         let [_, a, b] = linear_srgb_to_oklab(g);
+        let mut encoded_expected = None;
         for j in crate::field::neighbors(i, masks.width as usize, n)
             .into_iter()
             .flatten()
@@ -161,8 +187,15 @@ pub fn check_spatial_correspondence(
                 lost_contrast = true;
             }
             if ds.abs() > t.flat_luminance {
-                original_energy +=
-                    f64::from(de.abs().max(MIN_VISIBLE_RETENTION * ds.abs())).powi(2);
+                let depth = candidate.bit_depth();
+                let center = *encoded_expected.get_or_insert_with(|| {
+                    encoded_baseline_luminance(s, y, factor, masks.a[i], depth)
+                });
+                let neighbor = encoded_baseline_luminance(sj, yj, factor, masks.a[j], depth);
+                let expected_contrast = (center - neighbor)
+                    .abs()
+                    .max(MIN_VISIBLE_RETENTION * ds.abs());
+                original_energy += f64::from(expected_contrast).powi(2);
                 proposal_energy += f64::from(dg).powi(2);
             }
         }

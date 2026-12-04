@@ -53,6 +53,58 @@ fn fixture(gray: &[u8]) -> (CanonicalImage, MaskBuffers, RegionColorPlan) {
 }
 
 #[test]
+fn native_screentone_energy_uses_the_encoded_bit_depth_and_detects_flattening() {
+    let (eight_bit, masks, mut plan) = fixture(&[226, 231, 236, 226, 231, 236, 226, 231]);
+    plan.regions
+        .insert(1, RegionColor::from_srgb([50, 154, 60]));
+    let sixteen_bit = CanonicalImage::new(
+        eight_bit.width(),
+        eight_bit.height(),
+        BitDepth::Rgba16,
+        eight_bit
+            .bytes()
+            .iter()
+            .flat_map(|&v| (u16::from(v) * 257).to_le_bytes())
+            .collect(),
+    )
+    .unwrap();
+    let limits = CorrespondenceThresholds {
+        maximum_energy_drift: 0.05,
+        ..Default::default()
+    };
+    let layer = build_region_flat_field(&masks, &plan).unwrap();
+    for source in [eight_bit, sixteen_bit] {
+        let output = compose_page(
+            &source,
+            &masks,
+            &layer,
+            &ComposeOptions::default(),
+            &CpuComputeKernel,
+        )
+        .unwrap()
+        .image;
+        let clean = check_spatial_correspondence(&source, &output, &masks, &plan, &limits).unwrap();
+        assert!(
+            clean.screentone_energy_drift < 0.000_01 && !clean.screentone_drift_exceeded,
+            "{clean:?}"
+        );
+        let flattened = CanonicalImage::new(
+            source.width(),
+            source.height(),
+            source.bit_depth(),
+            output.pixel_bytes(0).repeat(source.width() as usize),
+        )
+        .unwrap();
+        let damaged =
+            check_spatial_correspondence(&source, &flattened, &masks, &plan, &limits).unwrap();
+        assert!(
+            damaged.screentone_drift_exceeded && damaged.screentone_energy_drift > 0.05,
+            "{damaged:?}"
+        );
+    }
+}
+
+#[test]
 fn white_colors_while_ink_and_gray_edges_never_lighten() {
     let (source, mut masks, plan) = fixture(&[255, 0, 110, 0, 140, 0, 180]);
     masks.a[2] = 128;

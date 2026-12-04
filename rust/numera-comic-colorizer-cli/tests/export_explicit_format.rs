@@ -87,3 +87,30 @@ fn package_qa_reads_the_container_when_the_extension_names_the_other_format() {
     export_and_reimport("actually-cbz.pdf", "cbz", false);
     export_and_reimport("actually-pdf.cbz", "pdf", true);
 }
+
+#[test]
+fn package_qa_rejects_unknown_bytes_and_truncated_containers() {
+    let f = Flow::new(0);
+    f.review();
+    for (name, contents) in [
+        ("unknown.data", b"not a delivery".as_slice()),
+        ("short.cbz", b"PK\x03\x04"),
+        ("short.pdf", b"%PDF-1.7\n"),
+    ] {
+        std::fs::write(f.temp.path().join(name), contents).unwrap();
+        let output = support::run(
+            f.temp.path(),
+            [
+                "qa",
+                "package",
+                "--project",
+                f.project_arg(),
+                "--package",
+                name,
+            ],
+        );
+        assert!(!output.status.success(), "{name}");
+        let error: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(error["ok"], false);
+    }
+}

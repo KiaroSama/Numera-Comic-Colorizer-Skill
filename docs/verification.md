@@ -122,6 +122,10 @@ chmod +x ./xtask
 ./xtask evaluate --workspace-root "/path/to/checkout" --live-results "/path/to/manifest.json"
 ```
 
+## Screentone regression
+
+The bundled 72 × 32 correspondence page exercises shallow luminance changes inside three colored regions. The v1.2.0 render matched the expected RGBA8 samples, yet QA reported 6.82% energy drift against its 5% limit. The expected and measured gradients now use the same sRGB sample depth. The regression suite checks RGBA8, RGBA16 and deliberately flattened tones. The portable archive check also runs strict page QA on this native fixture.
+
 ## Calibrating color before a batch
 
 Choose representative pages that cover the chapter's lighting, materials, and editorial boundaries. Compose a
