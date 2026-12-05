@@ -73,14 +73,14 @@ impl Journal {
     }
 }
 
-fn private_lock_dir() -> InstallResult<PathBuf> {
+fn profile_lock_dir() -> InstallResult<PathBuf> {
     let absolute_env = |name| {
         std::env::var_os(name)
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
     };
-    let dir = if cfg!(windows) {
+    if cfg!(windows) {
         absolute_env("LOCALAPPDATA")
             .map(|base| base.join("numera-comic-colorizer").join("locks"))
     } else {
@@ -92,9 +92,16 @@ fn private_lock_dir() -> InstallResult<PathBuf> {
     }
     .ok_or(InstallError::Invalid(
         "set an absolute user state directory (LOCALAPPDATA on Windows; XDG_STATE_HOME or HOME on Unix)",
-    ))?;
+    ))
+}
+
+pub(crate) fn lock(root: &Path) -> InstallResult<File> {
+    lock_in(root, &profile_lock_dir()?)
+}
+
+pub(crate) fn lock_in(root: &Path, dir: &Path) -> InstallResult<File> {
     // Refuse redirected state paths before creating files or changing permissions.
-    let dir = normalize_root(&dir)?;
+    let dir = normalize_root(dir)?;
     fs::create_dir_all(&dir)?;
     if normalize_root(&dir)? != dir {
         return Err(InstallError::UnsafePath(dir));
@@ -104,17 +111,11 @@ fn private_lock_dir() -> InstallResult<PathBuf> {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
     }
-    Ok(dir)
-}
-
-pub(crate) fn lock(root: &Path) -> InstallResult<File> {
     let key = if cfg!(windows) {
         root.to_string_lossy().to_uppercase()
     } else {
         root.to_string_lossy().into_owned()
     };
-    // Keep the lockfile in a user-private directory rather than shared temp space.
-    let dir = private_lock_dir()?;
     let path = dir.join(format!(
         "{OWNERSHIP_MARKER}-{}.lock",
         digest(key.as_bytes())

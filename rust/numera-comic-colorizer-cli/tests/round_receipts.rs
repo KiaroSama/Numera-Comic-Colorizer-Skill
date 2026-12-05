@@ -265,7 +265,37 @@ fn only_rechecked_repair_revisions_spend_the_persisted_budget() {
         assert_eq!(fs::read(&path).unwrap(), completed);
     }
     fs::write(&rendered, b"broken rendered page").unwrap();
-    assert_eq!(check()[0]["passed"], false);
+    let failed = check();
+    assert_eq!(failed[0]["passed"], false);
+    let strict = run(
+        f.temp.path(),
+        [
+            "qa",
+            "check",
+            "--fail-on-defects",
+            "--project",
+            p,
+            "--page",
+            page.as_str(),
+        ],
+    );
+    assert_eq!(strict.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&strict.stdout).unwrap();
+    assert_eq!(
+        report[0]["hard_gate_failures"],
+        failed[0]["hard_gate_failures"]
+    );
+    let chapter = run(
+        f.temp.path(),
+        ["qa", "check", "--fail-on-defects", "--project", p],
+    );
+    assert_eq!(chapter.status.code(), Some(1));
+    let rows: Vec<Value> = serde_json::from_slice(&chapter.stdout).unwrap();
+    assert!(rows.iter().any(|row| row["passed"] == true));
+    assert!(
+        rows.iter()
+            .any(|row| row["page_id"] == page.as_str() && row["passed"] == false)
+    );
     assert_eq!(plan()["blocked"], true);
     assert_eq!(plan()["plans"][0]["items"][0]["round"], 3);
     f.compose();

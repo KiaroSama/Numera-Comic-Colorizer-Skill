@@ -106,7 +106,15 @@ fn sync_accepted(root: &WorkRoot, intent: &Intent) -> ColorizerResult<()> {
     Ok(())
 }
 
-fn mutable_path(path: &RelativeWorkPath) -> bool {
+fn transaction_path(path: &RelativeWorkPath, existed: bool) -> bool {
+    if let Some(name) = path.as_str().strip_prefix("jobs/job-") {
+        // Only new request/prompt pairs belong to preparation. Retained jobs and
+        // their attempt histories remain immutable from the journal's perspective.
+        let digest = name
+            .strip_suffix(".prompt.json")
+            .or_else(|| name.strip_suffix(".json"));
+        return !existed && digest.is_some_and(|s| Sha256Digest::new(s).is_ok());
+    }
     matches!(
         path.as_str(),
         "project.json"
@@ -186,7 +194,9 @@ pub(crate) fn recover(root: &WorkRoot) -> ColorizerResult<()> {
     }
     // Validate every backup before restoring any accepted artifact.
     for (index, snapshot) in intent.files.iter().enumerate() {
-        if !mutable_path(&snapshot.path) || !seen.insert(snapshot.path.as_str()) {
+        if !transaction_path(&snapshot.path, snapshot.sha256.is_some())
+            || !seen.insert(snapshot.path.as_str())
+        {
             return Err(ColorizerError::Validation(
                 "invalid transaction destination".into(),
             ));
@@ -254,7 +264,8 @@ pub(crate) fn recover(root: &WorkRoot) -> ColorizerResult<()> {
 /// Keep mutable pointers and project state together on errors or process interruption.
 /// Call after loading the project and hold `lock` until this function returns.
 /// Revision-addressed immutable artifacts can be written directly; list every mutable
-/// destination in `paths`. A failed transaction preserves the prior accepted state.
+/// destination in `paths`. New host requests and prompts may be enrolled as a batch.
+/// A failed transaction preserves the prior accepted state.
 pub fn with_artifact_transaction<T>(
     root: &WorkRoot,
     lock: &WorkspaceLock,
@@ -327,13 +338,14 @@ fn transaction<T>(
         intent.masks.push(mask);
     }
     for (index, relative) in paths.into_iter().enumerate() {
-        if !mutable_path(&relative) {
+        let path = root.resolve(&relative)?;
+        let metadata = fs::metadata(&path);
+        if !transaction_path(&relative, metadata.is_ok()) {
             return Err(ColorizerError::InvalidPath(
                 "transaction cannot replace immutable source or control files".into(),
             ));
         }
-        let path = root.resolve(&relative)?;
-        let hash = match fs::metadata(&path) {
+        let hash = match metadata {
             Ok(metadata) if metadata.is_file() => {
                 let backup = staging.path().join(format!("{index}.bak"));
                 let mut source = fs::File::open(&path)?;
@@ -403,16 +415,22 @@ mod tests {
         let lock = root.lock().unwrap();
         let current = RelativeWorkPath::new("rendered/page.png").unwrap();
         let new = RelativeWorkPath::new("layers/page.json").unwrap();
+        let job = RelativeWorkPath::new(format!(
+            "jobs/job-{}.json",
+            Sha256Digest::from_bytes(b"job")
+        ))
+        .unwrap();
         fs::write(root.resolve(&current).unwrap(), b"approved").unwrap();
         fs::write(root.named("project.json").unwrap(), b"prior project").unwrap();
         let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = with_artifact_transaction(
                 &root,
                 &lock,
-                &[current.clone(), new.clone()],
+                &[current.clone(), new.clone(), job.clone()],
                 || -> ColorizerResult<()> {
                     fs::write(root.resolve(&current)?, b"partial")?;
                     fs::write(root.resolve(&new)?, b"new layer")?;
+                    fs::write(root.resolve(&job)?, b"new request")?;
                     fs::write(root.named("project.json")?, b"next project")?;
                     fs::write(
                         root.named("project.intent.json")?,
@@ -434,6 +452,7 @@ mod tests {
             b"prior project"
         );
         assert!(!root.resolve(&new).unwrap().exists());
+        assert!(!root.resolve(&job).unwrap().exists());
         assert!(!root.named("project.intent.json").unwrap().exists());
         assert!(!root.named(INTENT).unwrap().exists());
         assert!(
@@ -468,5 +487,23 @@ mod tests {
             || panic!("immutable source must be rejected before the action"),
         );
         assert!(matches!(result, Err(ColorizerError::InvalidPath(_))));
+    }
+    #[test]
+    fn preparation_journal_only_enrolls_new_request_and_prompt_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = WorkRoot::create(temp.path()).unwrap();
+        let lock = root.lock().unwrap();
+        let id = Sha256Digest::from_bytes(b"retained");
+        for suffix in ["json", "prompt.json", "attempts.json"] {
+            let path = RelativeWorkPath::new(format!("jobs/job-{id}.{suffix}")).unwrap();
+            if suffix != "attempts.json" {
+                fs::write(root.resolve(&path).unwrap(), b"retained").unwrap();
+            }
+            let result: ColorizerResult<()> =
+                with_artifact_transaction(&root, &lock, std::slice::from_ref(&path), || {
+                    panic!("must reject before publication")
+                });
+            assert!(matches!(result, Err(ColorizerError::InvalidPath(_))));
+        }
     }
 }

@@ -322,6 +322,11 @@ fn add_part(
                 a.scope = Some(scope);
                 a.verified = false;
             }
+            if !a.verified
+                && let Some(confidence) = target.confidence
+            {
+                a.confidence = confidence;
+            }
         } else {
             state.anchors.push(RegionAnchor {
                 target_region_id: region,
@@ -329,7 +334,11 @@ fn add_part(
                 reference_crop: sample.source_crop,
                 swatch_key: part.part.clone(),
                 verified: false,
-                confidence: target.confidence.unwrap_or(1.0),
+                confidence: target.confidence.unwrap_or(if target.sample_id.is_some() {
+                    0.0
+                } else {
+                    1.0
+                }),
                 scope: Some(scope),
             });
         }

@@ -68,13 +68,16 @@ pub(crate) fn run(
             "config/qa-policy.json",
             "docs/architecture.md",
             "docs/character-correspondence-acceptance.md",
+            "docs/colorization-transfer-coverage.md",
             "docs/compatibility.md",
+            "docs/implementation-plan.md",
             "docs/known-limitations.md",
             "docs/paired-edition-guides.md",
             "docs/performance.md",
             "docs/rust-colorization-toolkit.md",
             "docs/signing/publisher.json",
             "docs/specification.md",
+            "docs/upstream-provenance.md",
             "docs/verification.md",
             "examples/character-correspondence/README.md",
             "examples/character-correspondence/page.png",
@@ -83,6 +86,7 @@ pub(crate) fn run(
             "examples/character-correspondence/sheet.png",
             "examples/character-correspondence/sources.json",
             "examples/character-references/materials.json",
+            "rust-toolchain.toml",
             verify::INVENTORY,
         ]
         .map(str::to_owned),
@@ -202,30 +206,41 @@ mod tests {
             .read_to_string(&mut provenance)
             .unwrap();
         assert_eq!(provenance, format!("version={version}\nsource_sha={sha}\n"));
-        for path in [
+        let mut readme = String::new();
+        zip.by_name("README.md")
+            .unwrap()
+            .read_to_string(&mut readme)
+            .unwrap();
+        let entries: BTreeSet<_> = zip.file_names().map(|name| name.unwrap()).collect();
+        for link in readme.split("](").skip(1) {
+            let target = link.split(')').next().unwrap().split('#').next().unwrap();
+            if target.is_empty() || target.contains("://") {
+                continue;
+            }
+            assert!(
+                entries.contains(target)
+                    || (target.ends_with('/')
+                        && entries.iter().any(|name| name.starts_with(target))),
+                "README links to missing portable resource {target}"
+            );
+        }
+        for name in [
             "docs/character-correspondence-acceptance.md",
             "docs/verification.md",
             "examples/character-references/materials.json",
+            "examples/character-correspondence/README.md",
+            "examples/character-correspondence/page.png",
+            "examples/character-correspondence/sheet.png",
+            "examples/character-correspondence/request.json",
+            "examples/character-correspondence/result.json",
+            "examples/character-correspondence/sources.json",
         ] {
-            assert!(zip.by_name(path).is_ok(), "archive is missing {path}");
-        }
-        // Replaying the packet requires the original page, sheet, and bound JSON bytes.
-        let fixture = "examples/character-correspondence";
-        for name in [
-            "README.md",
-            "page.png",
-            "sheet.png",
-            "sources.json",
-            "request.json",
-            "result.json",
-        ] {
-            let path = format!("{fixture}/{name}");
-            let mut packed = Vec::new();
-            zip.by_name(&path)
-                .unwrap_or_else(|_| panic!("archive is missing {path}"))
-                .read_to_end(&mut packed)
+            let mut bytes = Vec::new();
+            zip.by_name(name)
+                .unwrap_or_else(|error| panic!("missing portable resource {name}: {error}"))
+                .read_to_end(&mut bytes)
                 .unwrap();
-            assert_eq!(packed, fs::read(root.join(&path)).unwrap(), "{path}");
+            assert_eq!(bytes, fs::read(root.join(name)).unwrap(), "{name}");
         }
     }
     #[test]

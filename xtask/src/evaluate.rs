@@ -52,6 +52,7 @@ fn require(condition: bool, message: &str) -> Result<()> {
 }
 
 mod fixture;
+mod installer;
 
 fn io_case() -> Result<String> {
     let temp = tempfile::tempdir()?;
@@ -236,46 +237,6 @@ fn raster_case(device: Device) -> Result<(String, bool)> {
     ))
 }
 
-fn install_case(root: &Path) -> Result<String> {
-    use colorizer_install::{InstallMode, PluginFormat, apply_install, plan_install};
-    let temp = tempfile::tempdir()?;
-    let skills = verify::SKILL_FILES
-        .map(|path| fs::read(root.join(path)))
-        .into_iter()
-        .collect::<std::io::Result<Vec<_>>>()?;
-    for (index, format) in [
-        PluginFormat::AgentPlugins,
-        PluginFormat::ClaudeCode,
-        PluginFormat::Codex,
-        PluginFormat::Cursor,
-        PluginFormat::Antigravity,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let target = temp.path().join(format!("host café {index}"));
-        fs::create_dir_all(target.join("skills/revayat-comic"))?;
-        let marker = target.join("skills/revayat-comic/SKILL.md");
-        fs::write(&marker, b"separately owned")?;
-        let plan = plan_install(root, &target, format, InstallMode::Install, None, false)?;
-        apply_install(&plan)?;
-        for (path, expected) in verify::SKILL_FILES.into_iter().zip(&skills) {
-            require(
-                &fs::read(target.join(path))? == expected,
-                "installed skill differs from the packaged skill",
-            )?;
-        }
-        require(
-            fs::read(&marker)? == b"separately owned",
-            "installer changed unrelated plugin",
-        )?;
-    }
-    Ok(
-        "Installed both skills through all five formats in Unicode paths and verified unrelated plugin bytes."
-            .into(),
-    )
-}
-
 #[derive(Deserialize)]
 struct LiveBundle {
     project_dir: String,
@@ -441,7 +402,7 @@ pub(crate) fn run(
     )?;
     let io = io_case();
     let exchange = exchange_case(root);
-    let install = install_case(root);
+    let install = installer::verify_in_isolation(root);
     let raster = raster_case(device);
     let live = live_path.map(live);
     let mut evidence = Vec::new();
@@ -480,7 +441,9 @@ pub(crate) fn run(
             evidence: details,
         });
     }
-    let case_failure = counts.get("fail").copied().unwrap_or(0) > 0;
+    let case_failure = evidence
+        .iter()
+        .any(|row| !accepted_status(&row.case.id, row.status));
     let live_status = live.as_ref().map(|result| match result {
         Ok(report) => json!(report),
         Err(error) => json!({"status":"fail","local_export":"fail","evidence":error.to_string()}),
@@ -502,6 +465,14 @@ pub(crate) fn run(
         .all(|v| v),
         "one or more executable evaluations failed",
     )
+}
+
+fn accepted_status(id: &str, status: &str) -> bool {
+    status == "pass"
+        || matches!(
+            (id, status),
+            ("A22", "pending_live_host") | ("A27", "pending_hardware")
+        )
 }
 
 fn live_case(mut detail: String, live: Option<&Result<LiveEvidence>>) -> (&'static str, String) {
@@ -543,6 +514,21 @@ fn raster_evidence(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_live_host_and_physical_gpu_may_remain_pending() {
+        assert!(super::accepted_status("A01", "pass"));
+        assert!(super::accepted_status("A22", "pending_live_host"));
+        assert!(super::accepted_status("A27", "pending_hardware"));
+        for (id, status) in [
+            ("A01", "not_exercised"),
+            ("A26", "pending_hardware"),
+            ("A27", "fail"),
+            ("A22", "pending_hardware"),
+        ] {
+            assert!(!super::accepted_status(id, status));
+        }
+    }
+
     use super::fixture::save;
     use super::*;
     use colorizer_ir::{CapabilitySupport, HostCapabilities, ValidatedCandidate};

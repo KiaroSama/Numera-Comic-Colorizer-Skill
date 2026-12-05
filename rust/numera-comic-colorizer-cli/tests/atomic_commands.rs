@@ -206,3 +206,72 @@ fn resume_recovers_interrupted_artifacts_before_reading_the_project_journal() {
             .starts_with("artifact-transaction-")
     }));
 }
+
+#[test]
+fn compact_palette_proposal_cannot_replace_a_draft_with_unreadable_pretty_json() {
+    const LIMIT: usize = 16 << 20;
+    let f = Flow::new(1);
+    f.lock_palette(1);
+    let draft_path = f.work.join("references/palette-proposal.json");
+    let mut draft: colorizer_ir::ColorBible = read(f.work.join("color-bible.json"));
+    draft.locked = false;
+    draft.characters[0].distinguishing_features = vec![String::new()];
+    let padding = LIMIT - serde_json::to_vec_pretty(&draft).unwrap().len();
+    draft.characters[0].distinguishing_features[0] = "x".repeat(padding);
+    let input = f.temp.path().join("candidate.json");
+    let propose = || {
+        run(
+            f.temp.path(),
+            [
+                "palette",
+                "propose",
+                "--project",
+                f.project_arg(),
+                "--file",
+                "candidate.json",
+            ],
+        )
+    };
+    write(&input, &draft);
+    assert!(
+        propose().status.success(),
+        "exact-limit draft should be accepted"
+    );
+    assert_eq!(fs::metadata(&draft_path).unwrap().len(), LIMIT as u64);
+    let before = colorizer_ir::Sha256Digest::from_file(&draft_path).unwrap();
+
+    draft.characters[0].distinguishing_features[0].push('x');
+    write(&input, &draft);
+    assert!(fs::metadata(&input).unwrap().len() < LIMIT as u64);
+    let output = propose();
+    assert!(
+        !output.status.success(),
+        "unreadable draft replaced the accepted proposal"
+    );
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(error["code"], "BUDGET_EXHAUSTED");
+    assert_eq!(
+        colorizer_ir::Sha256Digest::from_file(&draft_path).unwrap(),
+        before
+    );
+    assert!(
+        run(
+            f.temp.path(),
+            [
+                "palette",
+                "revise",
+                "--project",
+                f.project_arg(),
+                "--file",
+                draft_path.to_str().unwrap(),
+                "--character",
+                "character-1",
+                "--state",
+                "default",
+            ],
+        )
+        .status
+        .success()
+    );
+    assert_eq!(f.project().color_bible_rev, Some(2));
+}

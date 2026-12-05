@@ -7,6 +7,8 @@ mod inventory;
 mod transaction;
 mod types;
 
+#[cfg(feature = "verification")]
+pub use apply::install_to_temporary_target;
 pub use apply::{
     apply_install, apply_uninstall, apply_update, default_install_path, plan_install,
     plan_uninstall,

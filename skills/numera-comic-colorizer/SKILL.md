@@ -66,7 +66,7 @@ For large pages, pass grayscale PNG planes to `masks revise` through the [mask o
 
 Open the supplied artwork and canonical manga pages. Reuse any current accepted cast packet and approved views. Build and inspect the masks, then use `references correspondence-prepare` to obtain native-size reference images, page overlays and exact editable regions. Use the active agent's vision to match character, appearance, part and reference crop. Keep ambiguous or occluded parts unresolved. When vision is unavailable, record automatic matching as pending and use explicit manual mappings if available. [Character reference workflow](references/reference-research.md#supplied-character-artwork)
 
-Import the proposal with `references correspondence-import`. Inspect its mapping, overlays and staged patch colors before completing Stage 3 palette approval. Use `masks hints` for approved interior controls and `compose --mode region-flat --device auto` for native base colors. For reference-guided smooth-field rendering, forward the verified canonical source and every required patch from the immutable job, retain the actual invocation receipt, and complete local composition and visual review. [Host image contract](references/host-image-tools.md#character-material-bindings)
+Import the proposal with `references correspondence-import`. Inspect its mapping, overlays and staged patch colors before completing Stage 3 palette approval. After the first lock, approve each additional staged appearance with `palette revise --project BOOK --character ID --state STATE`. Use `masks hints` for approved interior controls and `compose --mode region-flat --device auto` for native base colors. For reference-guided smooth-field rendering, forward the verified canonical source and every required patch from the immutable job, retain the actual invocation receipt, and complete local composition and visual review. [Host image contract](references/host-image-tools.md#character-material-bindings)
 
 ## Delivery quality
 
@@ -77,7 +77,7 @@ Run `qa package` on the delivery. It verifies exact decoded pixels for lossless 
 ## What blocks publication
 
 - A changed protected or uncertain pixel, or any change outside the editable mask. Preserve ink, text, sound effects, gutters, and screentone details as defined by the masks. Read [preservation](references/preservation.md) before editing masks or composing.
-- A missing, stale, failed, or self-approved review receipt. Run `qa check`, `qa verify-review`, `export`, then `qa package`; stop when any step fails. Mark any `preview` as unfinished and never present it as verified delivery.
+- A missing, stale, failed, or self-approved review receipt. Run `qa check --fail-on-defects`, `qa verify-review`, `export`, then `qa package`. Stop when a step fails. Mark any `preview` as unfinished and never present it as verified delivery.
 - A missing original host artifact, unverified crop placement, or a submission with unknown outcome. Read [host image tools](references/host-image-tools.md) before submitting and [recovery](references/recovery.md) before retrying.
 
 Read [reference research](references/reference-research.md) for source priority and search limits, [color policy](references/color-policy.md) for character states and scene light, [quality review](references/quality-review.md) before Stage 5, and [GPU policy](references/gpu-policy.md) when selecting or diagnosing a compute device.

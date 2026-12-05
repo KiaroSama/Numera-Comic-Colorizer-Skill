@@ -35,6 +35,26 @@ pub fn plan_install(
     assets: Option<&[String]>,
     allow_overwrite_modified: bool,
 ) -> InstallResult<InstallPlan> {
+    plan_with_lock(
+        source_root,
+        target_root,
+        format,
+        mode,
+        assets,
+        allow_overwrite_modified,
+        lock,
+    )
+}
+
+fn plan_with_lock(
+    source_root: &Path,
+    target_root: &Path,
+    format: PluginFormat,
+    mode: InstallMode,
+    assets: Option<&[String]>,
+    allow_overwrite_modified: bool,
+    lock_target: impl FnOnce(&Path) -> InstallResult<File>,
+) -> InstallResult<InstallPlan> {
     let target_root = normalize_root(target_root)?;
     let source_root = if mode == InstallMode::Uninstall {
         None
@@ -52,7 +72,7 @@ pub fn plan_install(
     } else {
         Vec::new()
     };
-    let _lock = lock(&target_root)?;
+    let _lock = lock_target(&target_root)?;
     recover(&target_root)?;
     let previous = manifest(&target_root)?;
     let plan = InstallPlan {
@@ -90,18 +110,49 @@ pub fn plan_uninstall(target_root: &Path) -> InstallResult<InstallPlan> {
 }
 
 pub fn apply_install(plan: &InstallPlan) -> InstallResult<InstallReceipt> {
-    apply(plan, InstallMode::Install)
+    apply(plan, InstallMode::Install, lock)
 }
 
 pub fn apply_update(plan: &InstallPlan) -> InstallResult<InstallReceipt> {
-    apply(plan, InstallMode::Update)
+    apply(plan, InstallMode::Update, lock)
 }
 
 pub fn apply_uninstall(plan: &InstallPlan) -> InstallResult<InstallReceipt> {
-    apply(plan, InstallMode::Uninstall)
+    apply(plan, InstallMode::Uninstall, lock)
 }
 
-fn apply(plan: &InstallPlan, mode: InstallMode) -> InstallResult<InstallReceipt> {
+/// Run the installer against a newly allocated fixture target with private OS locks.
+/// The caller can seed the target and inspect it before the returned directory is dropped.
+#[cfg(feature = "verification")]
+pub fn install_to_temporary_target(
+    source: &Path,
+    parent: &Path,
+    format: PluginFormat,
+    prepare: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> InstallResult<tempfile::TempDir> {
+    let target = tempfile::tempdir_in(parent)?;
+    let locks = tempfile::tempdir_in(parent)?;
+    prepare(target.path())?;
+    let lock_target = |path: &Path| crate::transaction::lock_in(path, locks.path());
+    let plan = plan_with_lock(
+        source,
+        target.path(),
+        format,
+        InstallMode::Install,
+        None,
+        false,
+        lock_target,
+    )?;
+    apply(&plan, InstallMode::Install, lock_target)?;
+    locks.close()?;
+    Ok(target)
+}
+
+fn apply(
+    plan: &InstallPlan,
+    mode: InstallMode,
+    lock_target: impl FnOnce(&Path) -> InstallResult<File>,
+) -> InstallResult<InstallReceipt> {
     if plan.mode != mode {
         return Err(InstallError::Invalid(
             "plan mode does not match the requested operation",
@@ -111,7 +162,7 @@ fn apply(plan: &InstallPlan, mode: InstallMode) -> InstallResult<InstallReceipt>
     if &normalize_root(root)? != root {
         return Err(InstallError::UnsafePath(root.clone()));
     }
-    let _lock = lock(root)?;
+    let _lock = lock_target(root)?;
     recover(root)?;
     let previous = manifest(root)?;
     if previous.as_ref().map(|(hash, _)| hash) != plan.previous_manifest_sha256.as_ref() {

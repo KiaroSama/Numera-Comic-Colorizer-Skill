@@ -2,33 +2,36 @@
 
 This repository-owned fixture has one 72 × 32 page with three editable flats separated by partially transparent ink, and one 18 × 6 nonuniform color sheet. The hand-authored proposal assigns Mira's winter coat to the left red patch, Ren's summer sleeve to the middle blue patch and Mira's spring coat to the right green patch. An unseen buckle stays unresolved. The flat shapes and colors exercise local contracts and make no claim about vision or live image generation.
 
-From the checkout root, run these commands in PowerShell 7, using an empty output directory. The CLI writes the oriented sheet, overlay, labels and detail crops during preparation. Compare the returned identifiers to the supplied result before importing it.
+From the extracted release root or a source checkout, run these commands in PowerShell 7. The example creates a fresh output directory. A source checkout can use a CLI installed on PATH. The CLI writes the oriented sheet, overlay, labels and detail crops during preparation. Compare the returned identifiers to the supplied result before importing it.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$Example = '.\examples\character-correspondence'
+$BinaryName = if ($IsWindows) { 'numera-comic-colorizer.exe' } else { 'numera-comic-colorizer' }
+$PortableCli = Join-Path $PWD "bin/$BinaryName"
+$Cli = if (Test-Path -LiteralPath $PortableCli -PathType Leaf) { $PortableCli } else { (Get-Command $BinaryName -CommandType Application -ErrorAction Stop).Source }
+$Example = Join-Path $PWD 'examples/character-correspondence'
 $Book = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
-numera-comic-colorizer import "$Example\page.png" --out $Book
+& $Cli import "$Example/page.png" --out $Book
 if ($LASTEXITCODE -ne 0) { throw "import failed with exit code $LASTEXITCODE." }
-numera-comic-colorizer masks build --project $Book
+& $Cli masks build --project $Book
 if ($LASTEXITCODE -ne 0) { throw "masks build failed with exit code $LASTEXITCODE." }
-Copy-Item "$Example\sheet.png" "$Book\work\references\sheet.png"
-$Packet = numera-comic-colorizer references correspondence-prepare --project $Book --sources "$Example\sources.json" --page p00001 --json | ConvertFrom-Json
+Copy-Item "$Example/sheet.png" "$Book/work/references/sheet.png"
+$Packet = & $Cli references correspondence-prepare --project $Book --sources "$Example/sources.json" --page p00001 --json | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0) { throw "references correspondence-prepare failed with exit code $LASTEXITCODE." }
-$Result = Get-Content -Raw "$Example\result.json" | ConvertFrom-Json
+$Result = Get-Content -Raw "$Example/result.json" | ConvertFrom-Json
 if ($Packet.request_id -ne $Result.request_id -or $Packet.request_sha256 -ne $Result.request_sha256) { throw 'The current packet differs from the example.' }
-numera-comic-colorizer references correspondence-import --project $Book --proposal "$Example\result.json"
+& $Cli references correspondence-import --project $Book --proposal "$Example/result.json"
 if ($LASTEXITCODE -ne 0) { throw "references correspondence-import failed with exit code $LASTEXITCODE." }
 ```
 
 Inspect `mapping.json` beside the generated `request.json`, compare the proposed patches with the sheet, then publish the fixture's palette and inspect the rendered page.
 
 ```powershell
-numera-comic-colorizer palette lock --project $Book
+& $Cli palette lock --project $Book
 if ($LASTEXITCODE -ne 0) { throw "palette lock failed with exit code $LASTEXITCODE." }
-numera-comic-colorizer masks hints --project $Book --page p00001
+& $Cli masks hints --project $Book --page p00001
 if ($LASTEXITCODE -ne 0) { throw "masks hints failed with exit code $LASTEXITCODE." }
-numera-comic-colorizer compose --project $Book --mode region-flat --device auto
+& $Cli compose --project $Book --mode region-flat --device auto
 if ($LASTEXITCODE -ne 0) { throw "compose failed with exit code $LASTEXITCODE." }
 ```
 

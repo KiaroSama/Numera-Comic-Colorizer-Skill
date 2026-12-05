@@ -255,6 +255,14 @@ fn correspondence_attaches_to_a_manual_material_without_replacing_its_profile() 
         attached["proposal"]["characters"][0]["anchors"][1]["reference_crop"],
         json!([1, 1, 2, 2])
     );
+    assert_eq!(
+        attached["proposal"]["characters"][0]["anchors"][0],
+        manual["proposal"]["characters"][0]["anchors"][0]
+    );
+    assert_eq!(
+        attached["proposal"]["characters"][0]["anchors"][0]["confidence"],
+        1.0
+    );
     assert_eq!(bank(&f, "references/bank.json"), published);
 }
 
@@ -285,9 +293,124 @@ fn manually_edited_draft_color_is_not_recalculated_from_pending_materials() {
     );
 }
 
+fn fill_to_limit(path: &std::path::Path, part: Option<&str>) {
+    const LIMIT: usize = 16 << 20;
+    let mut doc: Value = support::read(path);
+    let index = doc["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|r| part.is_none() || r["part"].as_str() == part)
+        .unwrap();
+    doc["records"][index]["attribution"] = json!("");
+    let remaining = LIMIT - serde_json::to_vec_pretty(&doc).unwrap().len();
+    doc["records"][index]["attribution"] = Value::String("a".repeat(remaining));
+    let bytes = serde_json::to_vec_pretty(&doc).unwrap();
+    assert_eq!(bytes.len(), LIMIT);
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn full_canonical_bank_rejects_manual_materials_without_changing_project_artifacts() {
+    let f = setup();
+    revise_labels(&f, |x, _| if x < 16 { 1 } else { 2 });
+    f.ok(["references", "discover", "--project", f.project_arg()]);
+    let published = f.work.join("references/bank.json");
+    let original = fs::read(&published).unwrap();
+    fill_to_limit(&published, None);
+    let before = artifact_hashes(&f);
+    fs::copy(
+        f.work.join("references/coat.png"),
+        f.temp.path().join("coat.png"),
+    )
+    .unwrap();
+    write(
+        f.temp.path().join("manual.json"),
+        &json!({"schema_version":1,"parts":[{
+        "character_id":"hero","state_id":"winter","part":"coat","images":[
+        {"path":"coat.png","crop":[0,0,1,1]}],
+        "targets":[{"page_id":f.project().pages[0].page_id,"label":1}]}]}),
+    );
+    let args = [
+        "references",
+        "character-import",
+        "--project",
+        f.project_arg(),
+        "--manifest",
+        "manual.json",
+    ];
+    let out = support::run(f.temp.path(), args);
+    assert!(
+        !out.status.success(),
+        "manual import published an unreadable bank"
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["code"],
+        "BUDGET_EXHAUSTED"
+    );
+    assert_eq!(artifact_hashes(&f), before);
+    fs::write(published, original).unwrap();
+    assert_eq!(f.ok(args)["added"], 1);
+}
+
+#[test]
+fn full_canonical_bank_preserves_discovery_crops_and_search_receipts() {
+    let f = setup();
+    let record = |id: &str, character: &str| {
+        json!({"schema_version":1,"records":[{
+        "ref_id":id,"local_relpath":"references/coat.png",
+        "sha256":Sha256Digest::from_file(f.work.join("references/coat.png")).unwrap(),
+        "source_type":"user_locked","priority":0,"retrieved_utc":"2026-12-01T00:00:00Z",
+        "crop_rect":[0,0,4,4],"character_id":character,"state_id":"winter","status":"approved"}]})
+    };
+    write(f.temp.path().join("first.json"), &record("first", "hero"));
+    write(f.temp.path().join("next.json"), &record("next", "rival"));
+    let p = f.project_arg();
+    f.ok([
+        "references",
+        "ingest",
+        "--project",
+        p,
+        "--manifest",
+        "first.json",
+    ]);
+    let published = f.work.join("references/bank.json");
+    let original = fs::read(&published).unwrap();
+    fill_to_limit(&published, None);
+    let before = artifact_hashes(&f);
+    let discover = ["references", "discover", "--project", p];
+    let ingest = [
+        "references",
+        "ingest",
+        "--project",
+        p,
+        "--manifest",
+        "next.json",
+        "--record-search-round",
+        "rival:winter",
+        "--search-round-id",
+        "round-one",
+    ];
+    let check = |command: &str, out: Output| {
+        assert!(
+            !out.status.success(),
+            "{command} published an unreadable bank"
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()["code"],
+            "BUDGET_EXHAUSTED"
+        );
+        assert_eq!(artifact_hashes(&f), before);
+    };
+    check("discover", support::run(f.temp.path(), discover));
+    check("ingest", support::run(f.temp.path(), ingest));
+    fs::write(published, original).unwrap();
+    assert_eq!(f.ok(discover)["added"].as_array().unwrap().len(), 1);
+    assert_eq!(f.ok(ingest)["added"].as_array().unwrap().len(), 1);
+}
+
 #[test]
 fn accumulating_material_banks_reject_oversized_writes_and_keep_review_usable() {
-    const LIMIT: usize = 16 << 20;
     let f = setup();
     revise_labels(&f, |x, _| if x < 16 { 1 } else { 2 });
     f.ok(["references", "discover", "--project", f.project_arg()]);
@@ -307,22 +430,6 @@ fn accumulating_material_banks_reject_oversized_writes_and_keep_review_usable() 
     let pending = f.work.join("references/correspondence-materials.json");
     let published = f.work.join("references/bank.json");
     let original_bank = fs::read(&published).unwrap();
-    // Padding a valid retained attribution exercises the byte boundary with two real samples.
-    let fill_to_limit = |path: &std::path::Path, part: Option<&str>| {
-        let mut doc: Value = support::read(path);
-        let index = doc["records"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .position(|r| part.is_none() || r["part"].as_str() == part)
-            .unwrap();
-        doc["records"][index]["attribution"] = json!("");
-        let remaining = LIMIT - serde_json::to_vec_pretty(&doc).unwrap().len();
-        doc["records"][index]["attribution"] = Value::String("a".repeat(remaining));
-        let bytes = serde_json::to_vec_pretty(&doc).unwrap();
-        assert_eq!(bytes.len(), LIMIT);
-        fs::write(path, bytes).unwrap();
-    };
     fill_to_limit(&pending, Some("scarf"));
 
     let id = f.project().pages[0].page_id.clone();
@@ -586,4 +693,77 @@ fn final_review_oversized_proposal_rolls_back_and_previous_draft_remains_publish
     assert_eq!(artifact_hashes(&f), before);
     f.ok(["palette", "lock", "--project", f.project_arg()]);
     assert_eq!(f.project().color_bible_rev, Some(1));
+}
+
+#[test]
+fn a_reviewed_provisional_anchor_keeps_the_confidence_of_its_selected_crop() {
+    let f = setup();
+    revise_labels(&f, |x, _| if x < 16 { 1 } else { 2 });
+    let (other_packet, other_request) = single_label_packet(&f, 2);
+    let mut other = assignment(&other_request);
+    other["part"] = json!("scarf");
+    other["confidence"] = json!(0.375);
+    let first = success(import(&f, &result(&other_packet, vec![other], vec![])));
+    let unaffected = &first["proposal"]["characters"][0]["anchors"][0];
+    let original_mapping = f.work.join(first["mapping_path"].as_str().unwrap());
+    let original_bytes = fs::read(&original_mapping).unwrap();
+    let mut earlier_coat = None;
+    for (provided, expected, crop) in [
+        (None, 0.0, [0, 0, 1, 1]),
+        (Some(0.875), 0.875, [0, 0, 1, 1]),
+        (None, 0.875, [1, 1, 2, 2]),
+        (Some(0.25), 0.25, [1, 1, 2, 2]),
+        (Some(0.0), 0.0, [1, 1, 2, 2]),
+        (Some(0.50), 0.50, [1, 1, 2, 2]),
+    ] {
+        let (packet, request) = single_label_packet(&f, 1);
+        let mut a = assignment(&request);
+        if let Some(confidence) = provided {
+            a["confidence"] = json!(confidence);
+        }
+        a["references"][0]["crop"] = json!(crop);
+        let staged = success(import(&f, &result(&packet, vec![a], vec![])));
+        let mapping_path = f.work.join(staged["mapping_path"].as_str().unwrap());
+        let mapping: Value = support::read(&mapping_path);
+        let anchors = &staged["proposal"]["characters"][0]["anchors"];
+        let anchor = &anchors[0];
+        assert_eq!(anchor["reference_crop"], json!(crop));
+        assert_eq!(mapping["assignments"][0]["confidence"].as_f64(), provided);
+        assert_eq!(anchor["confidence"].as_f64(), Some(expected));
+        assert_eq!(anchor["verified"], false);
+        assert_eq!(&anchors[1], unaffected);
+        assert_eq!(fs::read(&original_mapping).unwrap(), original_bytes);
+        if provided == Some(0.875) {
+            earlier_coat = Some((mapping_path.clone(), fs::read(&mapping_path).unwrap()));
+        }
+    }
+    let (earlier_path, earlier_bytes) = earlier_coat.unwrap();
+    assert_eq!(fs::read(earlier_path).unwrap(), earlier_bytes);
+
+    let (invalid_packet, invalid_request) = single_label_packet(&f, 1);
+    let mut invalid = assignment(&invalid_request);
+    invalid["confidence"] = json!(1.125);
+    let before = artifact_hashes(&f);
+    assert!(
+        !import(&f, &result(&invalid_packet, vec![invalid], vec![]))
+            .status
+            .success()
+    );
+    assert_eq!(artifact_hashes(&f), before);
+
+    let published = f.ok(["palette", "lock", "--project", f.project_arg()]);
+    let approved = &published["palette"]["characters"][0]["anchors"][0];
+    assert_eq!(approved["confidence"], 0.50);
+    assert_eq!(approved["verified"], true);
+    assert_eq!(
+        published["palette"]["characters"][0]["anchors"][1]["confidence"],
+        0.375
+    );
+
+    let (packet, request) = single_label_packet(&f, 1);
+    let mut a = assignment(&request);
+    a["confidence"] = json!(0.125);
+    a["references"][0]["crop"] = json!([1, 1, 2, 2]);
+    let staged = success(import(&f, &result(&packet, vec![a], vec![])));
+    assert_eq!(&staged["proposal"]["characters"][0]["anchors"][0], approved);
 }
