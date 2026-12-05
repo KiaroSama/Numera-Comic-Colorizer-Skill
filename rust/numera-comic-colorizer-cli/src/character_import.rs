@@ -322,6 +322,11 @@ fn add_part(
                 a.scope = Some(scope);
                 a.verified = false;
             }
+            if !a.verified
+                && let Some(confidence) = target.confidence
+            {
+                a.confidence = confidence;
+            }
         } else {
             state.anchors.push(RegionAnchor {
                 target_region_id: region,
@@ -329,7 +334,11 @@ fn add_part(
                 reference_crop: sample.source_crop,
                 swatch_key: part.part.clone(),
                 verified: false,
-                confidence: target.confidence.unwrap_or(1.0),
+                confidence: target.confidence.unwrap_or(if target.sample_id.is_some() {
+                    0.0
+                } else {
+                    1.0
+                }),
                 scope: Some(scope),
             });
         }
@@ -588,7 +597,13 @@ pub(crate) fn stage(
         let mut approved = proposal.clone();
         crate::material_bindings::approve(&mut approved);
         let mut review_bank = bank.clone();
-        pending_materials::promote_used(root, &approved, &mut pending.clone(), &mut review_bank)?;
+        pending_materials::promote_used(
+            root,
+            &approved,
+            &mut pending.clone(),
+            &mut review_bank,
+            None,
+        )?;
         let locked = lock_palette(project, &approved, &review_bank)?;
         let cast_to_verify = report.and(cast.as_ref());
         crate::material_bindings::assignments(root, project, &locked, cast_to_verify, None)?;

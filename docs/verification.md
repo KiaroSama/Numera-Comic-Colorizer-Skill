@@ -1,5 +1,21 @@
 # Verification
 
+## Audit round 08
+
+The four signed v1.2.0 ZIPs each contained 59 entries. Their archived README linked to 12 missing local destinations, including the correspondence fixture and manual manifest. The packager now names the public guides and example files explicitly. Its unit test checks the README links and compares the eight correspondence resources with the source bytes. Each native CI job verifies the ZIP checksum, extracts it into an empty directory, runs the legacy cast check, rebuilds the bundled request, imports the sample result and renders with zero protected pixel changes. [Original release](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/releases/tag/v1.2.0)
+
+The CLI regression fixtures check the actual serialized 16 MiB boundary and the integrity of prior artifacts after rejected palette or reference updates. A two-page host fixture also exercises a later immutable request conflict, preserves prior files and retries the batch. The journal recovery suite checks interrupted creation of a new request and retention of existing requests, prompts and attempt history.
+
+A correspondence re-review copies an explicitly supplied confidence into a provisional or newly retargeted anchor. Omission retains its previous value, and an explicit zero updates it. An unchanged, verified anchor retains its reviewed confidence. The regression follows the draft through palette publication and checks that another anchor and its original correspondence record remain unchanged.
+
+The published v1.2.0 CLI generated identical host prompts when two reviewed crops for one material were swapped between regions. The job initializer now carries the reviewed selection by page and label. The normal and repair prompts expose the selected association alongside available material references. Prepare a pending legacy request again before submission if a region mapping has multiple material samples and lacks `selected_material_ref_id`.
+
+The initial round-08 native run recorded subprocess timeouts in the Windows x64 CLI fixtures. The Windows CI test harness now runs its tests serially and allows each fixture process up to 90 seconds to exit. The fixtures retain their original output, state and byte-level assertions, and the native job remains time-bounded. [Initial CI](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/runs/47403629996/job/145288363539)
+
+The workspace uses lopdf 0.48.0. Its PDF real objects accept f64, while the project's saved geometry retains f32 precision. The PDF tests include a finite source value above the representable f32 range and require import to reject it. [Upstream release](https://github.com/J-F-Liu/lopdf/releases/tag/v0.48.0)
+
+The GPU backend uses wgpu 30.0.2. Version 31 removes the enabled `parking_lot` feature and changes the queue submission API used by the backend. A major upgrade needs updated GPU code and fresh physical parity evidence. [wgpu 31 changes](https://github.com/gfx-rs/wgpu/blob/v31.0.0/CHANGELOG.md)
+
 ## Character correspondence verification
 
 The repository-owned [contract example](../examples/character-correspondence/) exercises request preparation, import, palette publication, hints, required material attachments, and native masked composition. It uses hand-authored geometric flats for two characters, including one coat in two distinct appearance states. The Linux fixture used CPU through `--device auto` and reported `No hardware DX12 or Vulkan GPU found`. Record reference-specific visual acceptance and physical GPU results separately for each authorized run. [Live acceptance procedure](character-correspondence-acceptance.md)
@@ -76,6 +92,8 @@ The integrated Linux audit run passed 180 tests with zero failures and the same 
 
 The primary CI matrix runs the tests without changed-path filters on Linux x64/arm64 and Windows x64/arm64. For the latest PR head, verify formatting, Clippy and Rustdoc with warnings denied, `xtask verify`, dependency and license reports, offline acceptance, test packaging, and the security and dependency workflows.
 
+The A35 probe installs both skills in five temporary plugin targets. The developer evaluator runs the installer in-process with a private lock directory allocated alongside each fresh target. CI runs the staged evaluator with a regular file as the caller’s state path, then checks that the file still holds its original contents. Native target tests check that a writable profile stays empty. CI also checks every case ID and status against the summary counts.
+
 The audit Linux runner's `doctor --json` reported CPU fallback because no hardware DX12/Vulkan GPU was available. Offline acceptance had 37 passing cases, one `pending_hardware` case (`A27`), and one `pending_live_host` case (`A22`). Hosted CPU CI and synthetic host fixtures do not verify physical GPU execution or a live host route. The Windows, GPU, and live-host results below are historical; the procedures in the next two sections do not record new runs.
 
 ## Opt-in GPU workstation check
@@ -109,6 +127,10 @@ On Linux x64, use the short-lived `colorizer-live-evaluator-linux-x64` artifact 
 chmod +x ./xtask
 ./xtask evaluate --workspace-root "/path/to/checkout" --live-results "/path/to/manifest.json"
 ```
+
+## Screentone regression
+
+The bundled 72 × 32 correspondence page exercises shallow luminance changes inside three colored regions. The v1.2.0 render matched the expected RGBA8 samples, yet QA reported 6.82% energy drift against its 5% limit. The expected and measured gradients now use the same sRGB sample depth. The regression suite checks RGBA8, RGBA16 and deliberately flattened tones. The portable archive check also runs strict page QA on this native fixture.
 
 ## Calibrating color before a batch
 
@@ -177,7 +199,7 @@ The GPU parity fixture used an 8 KiB tile budget. CPU and GPU preserved protecte
 
 ## GitHub Actions CI and security workflows
 
-[The Semgrep workflow](../.github/workflows/semgrep.yml) pins `semgrep/semgrep:1.188.0@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8`. The digest identifies the multi-architecture OCI manifest index published for that tag (verified against Docker Hub on 2026-12-03).
+[The Semgrep workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/semgrep.yml) pins `semgrep/semgrep:1.188.0@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8`. The digest identifies the multi-architecture OCI manifest index published for that tag (verified against Docker Hub on 2026-12-03).
 
 To refresh the pin, query the [Docker Hub tag metadata](https://hub.docker.com/v2/repositories/semgrep/semgrep/tags/1.188.0) for the intended version. Use the top-level index digest, not an individual platform digest. Update the tag and digest together, then confirm that Semgrep CI, including SARIF upload, passes on the updated commit.
 
@@ -210,7 +232,7 @@ Local verification downloaded the `windows-x64` release archive and signatures i
 
 ## Release source checks for `v1.0.1` and later
 
-Dispatch the release workflow from an existing `vMAJOR.MINOR.PATCH` tag on `main`. Prerelease suffixes are allowed. The workflow checks the workspace and plugin versions at that commit, requires the tag's Gitleaks push job to pass, and reuses binaries from a successful eight-job manual CI run on the exact SHA. It prefers the latest matching `main` run and accepts a matching tag run only when no `main` run exists. The protected `numera-signing` jobs re-fetch the tag, sign the Windows executables and all four release archives, verify checksums and signatures, and create GitHub provenance attestations. Replacing assets requires an explicit manual choice. The `v1.0` results above predate this workflow. [Release workflow](../.github/workflows/release.yml)
+Dispatch the release workflow from an existing `vMAJOR.MINOR.PATCH` tag on `main`. Prerelease suffixes are allowed. The workflow checks the workspace and plugin versions at that commit, requires the tag's Gitleaks push job to pass, and reuses binaries from a successful eight-job manual CI run on the exact SHA. It prefers the latest matching `main` run and accepts a matching tag run only when no `main` run exists. The protected `numera-signing` jobs re-fetch the tag, sign the Windows executables and all four release archives, verify checksums and signatures, and create GitHub provenance attestations. Replacing assets requires an explicit manual choice. The `v1.0` results above predate this workflow. [Release workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/release.yml)
 
 ## Canonical binary and T12 end-to-end verification
 

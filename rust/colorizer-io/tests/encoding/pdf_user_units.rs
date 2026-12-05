@@ -111,10 +111,10 @@ fn malformed_and_nonfinite_user_units_leave_no_partial_import() {
         ("boolean", Object::Boolean(true)),
         ("string", Object::string_literal("2")),
         ("dangling-reference", Object::Reference((99_999, 0))),
-        ("nan", Object::Real(f32::NAN)),
-        ("positive-infinity", Object::Real(f32::INFINITY)),
-        ("negative-infinity", Object::Real(f32::NEG_INFINITY)),
-        ("geometry-overflow", Object::Real(f32::MAX)),
+        ("nan", Object::Real(f64::NAN)),
+        ("positive-infinity", Object::Real(f64::INFINITY)),
+        ("negative-infinity", Object::Real(f64::NEG_INFINITY)),
+        ("geometry-overflow", Object::Real(f64::from(f32::MAX))),
     ] {
         let input = temp.path().join(format!("{name}.pdf"));
         source_pdf(&input, &[1.0], false, 0);
@@ -130,28 +130,14 @@ fn numeric_user_unit_overflow_is_rejected_after_parsing() {
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("overflow.pdf");
     source_pdf(&input, &[1.0], false, 0);
-    replace_user_unit(&input, Object::Real(f32::MAX), false);
-    let mut bytes = fs::read(&input).unwrap();
-    let marker = format!("/UserUnit {}", f32::MAX);
-    let offset = bytes
-        .windows(marker.len())
-        .position(|window| window == marker.as_bytes())
-        .unwrap()
-        + b"/UserUnit ".len();
-    // Preserve all cross-reference offsets while exceeding the f32 numeric range.
-    bytes[offset] = b'9';
-    fs::write(&input, bytes).unwrap();
+    // This is a valid PDF real outside the representable project geometry range.
+    let oversized = f64::from(f32::MAX) * 2.0;
+    replace_user_unit(&input, Object::Real(oversized), false);
     let doc = Document::load(&input).unwrap();
     let page = doc.page_iter().next().unwrap();
-    assert!(
-        doc.get_dictionary(page)
-            .unwrap()
-            .get(b"UserUnit")
-            .unwrap()
-            .as_float()
-            .unwrap()
-            .is_infinite()
-    );
+    let parsed = doc.get_dictionary(page).unwrap().get(b"UserUnit").unwrap();
+    assert_eq!(parsed.as_float_f64().unwrap(), oversized);
+    assert!(parsed.as_float().unwrap().is_infinite());
     let root = WorkRoot::create(temp.path().join("work")).unwrap();
     assert_rejected_without_import(&input, &root);
 }

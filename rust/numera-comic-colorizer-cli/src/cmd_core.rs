@@ -1,4 +1,4 @@
-use crate::{cli::References, files::*};
+use crate::{cli::References, files::*, pending_materials::BANK};
 use colorizer_io::{ImportOptions, InputSpec, import_project};
 use colorizer_ir::*;
 use serde::{Deserialize, Serialize};
@@ -138,28 +138,22 @@ pub(crate) fn references(action: References) -> ColorizerResult<Value> {
         | References::CharacterImport { project, .. } => project,
     };
     let root = open(project_path)?;
-    let _lock = root.lock()?;
+    let lock = root.lock()?;
     let p = load_project_unlocked(&root)?;
-    let mut bank: ReferenceBankFile =
-        optional(&path(&root, "references/bank.json")?)?.unwrap_or_default();
-    let mut briefs = Vec::new();
-    let (submission, explicit) = match action {
+    let mut bank: ReferenceBankFile = optional(&path(&root, BANK)?)?.unwrap_or_default();
+    match action {
         References::CorrespondencePrepare {
             sources,
             page,
             batch,
             batch_size,
             ..
-        } => {
-            return crate::cmd_correspondence::prepare(
-                &root, &p, &sources, page, batch, batch_size,
-            );
-        }
+        } => crate::cmd_correspondence::prepare(&root, &p, &sources, page, batch, batch_size),
         References::CorrespondenceImport { proposal, .. } => {
-            return crate::cmd_correspondence::import(&root, &_lock, &p, &mut bank, &proposal);
+            crate::cmd_correspondence::import(&root, &lock, &p, &mut bank, &proposal)
         }
         References::CharacterImport { manifest, .. } => {
-            return crate::character_import::import(&root, &_lock, &p, &mut bank, &manifest);
+            crate::character_import::import(&root, &lock, &p, &mut bank, &manifest)
         }
         References::Ingest {
             manifest,
@@ -180,83 +174,117 @@ pub(crate) fn references(action: References) -> ColorizerResult<Value> {
                     return Err(invalid("--record-search-round requires --search-round-id"));
                 }
             };
-            (read(&manifest)?, explicit)
+            let submission = read(&manifest)?;
+            let paths = [
+                RelativeWorkPath::new(BANK)?,
+                RelativeWorkPath::new(SEARCH_ROUNDS)?,
+            ];
+            if explicit.is_some() {
+                with_artifact_transaction(&root, &lock, &paths, || {
+                    store_references(&root, &mut bank, submission, explicit, vec![])
+                })
+            } else {
+                store_references(&root, &mut bank, submission, None, vec![])
+            }
         }
         References::Discover { .. } => {
-            let rounds: Vec<SearchRound> =
-                optional(&path(&root, SEARCH_ROUNDS)?)?.unwrap_or_default();
-            let mut records = Vec::new();
+            let mut paths = vec![RelativeWorkPath::new(BANK)?];
+            let mut pages = Vec::new();
             for page in &p.pages {
-                if page.classification == PageClassification::Monochrome {
-                    continue;
+                if page.classification != PageClassification::Monochrome {
+                    let id = format!("local-{}", page.page_id);
+                    let relative = RelativeWorkPath::new(format!("references/{id}.png"))?;
+                    paths.push(relative.clone());
+                    pages.push((page, id, relative));
                 }
-                let img = source(&root, page)?;
-                let (_, evidence) = colorizer_vision::classify_page_image(&img);
-                let mut bounds = None;
-                for (x, y, pixel) in evidence.colored_mask.enumerate_pixels() {
-                    if pixel.0[0] == 0 {
-                        continue;
-                    }
-                    let [left, top, right, bottom] = bounds.unwrap_or([x, y, x, y]);
-                    bounds = Some([left.min(x), top.min(y), right.max(x), bottom.max(y)]);
-                }
-                let Some([x, y, right, bottom]) = bounds else {
-                    continue;
-                };
-                let rect = [x, y, right - x + 1, bottom - y + 1];
-                let id = format!("local-{}", page.page_id);
-                let relative = RelativeWorkPath::new(format!("references/{id}.png"))?;
-                let hash =
-                    colorizer_vision::extract_reference_crop(&img, rect, root.resolve(&relative)?)?;
-                records.push(ReferenceRecord {
-                    part: None,
-                    ref_id: id,
-                    local_relpath: relative,
-                    sha256: hash,
-                    source_type: ReferenceSourceType::LocalColoredPage,
-                    priority: 1,
-                    source_page_url: None,
-                    image_url_sanitized: None,
-                    retrieved_utc: utc()?,
-                    attribution: Some(page.display_name.clone()),
-                    crop_rect: Some(rect),
-                    series_edition: None,
-                    character_id: None,
-                    state_id: None,
-                    lighting_note: None,
-                    status: ReviewStatus::Approved,
-                });
             }
-            if let Some(palette) = optional::<ColorBible>(&path(&root, "color-bible.json")?)? {
-                let unresolved: Vec<_> = palette
-                    .characters
-                    .into_iter()
-                    .filter(|c| {
-                        c.swatches
-                            .values()
-                            .any(|s| s.status != ReviewStatus::Approved)
-                    })
-                    .map(|c| (c.character_id, c.state_id))
-                    .collect();
-                let mut counts = BTreeMap::<_, u8>::new();
-                for round in rounds {
-                    let count = counts
-                        .entry((round.character_id, round.state_id))
-                        .or_default();
-                    *count = count.saturating_add(1);
-                }
-                briefs = build_search_briefs(&unresolved, &counts);
-            }
-            (
-                ReferenceSubmission {
-                    schema_version: SCHEMA_VERSION,
-                    records,
-                },
-                None,
-            )
+            with_artifact_transaction(&root, &lock, &paths, || {
+                let (submission, briefs) = discover(&root, pages)?;
+                store_references(&root, &mut bank, submission, None, briefs)
+            })
         }
-    };
-    let added = ingest_references(&root, &mut bank, &submission)?;
+    }
+}
+
+fn discover(
+    root: &WorkRoot,
+    pages: Vec<(&Page, String, RelativeWorkPath)>,
+) -> ColorizerResult<(ReferenceSubmission, Vec<SearchBrief>)> {
+    let mut briefs = Vec::new();
+    let rounds: Vec<SearchRound> = optional(&path(root, SEARCH_ROUNDS)?)?.unwrap_or_default();
+    let mut records = Vec::new();
+    for (page, id, relative) in pages {
+        let img = source(root, page)?;
+        let (_, evidence) = colorizer_vision::classify_page_image(&img);
+        let mut bounds = None;
+        for (x, y, pixel) in evidence.colored_mask.enumerate_pixels() {
+            if pixel.0[0] == 0 {
+                continue;
+            }
+            let [left, top, right, bottom] = bounds.unwrap_or([x, y, x, y]);
+            bounds = Some([left.min(x), top.min(y), right.max(x), bottom.max(y)]);
+        }
+        let Some([x, y, right, bottom]) = bounds else {
+            continue;
+        };
+        let rect = [x, y, right - x + 1, bottom - y + 1];
+        let hash = colorizer_vision::extract_reference_crop(&img, rect, root.resolve(&relative)?)?;
+        records.push(ReferenceRecord {
+            part: None,
+            ref_id: id,
+            local_relpath: relative,
+            sha256: hash,
+            source_type: ReferenceSourceType::LocalColoredPage,
+            priority: 1,
+            source_page_url: None,
+            image_url_sanitized: None,
+            retrieved_utc: utc()?,
+            attribution: Some(page.display_name.clone()),
+            crop_rect: Some(rect),
+            series_edition: None,
+            character_id: None,
+            state_id: None,
+            lighting_note: None,
+            status: ReviewStatus::Approved,
+        });
+    }
+    if let Some(palette) = optional::<ColorBible>(&path(root, "color-bible.json")?)? {
+        let unresolved: Vec<_> = palette
+            .characters
+            .into_iter()
+            .filter(|c| {
+                c.swatches
+                    .values()
+                    .any(|s| s.status != ReviewStatus::Approved)
+            })
+            .map(|c| (c.character_id, c.state_id))
+            .collect();
+        let mut counts = BTreeMap::<_, u8>::new();
+        for round in rounds {
+            let count = counts
+                .entry((round.character_id, round.state_id))
+                .or_default();
+            *count = count.saturating_add(1);
+        }
+        briefs = build_search_briefs(&unresolved, &counts);
+    }
+    Ok((
+        ReferenceSubmission {
+            schema_version: SCHEMA_VERSION,
+            records,
+        },
+        briefs,
+    ))
+}
+
+fn store_references(
+    root: &WorkRoot,
+    bank: &mut ReferenceBankFile,
+    submission: ReferenceSubmission,
+    explicit: Option<((String, String), String)>,
+    briefs: Vec<SearchBrief>,
+) -> ColorizerResult<Value> {
+    let added = ingest_references(root, bank, &submission)?;
     for record in &added {
         if let Some(character) = &record.character_id {
             PageId::new(character.as_str())?;
@@ -267,17 +295,16 @@ pub(crate) fn references(action: References) -> ColorizerResult<Value> {
     }
     if let Some((key, id)) = explicit {
         let mut rounds: Vec<SearchRound> =
-            optional(&path(&root, SEARCH_ROUNDS)?)?.unwrap_or_default();
+            optional(&path(root, SEARCH_ROUNDS)?)?.unwrap_or_default();
         let initial = rounds.len();
         let digest = Sha256Digest::from_bytes(&serde_json::to_vec(&submission)?);
         record_search_round(&mut rounds, key, id, digest)?;
         if rounds.len() != initial {
-            // Write receipts first so retry can finish a bank update without spending again.
-            crate::files::json(&root, SEARCH_ROUNDS, &rounds)?;
+            crate::files::json(root, SEARCH_ROUNDS, &rounds)?;
         }
     }
-    if !added.is_empty() || !path(&root, "references/bank.json")?.exists() {
-        crate::files::json(&root, "references/bank.json", &bank)?;
+    if !added.is_empty() || !path(root, BANK)?.exists() {
+        crate::files::json(root, BANK, bank)?;
     }
     Ok(json!({"added":added,"reference_count":bank.records.len(),"search_briefs":briefs}))
 }

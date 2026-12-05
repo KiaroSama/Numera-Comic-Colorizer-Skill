@@ -34,7 +34,7 @@ pub fn prepare_jobs_with_target_size(
     if project.status == ProjectStatus::Completed {
         return Ok(Vec::new());
     }
-    let _lock = root.lock()?;
+    let lock = root.lock()?;
     let mut pages = pages_needing_jobs(project).peekable();
     if pages.peek().is_none() {
         return Ok(Vec::new());
@@ -52,6 +52,7 @@ pub fn prepare_jobs_with_target_size(
     }
     let mut evidence = EvidenceCache::default();
     let mut prepared = Vec::new();
+    let mut missing = Vec::new();
     for page in pages {
         let (references, mut region_mappings) =
             input_bindings(root, color_bible, page, &mut evidence)?;
@@ -116,28 +117,35 @@ pub fn prepare_jobs_with_target_size(
         ))?);
         job.render_job_id = format!("job-{id}");
         job.validate()?;
-        prepared.push((job, route));
+        let request = RelativeWorkPath::new(format!("jobs/{}.json", job.render_job_id))?;
+        let prompt = RelativeWorkPath::new(format!("jobs/{}.prompt.json", job.render_job_id))?;
+        for destination in [&request, &prompt] {
+            if !root.resolve(destination)?.try_exists()? {
+                missing.push(destination.clone());
+            }
+        }
+        prepared.push((job, route, request, prompt));
     }
 
-    // Validate every page before publishing any request in the batch.
-    let mut jobs = Vec::with_capacity(prepared.len());
-    for (job, route) in prepared {
-        let prompt = PromptPack {
-            route,
-            prompt: job.prompt_text.clone(),
-            forbidden_changes: job.forbidden_changes.clone(),
-        };
-        let prompt_bytes = json_bytes(&prompt)?;
-        let job_bytes = json_bytes(&job)?;
-        write_bytes(
-            &path(root, format!("jobs/{}.prompt.json", job.render_job_id))?,
-            &prompt_bytes,
-            false,
-        )?;
-        write_bytes(&request_path(root, &job.render_job_id)?, &job_bytes, false)?;
-        jobs.push(job);
+    let publish = || {
+        let mut jobs = Vec::with_capacity(prepared.len());
+        for (job, route, request_path, prompt_path) in prepared {
+            let prompt = PromptPack {
+                route,
+                prompt: job.prompt_text.clone(),
+                forbidden_changes: job.forbidden_changes.clone(),
+            };
+            write_json(&root.resolve(&prompt_path)?, &prompt, false)?;
+            write_json(&root.resolve(&request_path)?, &job, false)?;
+            jobs.push(job);
+        }
+        Ok(jobs)
+    };
+    if missing.is_empty() {
+        publish()
+    } else {
+        with_artifact_transaction(root, &lock, &missing, publish)
     }
-    Ok(jobs)
 }
 
 fn pages_needing_jobs(project: &Project) -> impl Iterator<Item = &Page> {
@@ -247,6 +255,7 @@ fn input_bindings(
             let mut mapping = RegionColorMapping {
                 target: anchor.scope.as_ref().map(|s| s.target.clone()),
                 materials: Vec::new(),
+                selected_material_ref_id: None,
                 region_id: anchor.target_region_id.clone(),
                 character_id: Some(character.character_id.clone()),
                 state_id: Some(character.state_id.clone()),
@@ -264,6 +273,18 @@ fn input_bindings(
                 ));
             }
             mapping.materials.clone_from(&swatch.materials);
+            if let Some(material) = swatch
+                .materials
+                .iter()
+                .find(|material| material.ref_id == anchor.reference_id)
+            {
+                if material.source_crop != anchor.reference_crop {
+                    return Err(ColorizerError::Conflict(
+                        "selected material crop differs from the approved region".into(),
+                    ));
+                }
+                mapping.selected_material_ref_id = Some(material.ref_id.clone());
+            }
             required.insert(anchor.reference_id.as_str());
             required.extend(swatch.evidence_ids.iter().map(String::as_str));
             if let Some(old) = mappings.insert(mapping.region_id.clone(), mapping.clone())
@@ -564,6 +585,128 @@ pub(crate) fn validate_attempt_route(
     Ok(())
 }
 
+fn validate_submission_materials(
+    root: &WorkRoot,
+    project: &Project,
+    job: &RenderJobRequest,
+) -> ColorizerResult<()> {
+    let has_material_inputs = job
+        .region_mappings
+        .iter()
+        .any(|mapping| !mapping.materials.is_empty() || mapping.target.is_some())
+        || job
+            .references
+            .iter()
+            .any(|reference| reference.role == "character_material_patch");
+    let Some(bible) = optional_json(&path(root, "color-bible.json")?)? else {
+        return if has_material_inputs
+            || project.cast_scope_active
+            || job.cast_approval_sha256.is_some()
+        {
+            Err(ColorizerError::MissingArtifact(
+                "current locked palette".into(),
+            ))
+        } else {
+            Ok(())
+        };
+    };
+    validate_locked_palette(project, &bible)?;
+    if !has_material_inputs
+        && !bible
+            .characters
+            .iter()
+            .flat_map(|state| &state.anchors)
+            .any(|anchor| {
+                anchor
+                    .scope
+                    .as_ref()
+                    .is_some_and(|scope| scope.page_id == job.page_id)
+            })
+    {
+        return Ok(());
+    }
+    let page = project
+        .pages
+        .iter()
+        .find(|page| page.page_id == job.page_id)
+        .ok_or_else(|| ColorizerError::Conflict("job page no longer exists".into()))?;
+    let (references, current) = input_bindings(root, &bible, page, &mut EvidenceCache::default())?;
+    let mut required: BTreeMap<_, _> = current
+        .iter()
+        .filter(|mapping| !mapping.materials.is_empty())
+        .map(|mapping| (&mapping.region_id, mapping))
+        .collect();
+    for mapping in &job.region_mappings {
+        let Some(approved) = required.remove(&mapping.region_id) else {
+            if mapping.materials.is_empty() {
+                continue;
+            }
+            return Err(ColorizerError::Conflict(format!(
+                "selected material differs from the approved region {}; prepare a new job",
+                mapping.region_id
+            )));
+        };
+        if mapping.materials.is_empty() {
+            return Err(ColorizerError::Conflict(format!(
+                "job is missing the approved material for region {}; prepare a new job",
+                mapping.region_id
+            )));
+        }
+        let selected = match (
+            mapping.selected_material_ref_id.as_deref(),
+            mapping.materials.as_slice(),
+        ) {
+            (Some(selected), _) => selected,
+            (None, [material]) => material.ref_id.as_str(),
+            (None, _) => {
+                return Err(ColorizerError::Conflict(
+                    "ambiguous legacy material selection; prepare a new job".into(),
+                ));
+            }
+        };
+        let target_matches = if job.expected_role == ArtifactRole::PaletteSheet {
+            mapping.target.is_none()
+        } else {
+            approved.target == mapping.target
+        };
+        let matches = approved.character_id == mapping.character_id
+            && approved.state_id == mapping.state_id
+            && approved.swatch_key == mapping.swatch_key
+            && approved.srgb == mapping.srgb
+            && approved.materials == mapping.materials
+            && approved.selected_material_ref_id.as_deref() == Some(selected)
+            && target_matches;
+        if !matches {
+            return Err(ColorizerError::Conflict(format!(
+                "selected material differs from the approved region {}; prepare a new job",
+                mapping.region_id
+            )));
+        }
+    }
+    if let Some((region, _)) = required.first_key_value() {
+        return Err(ColorizerError::Conflict(format!(
+            "job is missing the approved material for region {region}; prepare a new job"
+        )));
+    }
+    let actual_patches: BTreeMap<_, _> = job
+        .references
+        .iter()
+        .filter(|reference| reference.role == "character_material_patch")
+        .map(|reference| (&reference.ref_id, reference))
+        .collect();
+    let approved_patches: BTreeMap<_, _> = references
+        .iter()
+        .filter(|reference| reference.role == "character_material_patch")
+        .map(|reference| (&reference.ref_id, reference))
+        .collect();
+    if actual_patches != approved_patches {
+        return Err(ColorizerError::Conflict(
+            "material attachments differ from the approved regions; prepare a new job".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub fn begin_attempt(
     root: &WorkRoot,
     job_id: &str,
@@ -576,6 +719,7 @@ pub fn begin_attempt(
     if let Some((_, error)) = stale_job_context(&project, &job) {
         return Err(error);
     }
+    validate_submission_materials(root, &project, &job)?;
     if caps.original_retrieval != CapabilitySupport::Supported {
         return Err(ColorizerError::Conflict(
             "prove original artifact retrieval before beginning a host attempt".into(),

@@ -403,7 +403,7 @@ checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
 name = "colorcore-rs"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "proptest",
  "thiserror",
@@ -411,7 +411,7 @@ dependencies = [
 
 [[package]]
 name = "colorizer-gpu"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "bytemuck",
  "colorcore-rs",
@@ -422,7 +422,7 @@ dependencies = [
 
 [[package]]
 name = "colorizer-host"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "colorizer-ir",
  "image",
@@ -433,7 +433,7 @@ dependencies = [
 
 [[package]]
 name = "colorizer-install"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -445,7 +445,7 @@ dependencies = [
 
 [[package]]
 name = "colorizer-io"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "colorizer-ir",
  "colorizer-review",
@@ -464,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "colorizer-ir"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -476,7 +476,7 @@ dependencies = [
 
 [[package]]
 name = "colorizer-review"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "colorcore-rs",
  "colorizer-host",
@@ -490,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "colorizer-vision"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "colorcore-rs",
  "colorizer-ir",
@@ -1141,9 +1141,9 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lopdf"
-version = "0.47.0"
+version = "0.48.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6ad532ff9262dd4bfd6e085400cbb39959d48cb8d08518b01b68f77bdf6feca"
+checksum = "e32d92ba4102ffe82657c3a174078dac23c6ba3190357ff0dd4e8c10585a3328"
 dependencies = [
  "aes",
  "bitflags",
@@ -1158,7 +1158,6 @@ dependencies = [
  "log",
  "md-5",
  "nom",
- "rand",
  "rangemap",
  "sha2",
  "stringprep",
@@ -1395,7 +1394,7 @@ dependencies = [
 
 [[package]]
 name = "numera-comic-colorizer-cli"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "clap",
  "colorcore-rs",
@@ -2768,7 +2767,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "clap",
  "colorcore-rs",

@@ -355,6 +355,10 @@
             "$ref": "#/$defs/material_sample"
           }
         },
+        "selected_material_ref_id": {
+          "$ref": "#/$defs/id",
+          "description": "Approved primary material association for this region."
+        },
         "target": {
           "anyOf": [
             {
@@ -364,6 +368,15 @@
               "type": "null"
             }
           ]
+        }
+      },
+      "if": {
+        "required": ["selected_material_ref_id"]
+      },
+      "then": {
+        "required": ["materials"],
+        "properties": {
+          "materials": { "minItems": 1 }
         }
       }
     },

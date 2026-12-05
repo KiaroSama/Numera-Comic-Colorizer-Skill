@@ -81,7 +81,7 @@ pub(crate) fn json<T: Serialize>(
     name: impl Into<String>,
     value: &T,
 ) -> ColorizerResult<()> {
-    bytes(&path(root, name)?, &serde_json::to_vec_pretty(value)?)
+    bytes(&path(root, name)?, &bounded_json_bytes(value)?)
 }
 pub(crate) fn bytes(dest: &Path, data: &[u8]) -> ColorizerResult<()> {
     let temp = dest.with_extension(format!("{}.tmp", std::process::id()));

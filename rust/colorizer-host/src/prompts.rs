@@ -64,6 +64,12 @@ fn prompt(
     }
     let data = serde_json::json!({"mode":job.mode,"references":job.references.iter().map(|r| &r.ref_id).collect::<Vec<_>>(),"colors":job.region_mappings.iter().filter(|m| repair.is_none_or(|(r,_)| r == &m.region_id)).collect::<Vec<_>>()});
     text.push_str(&format!(" Use the supplied reference bindings and color data: {data}. When a source crop is supplied: Preserve exact source dimensions, aspect ratio, geometry, ink, textures, screentones, and object shapes; apply color only."));
+    if job.region_mappings.iter().any(|mapping| {
+        mapping.selected_material_ref_id.is_some()
+            && repair.is_none_or(|(region, _)| region == &mapping.region_id)
+    }) {
+        text.push_str(" For each region with selected_material_ref_id, use that reference association as its primary material. The other materials are supporting samples.");
+    }
     if job.region_mappings.iter().any(|m| !m.materials.is_empty()) {
         text.push_str(" Each material entry names the patch for the assigned character, state and part. Match the approved base color. Use chroma_range for smooth color variation. luma_range and mean_luma_step describe contrast and grain in the reference.");
         if matches!(route, SourceEditNativeMask | SourceConditionedLocalMask) {
