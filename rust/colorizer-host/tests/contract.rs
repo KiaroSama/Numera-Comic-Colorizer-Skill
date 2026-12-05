@@ -99,6 +99,56 @@ fn load<T: serde::de::DeserializeOwned>(dir: &std::path::Path, name: &str) -> T 
     serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap()).unwrap()
 }
 #[test]
+fn invalid_capability_observations_do_not_spend_a_retry_or_replace_the_snapshot() {
+    let ex = Exchange::new();
+    ex.status(ResultOutcome::Failed);
+    let history = ex
+        .root
+        .path()
+        .join(format!("jobs/{}.attempts.json", ex.job.render_job_id));
+    let snapshot = ex.root.path().join("host-capabilities.json");
+    let before = (
+        std::fs::read(&history).unwrap(),
+        std::fs::read(&snapshot).unwrap(),
+    );
+    for (field, bad) in [
+        ("tool_identity", "  "),
+        ("model_identity", ""),
+        ("schema_evidence", " "),
+        ("observed_utc", "invalidZ"),
+        ("observed_utc", "2026-02-30T12:00:00Z"),
+        ("observed_utc", "2026-12-05T09:21:00+00:00"),
+    ] {
+        let mut value = serde_json::to_value(&ex.caps).unwrap();
+        value[field] = bad.into();
+        let caps: HostCapabilities = serde_json::from_value(value).unwrap();
+        assert!(
+            select_capability_route(&caps, ex.job.mode, 0).is_err(),
+            "{field}"
+        );
+        assert!(
+            begin_attempt(&ex.root, &ex.job.render_job_id, &caps).is_err(),
+            "{field}"
+        );
+        assert_eq!(
+            (
+                std::fs::read(&history).unwrap(),
+                std::fs::read(&snapshot).unwrap()
+            ),
+            before
+        );
+    }
+    let mut valid = ex.caps.clone();
+    valid.observed_utc = "2026-12-05T09:21:00.123Z".into();
+    assert_eq!(
+        begin_attempt(&ex.root, &ex.job.render_job_id, &valid)
+            .unwrap()
+            .attempt_id,
+        "attempt-0002"
+    );
+}
+
+#[test]
 fn routes_do_not_assume_support_or_drop_references() {
     let mut ex = Exchange::new();
     let route = |caps: &HostCapabilities, count| {

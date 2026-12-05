@@ -28,6 +28,8 @@ Numeric mappings that no longer match current resolved page evidence are withhel
 
 ## Submit, retrieve, and ingest
 
+Before planning or starting a submission, record a nonblank tool name, nonblank schema evidence and an RFC 3339 observation timestamp in UTC ending in `Z`. Omit an unknown model name. An invalid observation leaves the submission budget available for a corrected snapshot.
+
 1. For material-guided rendering, use `plan --project <path> --capabilities <path> --mode smooth-field` and `jobs prepare --project <path> --capabilities <path> --mode smooth-field`. Read the immutable `RenderJobRequest` and bind the page, crop rectangle, source digest and dimensions, transform, region IDs, approved reference set, and mask/palette/style/scene revisions.
 2. Confirm permission to send the actual inputs to the destination. Run `jobs begin-attempt --project <path> --job <id> --capabilities <path>` before any tool call. Keep its attempt ID, and reuse the same request key for that attempt if the host supports one. Respect the job budget and the one-pending default per coordinator.
 3. Track the external handle and status against that attempt if the host exposes them. On an unknown outcome, reconcile the original attempt before considering any new submission. The default job budget is three attempts. See [recovery](recovery.md).

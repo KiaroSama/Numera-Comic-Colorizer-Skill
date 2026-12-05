@@ -30,6 +30,11 @@ else
 fi
 cli="./portable/bin/$binary"
 fixture=./portable/examples/character-correspondence
+log INFO "Replaying the shipped host result in a clean copy of the bundled workspace."
+cp -R ./portable/examples/host-exchange HostExchange
+"$cli" --json jobs ingest --project HostExchange --result HostExchange/outcome_unknown.json | jq -e '.kind == "state_updated"' >/dev/null
+"$cli" --json jobs ingest --project HostExchange --result HostExchange/result.json | jq -e '.kind == "candidate_ready"' >/dev/null
+test -s HostExchange/work/logs/run.jsonl
 log DEBUG "Running legacy import and cast status with the extracted CLI."
 "$cli" --json import ./portable/examples/host-exchange/work/originals/page.png --out Legacy | jq -e '(.pages | length) == 1' >/dev/null
 "$cli" --json cast status --project Legacy/work | jq -e '.status == "legacy" and .packet_sha256 == null' >/dev/null

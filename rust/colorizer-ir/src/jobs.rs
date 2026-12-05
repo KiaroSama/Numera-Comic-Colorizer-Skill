@@ -29,6 +29,34 @@ pub struct HostCapabilities {
     pub seed_control: CapabilitySupport,
     pub async_jobs: CapabilitySupport,
 }
+impl HostCapabilities {
+    pub fn validate(&self) -> ColorizerResult<()> {
+        crate::document::check_schema(self.schema_version)?;
+        if self.tool_identity.trim().is_empty()
+            || self.schema_evidence.trim().is_empty()
+            || self
+                .model_identity
+                .as_ref()
+                .is_some_and(|model| model.trim().is_empty())
+        {
+            return Err(ColorizerError::Validation(
+                "host tool, supplied model and schema evidence must have nonblank identities or descriptions".into(),
+            ));
+        }
+        if !self.observed_utc.ends_with('Z')
+            || time::OffsetDateTime::parse(
+                &self.observed_utc,
+                &time::format_description::well_known::Rfc3339,
+            )
+            .is_err()
+        {
+            return Err(ColorizerError::Validation(
+                "host observation time must be an RFC 3339 UTC timestamp ending in Z".into(),
+            ));
+        }
+        Ok(())
+    }
+}
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ColorMode {
@@ -390,7 +418,7 @@ impl RenderAttempt {
         prior: &[Self],
     ) -> ColorizerResult<Self> {
         request.validate()?;
-        crate::document::check_schema(capabilities.schema_version)?;
+        capabilities.validate()?;
         crate::digest::validate_id(&attempt_id)?;
         let request_sha256 = request.managed_request_digest()?;
         if prior.iter().any(|p| {
