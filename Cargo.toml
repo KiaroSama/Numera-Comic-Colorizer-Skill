@@ -43,7 +43,7 @@ tiff = "0.11"
 time = { version = "0.3.55", features = ["formatting", "macros", "parsing", "std"] }
 toml = "1.2"
 tracing = "0.1"
-wgpu = { version = "30.0", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "vulkan"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "dx12", "vulkan"] }
 zip = { version = "9.8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 colorizer-ir = { path = "rust/colorizer-ir" }

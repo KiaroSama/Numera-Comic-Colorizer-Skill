@@ -111,7 +111,10 @@ impl GpuComputeKernel {
             pass.dispatch_workgroups((output.len() as u32).div_ceil(64), 1, 1);
         }
         encoder.copy_buffer_to_buffer(&result, 0, &staging, 0, size);
-        let submission = self.queue.submit([encoder.finish()]);
+        let submission = self
+            .queue
+            .submit([encoder.finish()])
+            .ok_or_else(|| backend("Native GPU queue did not start the tile submission"))?;
         let (send, receive) = std::sync::mpsc::channel();
         staging
             .slice(..)
@@ -184,4 +187,32 @@ impl ComputeKernel for GpuComputeKernel {
 }
 fn backend(error: impl std::fmt::Display) -> CoreError {
     CoreError::Backend(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_queue_reads_back_each_submitted_tile() {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::VULKAN | wgpu::Backends::DX12;
+        let backends = descriptor.backends;
+        let instance = wgpu::Instance::new(descriptor);
+        let Some(adapter) = pollster::block_on(instance.enumerate_adapters(backends))
+            .into_iter()
+            .next()
+        else {
+            return;
+        };
+        // A software adapter can exercise native queue semantics on headless CI.
+        let kernel = GpuComputeKernel::new(&adapter, MemoryBudget { bytes: 128 }, false).unwrap();
+        let source = [[1.0, 0.5, 0.25, 1.0], [0.5; 4], [0.25; 4]];
+        let field = [[0.5, 0.25, 1.0, 1.0], [1.0; 4], [0.0; 4]];
+        let mut output = [[-1.0; 4]; 3];
+        kernel
+            .compose_linear_buffer(&source, &field, &mut output)
+            .unwrap();
+        assert_eq!(output, [[0.5, 0.125, 0.25, 1.0], [0.5; 4], [0.25; 4]]);
+    }
 }
