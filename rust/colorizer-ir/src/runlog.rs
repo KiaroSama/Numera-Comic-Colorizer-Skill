@@ -92,6 +92,8 @@ impl RunLog {
         message: &str,
         fields: &[(&str, &str)],
     ) -> ColorizerResult<()> {
+        // Git checkouts and archive copies can omit an empty log directory.
+        fs::create_dir_all(self.root.named("logs")?)?;
         let _lock = self.root.lock_named("logs/.run.lock")?;
         let utc = OffsetDateTime::now_utc()
             .format(format_description!(
