@@ -50,6 +50,28 @@ fn preview_is_marked_and_only_reviewed_pages_can_be_exported() {
     f.lock_palette(1);
     f.build_masks(1);
     f.compose();
+
+    // An unused host request can wait while the independently composed local page is reviewed.
+    let mut observation: Value = serde_json::from_str(include_str!(
+        "../../../examples/host-exchange/work/host-capabilities.json"
+    ))
+    .unwrap();
+    observation["source_edit"] = serde_json::json!("unknown");
+    let capabilities = "waiting-host.json";
+    write(f.temp.path().join(capabilities), &observation);
+    let waiting = f.ok([
+        "jobs",
+        "prepare",
+        "--project",
+        p,
+        "--capabilities",
+        capabilities,
+        "--mode",
+        "smooth-field",
+    ]);
+    let id = waiting[0]["render_job_id"].as_str().unwrap();
+    let prompt: Value = read(f.work.join(format!("jobs/{id}.prompt.json")));
+    assert_eq!(prompt["route"], "awaiting_host_render");
     let refused = run(
         f.temp.path(),
         [
