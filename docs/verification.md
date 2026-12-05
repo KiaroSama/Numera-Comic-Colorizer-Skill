@@ -48,6 +48,8 @@ Semgrep is pinned to its verified `1.188.0` multi-platform image digest. The pro
 
 Independent verification of the published `v1.1.0` bytes on 2026-12-03 checked the signed checksum manifest, all four ZIP signatures against the pinned publisher key, per-file checksums, all 56 members per archive, platform headers, package version fields and source provenance. The shared non-binary contents agree across all platforms. Release executables were not run during that byte check; the presence of Windows certificate tables alone does not establish Authenticode chain or timestamp trust.
 
+Palette archive coverage includes mismatched revisions, stale digests, missing or changed backing files and a restored retry. Linux CI also streams a capability observation through a named pipe while another command commits a palette revision, then checks the prepared job against the current palette. The snapshot-based Rust API remains available for deliberate in-memory inputs.
+
 Keep the intentionally manual CI trigger. Before merge, dispatch and verify all eight primary CI jobs plus security/dependency checks on the final PR commit; after merge, repeat for the resulting `main` commit. The PR and audit handoff record the final commit and run URLs. Passing hosted CPU tests does not establish a fresh physical-GPU run (`A27`) or a fresh source-bound external-host run (`A22`). Existing weekly Cargo/Actions Dependabot coverage and dynamic release/tag badges remain enabled.
 
 ## Audit round 06: terminal recovery and saved-render provenance

@@ -12,6 +12,17 @@ use support::{read, run};
 
 #[test]
 fn preview_is_marked_and_only_reviewed_pages_can_be_exported() {
+    let cwd = tempfile::tempdir().unwrap();
+    let preview_help = run(cwd.path(), ["preview", "--help"]);
+    let export_help = run(cwd.path(), ["export", "--help"]);
+    assert!(preview_help.status.success() && export_help.status.success());
+    let preview_help = String::from_utf8(preview_help.stdout).unwrap();
+    let export_help = String::from_utf8(export_help.stdout).unwrap();
+    assert!(preview_help.contains("png-dir"));
+    for format in ["cbz", "pdf"] {
+        assert!(!preview_help.contains(format));
+        assert!(export_help.contains(format));
+    }
     let f = Flow::new(1);
     let p = f.project_arg();
     f.ok([
@@ -32,6 +43,8 @@ fn preview_is_marked_and_only_reviewed_pages_can_be_exported() {
             ["preview", "--project", p, "--out", out, "--format", fmt],
         );
         assert!(!refused.status.success());
+        let error: Value = serde_json::from_slice(&refused.stdout).unwrap();
+        assert_eq!(error["code"], "UNSUPPORTED_INPUT");
         assert!(!f.temp.path().join(out).exists());
     }
     f.lock_palette(1);

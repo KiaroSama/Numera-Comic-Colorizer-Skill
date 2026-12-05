@@ -123,7 +123,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Status failed.' }
 | `qa check`, `qa review-pack`, `qa verify-review`, `qa package` | Check pixels and review receipts, or reopen an export for verification. |
 | `qa repair`, `repair plan`, `repair reopen --page <ID>` | Plan repairs for failed regions or explicitly reopen a reviewed page for fresh composition. `qa check` records a round after validating the new render. |
 | `recolor` | Update only the work affected by a character-state palette revision. |
-| `preview` | Save an explicitly unfinished preview. |
+| `preview` | Save an explicitly unfinished PNG preview folder. |
 | `export` | Write a page folder, CBZ, or raster PDF after QA passes. Select compression with `--quality`. |
 | `batch plan`, `batch merge`, `batch status` | Coordinate and reconcile batch shards. |
 | `resume` | Recover committed state and reconcile pending work. |

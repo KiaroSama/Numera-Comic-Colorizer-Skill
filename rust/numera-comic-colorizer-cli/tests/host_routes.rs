@@ -3,6 +3,9 @@ mod approved_appearance;
 #[path = "support/flow.rs"]
 #[allow(dead_code)]
 mod flow;
+#[cfg(target_os = "linux")]
+#[path = "support/prepare_snapshot.rs"]
+mod prepare_snapshot;
 mod support;
 
 use approved_appearance::{approve_appearance, saved_files};
@@ -637,4 +640,132 @@ fn non_executable_routes_and_invalid_observations_never_reserve_an_attempt() {
         next["recovery"]["reconcile_attempts"][0]["render_job_id"],
         executable.render_job_id
     );
+}
+
+#[test]
+fn separate_anchor_reference_must_be_reviewed_for_the_same_appearance() {
+    let f = Flow::new(1);
+    f.lock_palette(1);
+    f.build_masks(1);
+    capabilities(&f, "supported", Some(2));
+    let bible_path = f.work.join("color-bible.json");
+    let bank_path = f.work.join("references/bank.json");
+    let mut bank: ReferenceBankFile = read(&bank_path);
+    let mut extra = bank.records[0].clone();
+    let separate_file = f.work.join("references/anchor-only.png");
+    let anchor_bytes = fs::read(f.work.join(extra.local_relpath.as_str())).unwrap();
+    fs::write(&separate_file, &anchor_bytes).unwrap();
+    extra.local_relpath =
+        colorizer_ir::RelativeWorkPath::new("references/anchor-only.png").unwrap();
+    extra.ref_id = "anchor-only".into();
+    extra.character_id = Some("character-1".into());
+    extra.state_id = Some("default".into());
+    extra.part = Some("cloth.base".into());
+    bank.records.push(extra.clone());
+    write(&bank_path, &bank);
+    let mut proposal: ColorBible = read(&bible_path);
+    proposal.characters[0].anchors.push(RegionAnchor {
+        scope: None,
+        target_region_id: RegionId::new("1").unwrap(),
+        reference_id: extra.ref_id.clone(),
+        reference_crop: [0, 0, 1, 1],
+        swatch_key: "cloth.base".into(),
+        confidence: 1.0,
+        verified: true,
+    });
+    write(f.temp.path().join("review.json"), &proposal);
+    let revise = [
+        "palette",
+        "revise",
+        "--project",
+        f.project_arg(),
+        "--character",
+        "character-1",
+        "--state",
+        "default",
+        "--file",
+        "review.json",
+    ];
+    let before = fs::read(&bible_path).unwrap();
+    for field in ["status", "character", "state", "part"] {
+        let mut wrong = extra.clone();
+        match field {
+            "status" => wrong.status = ReviewStatus::Provisional,
+            "character" => wrong.character_id = Some("other".into()),
+            "state" => wrong.state_id = Some("other".into()),
+            _ => wrong.part = Some("other".into()),
+        }
+        *bank.records.last_mut().unwrap() = wrong;
+        write(&bank_path, &bank);
+        let output = run(f.temp.path(), revise);
+        assert!(!output.status.success(), "accepted {field}");
+        assert_eq!(fs::read(&bible_path).unwrap(), before);
+        assert_eq!(f.project().color_bible_rev, Some(1));
+    }
+    *bank.records.last_mut().unwrap() = extra;
+    write(&bank_path, &bank);
+    fs::write(&separate_file, b"changed anchor-only backing file").unwrap();
+    assert!(!run(f.temp.path(), revise).status.success());
+    assert_eq!(fs::read(&bible_path).unwrap(), before);
+    fs::write(&separate_file, anchor_bytes).unwrap();
+    f.ok(revise);
+    assert_eq!(plan(&f)["route"], "source_edit_native_mask");
+    let job = prepare(&f).remove(0);
+    let plan_path = f.work.join("jobs/plan.json");
+    let saved = fs::read(&plan_path).unwrap();
+    bank.records.last_mut().unwrap().state_id = Some("winter".into());
+    write(&bank_path, &bank);
+    let output = run(
+        f.temp.path(),
+        [
+            "plan",
+            "--project",
+            f.project_arg(),
+            "--capabilities",
+            "capabilities.json",
+            "--mode",
+            "smooth-field",
+        ],
+    );
+    assert!(!output.status.success());
+    assert_eq!(fs::read(&plan_path).unwrap(), saved);
+    let attempt = [
+        "jobs",
+        "begin-attempt",
+        "--project",
+        f.project_arg(),
+        "--job",
+        &job.render_job_id,
+        "--capabilities",
+        "capabilities.json",
+    ];
+    let attempt_path = f
+        .work
+        .join(format!("jobs/{}.attempts.json", job.render_job_id));
+    let observation = f.work.join("host-capabilities.json");
+    let prior_observation = fs::read(&observation).ok();
+    for command in ["status", "resume"] {
+        let response = f.ok([command, "--project", f.project_arg()]);
+        let recovery = &response["recovery"];
+        assert!(recovery["blocked_job_reasons"][job.render_job_id.as_str()].is_string());
+        assert!(
+            !recovery["ready_job_ids"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(job.render_job_id))
+        );
+    }
+    assert!(!run(f.temp.path(), attempt).status.success());
+    assert!(!attempt_path.exists());
+    assert_eq!(fs::read(&observation).ok(), prior_observation);
+    bank.records.last_mut().unwrap().state_id = Some("default".into());
+    write(&bank_path, &bank);
+    let restored = f.ok(["status", "--project", f.project_arg()]);
+    assert!(
+        restored["recovery"]["ready_job_ids"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(job.render_job_id))
+    );
+    assert_eq!(f.ok(attempt)["attempt_id"], "attempt-0001");
 }

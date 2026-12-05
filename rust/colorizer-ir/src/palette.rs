@@ -55,19 +55,58 @@ pub struct ColorBible {
     pub content_sha256: Sha256Digest,
 }
 
+impl ColorBible {
+    pub fn validate_locked_revision(&self, expected: Option<u64>) -> ColorizerResult<()> {
+        crate::document::check_schema(self.schema_version)?;
+        if !self.locked || self.revision == 0 || Some(self.revision) != expected {
+            return Err(ColorizerError::Validation(
+                "expected the requested locked palette revision".into(),
+            ));
+        }
+        let digest =
+            Sha256Digest::from_bytes(&serde_json::to_vec(&(self.revision, &self.characters))?);
+        if self.content_sha256 != digest {
+            return Err(ColorizerError::DigestMismatch("color bible".into()));
+        }
+        Ok(())
+    }
+}
+
 pub fn lock_palette(
     project: &Project,
     proposed: &ColorBible,
     bank: &ReferenceBankFile,
 ) -> ColorizerResult<ColorBible> {
-    crate::document::check_schema(bank.schema_version)?;
-    crate::document::check_schema(proposed.schema_version)?;
     if proposed.revision != project.color_bible_rev.unwrap_or_default() {
         return Err(ColorizerError::StaleRevision {
             expected: project.color_bible_rev.unwrap_or_default(),
             actual: proposed.revision,
         });
     }
+    validate_palette_evidence(project, proposed, bank)?;
+    let revision = proposed
+        .revision
+        .checked_add(1)
+        .ok_or_else(|| ColorizerError::BudgetExhausted("palette revisions".into()))?;
+    let content_sha256 =
+        Sha256Digest::from_bytes(&serde_json::to_vec(&(revision, &proposed.characters))?);
+    Ok(ColorBible {
+        schema_version: crate::SCHEMA_VERSION,
+        revision,
+        locked: true,
+        characters: proposed.characters.clone(),
+        content_sha256,
+    })
+}
+
+/// Verify the reviewed colors and region bindings before publishing a proposal or stored revision.
+pub fn validate_palette_evidence(
+    project: &Project,
+    proposed: &ColorBible,
+    bank: &ReferenceBankFile,
+) -> ColorizerResult<()> {
+    crate::document::check_schema(bank.schema_version)?;
+    crate::document::check_schema(proposed.schema_version)?;
     let mut chars = BTreeSet::new();
     let references: BTreeMap<_, _> = bank
         .records
@@ -105,17 +144,8 @@ pub fn lock_palette(
                 let evidence = references
                     .get(id.as_str())
                     .ok_or_else(|| ColorizerError::MissingArtifact(id.clone()))?;
-                if evidence.part.as_ref().is_some_and(|part| part != key)
-                    || !ids.insert(id)
-                    || evidence.status != ReviewStatus::Approved
-                    || evidence
-                        .character_id
-                        .as_ref()
-                        .is_some_and(|c| c != &state.character_id)
-                    || evidence
-                        .state_id
-                        .as_ref()
-                        .is_some_and(|s| s != &state.state_id)
+                if !ids.insert(id)
+                    || !evidence.approves_binding(&state.character_id, &state.state_id, key)
                 {
                     return Err(ColorizerError::Conflict(format!(
                         "duplicate, unresolved or mismatched evidence for {key}"
@@ -194,7 +224,11 @@ pub fn lock_palette(
                 }
             }
             if !state.swatches.contains_key(&anchor.swatch_key)
-                || !references.contains_key(anchor.reference_id.as_str())
+                || !references
+                    .get(anchor.reference_id.as_str())
+                    .is_some_and(|r| {
+                        r.approves_binding(&state.character_id, &state.state_id, &anchor.swatch_key)
+                    })
                 || !anchor.verified
                 || !(0.0..=1.0).contains(&anchor.confidence)
                 || w == 0
@@ -208,19 +242,7 @@ pub fn lock_palette(
             }
         }
     }
-    let revision = proposed
-        .revision
-        .checked_add(1)
-        .ok_or_else(|| ColorizerError::BudgetExhausted("palette revisions".into()))?;
-    let content_sha256 =
-        Sha256Digest::from_bytes(&serde_json::to_vec(&(revision, &proposed.characters))?);
-    Ok(ColorBible {
-        schema_version: crate::SCHEMA_VERSION,
-        revision,
-        locked: true,
-        characters: proposed.characters.clone(),
-        content_sha256,
-    })
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
