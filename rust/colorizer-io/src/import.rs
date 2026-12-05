@@ -418,7 +418,7 @@ fn validate_import_record(state: &Path) -> ColorizerResult<()> {
 
 fn finish_import(root: &WorkRoot, state: &Path, staging: &Path) -> ColorizerResult<()> {
     if file_present(staging)? {
-        fs::remove_dir_all(staging)?;
+        clear_recorded_stage(root, staging, true)?;
     }
     fs::remove_file(state)?;
     sync_work_dir(root.path())?;
@@ -429,7 +429,7 @@ fn recover_staging(root: &WorkRoot, state: &Path, staging: &Path) -> ColorizerRe
     if file_present(state)? {
         validate_import_record(state)?;
         if file_present(staging)? {
-            rollback_stage(root, staging)?;
+            clear_recorded_stage(root, staging, false)?;
         }
         fs::remove_file(state)?;
         sync_work_dir(root.path())?;
@@ -449,66 +449,13 @@ fn recover_staging(root: &WorkRoot, state: &Path, staging: &Path) -> ColorizerRe
                 && entry.file_type()?.is_dir()
             {
                 let stage = work_path(root, &format!("import-{suffix}"))?;
-                if is_legacy_stage(&stage)? {
-                    rollback_stage(root, &stage)?;
+                if let Some(files) = StagedFiles::read(root, &stage, true)? {
+                    files.remove(root, &stage, false)?;
                 }
             }
         }
     }
     Ok(())
-}
-
-fn is_legacy_stage(stage: &Path) -> ColorizerResult<bool> {
-    for dir in ["originals", "source"] {
-        let path = stage.join(dir);
-        if !file_present(&path)? || !path.symlink_metadata()?.is_dir() {
-            return Ok(false);
-        }
-        for entry in fs::read_dir(path)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let matches = name.to_str().is_some_and(|name| match dir {
-                "originals" => {
-                    matches!(name, "book.pdf" | "book.cbz" | "book.cbr")
-                        || name.strip_suffix(".bin").is_some_and(is_page_number)
-                }
-                _ => name
-                    .strip_prefix('p')
-                    .and_then(|n| n.strip_suffix(".png"))
-                    .is_some_and(is_page_number),
-            });
-            if !matches || !entry.file_type()?.is_file() {
-                return Ok(false);
-            }
-        }
-    }
-    // Only recognize the old import layout, including its temporary numbered RAR members.
-    for entry in fs::read_dir(stage)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if matches!(name.to_str(), Some("originals" | "source")) {
-            continue;
-        }
-        if !entry.file_type()?.is_dir()
-            || !name
-                .to_str()
-                .is_some_and(|name| name.strip_prefix(".tmp").is_some_and(is_legacy_suffix))
-        {
-            return Ok(false);
-        }
-        for member in fs::read_dir(entry.path())? {
-            let member = member?;
-            if !member.file_type()?.is_file()
-                || !member
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|n| n.parse::<usize>().is_ok())
-            {
-                return Ok(false);
-            }
-        }
-    }
-    Ok(true)
 }
 
 fn is_page_number(number: &str) -> bool {
@@ -519,38 +466,118 @@ fn is_legacy_suffix(suffix: &str) -> bool {
     suffix.len() == 6 && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-fn rollback_stage(root: &WorkRoot, stage: &Path) -> ColorizerResult<()> {
-    for dir in ["originals", "source"] {
-        let staged = stage.join(dir);
-        if !file_present(&staged)? {
-            continue;
-        }
-        if !staged.symlink_metadata()?.is_dir() || staged.canonicalize()? != staged {
-            return Err(ColorizerError::InvalidPath(format!(
-                "invalid import staging directory: {dir}"
-            )));
-        }
-        let destination = work_path(root, dir)?;
-        for entry in fs::read_dir(staged)? {
-            let entry = entry?;
-            let target = destination.join(entry.file_name());
-            if !entry.file_type()?.is_file() || !file_present(&target)? {
-                continue;
+#[derive(Default)]
+struct StagedFiles {
+    pages: Vec<(PathBuf, PathBuf)>,
+    rar_members: Vec<PathBuf>,
+    directories: Vec<PathBuf>,
+}
+
+fn clear_recorded_stage(root: &WorkRoot, stage: &Path, published: bool) -> ColorizerResult<()> {
+    let files = StagedFiles::read(root, stage, false)?.ok_or_else(|| {
+        ColorizerError::Conflict("unexpected import staging entry; retained for recovery".into())
+    })?;
+    files.remove(root, stage, published)
+}
+
+impl StagedFiles {
+    fn read(root: &WorkRoot, stage: &Path, legacy: bool) -> ColorizerResult<Option<Self>> {
+        let mut files = Self::default();
+        let mut page_directories = 0;
+        for dir in fs::read_dir(stage)? {
+            let dir = dir?;
+            let name = dir.file_name();
+            let path = dir.path();
+            if !dir.file_type()?.is_dir() || path.canonicalize()? != path {
+                return Ok(None);
             }
-            let a = entry.metadata()?;
-            let b = target.symlink_metadata()?;
-            // Only roll back destination files matching bytes left by the interrupted transaction.
-            if b.is_file()
-                && a.len() == b.len()
-                && a.len() <= MAX_INPUT
-                && Sha256Digest::from_file(entry.path())? == Sha256Digest::from_file(&target)?
-            {
-                fs::remove_file(target)?;
+            match name.to_str() {
+                Some(kind @ ("originals" | "source")) => {
+                    page_directories += 1;
+                    let destination = work_path(root, kind)?;
+                    for item in fs::read_dir(&path)? {
+                        let item = item?;
+                        let name = item.file_name();
+                        let known = name.to_str().is_some_and(|n| match kind {
+                            "originals" => {
+                                matches!(n, "book.cbz" | "book.cbr" | "book.pdf")
+                                    || n.strip_suffix(".bin").is_some_and(is_page_number)
+                            }
+                            _ => n
+                                .strip_prefix('p')
+                                .and_then(|n| n.strip_suffix(".png"))
+                                .is_some_and(is_page_number),
+                        });
+                        if !known || !item.file_type()?.is_file() {
+                            return Ok(None);
+                        }
+                        files.pages.push((item.path(), destination.join(name)));
+                    }
+                }
+                Some(n) if n.strip_prefix(".tmp").is_some_and(is_legacy_suffix) => {
+                    for member in fs::read_dir(&path)? {
+                        let member = member?;
+                        let known = member.file_name().to_str().is_some_and(|n| {
+                            n == metadata::NAME
+                                || (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                        });
+                        if !known || !member.file_type()?.is_file() {
+                            return Ok(None);
+                        }
+                        files.rar_members.push(member.path());
+                    }
+                }
+                _ => return Ok(None),
             }
+            files.directories.push(path);
         }
-        sync_work_dir(&destination)?;
+        // The old random staging names have no recorded owner. Recognize only their full layout.
+        Ok((!legacy || page_directories == 2).then_some(files))
     }
-    fs::remove_dir_all(stage)?;
-    sync_work_dir(root.path())?;
-    Ok(())
+
+    fn remove(self, root: &WorkRoot, stage: &Path, published: bool) -> ColorizerResult<()> {
+        if published && !self.rar_members.is_empty() {
+            return Err(ColorizerError::Conflict(
+                "unexpected loose RAR files after publication; retained for recovery".into(),
+            ));
+        }
+        let mut promoted = Vec::new();
+        for (staged, target) in &self.pages {
+            let linked = match target.symlink_metadata() {
+                Ok(metadata) => metadata.is_file() && same_file::is_same_file(staged, target)?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                Err(error) => return Err(error.into()),
+            };
+            if published && !linked {
+                return Err(ColorizerError::Conflict(format!(
+                    "published import staging file has no matching hard link: {}",
+                    staged.display()
+                )));
+            }
+            if linked && !published {
+                promoted.push(target);
+            }
+        }
+        if !promoted.is_empty() {
+            for path in promoted {
+                fs::remove_file(path)?;
+            }
+            for dir in ["originals", "source"] {
+                sync_work_dir(&work_path(root, dir)?)?;
+            }
+        }
+        for (staged, _) in self.pages {
+            fs::remove_file(staged)?;
+        }
+        for path in self.rar_members {
+            fs::remove_file(path)?;
+        }
+        for dir in self.directories {
+            fs::remove_dir(dir)?;
+        }
+        // If an unknown file appears during cleanup, preserve it and the transaction marker.
+        fs::remove_dir(stage)?;
+        sync_work_dir(root.path())?;
+        Ok(())
+    }
 }

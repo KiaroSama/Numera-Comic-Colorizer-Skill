@@ -452,3 +452,44 @@ fn existing_project_preserves_unrecorded_staging_and_invalid_records() {
         assert_eq!(load_project(&root).unwrap(), project);
     }
 }
+
+#[test]
+fn interrupted_import_preserves_independent_equal_files_and_unexpected_staged_entries() {
+    for published in [false, true] {
+        for sentinel in [None, Some("notes.txt"), Some("originals/notes.txt")] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = WorkRoot::create(tmp.path().join("work")).unwrap();
+            let input = tmp.path().join("page.png");
+            fs::write(&input, png()).unwrap();
+            let input = InputSpec::SingleImage(input);
+            if published {
+                import_project(&input, &ImportOptions::default(), &root).unwrap();
+            }
+            let stage = root.path().join(".import.stage");
+            fs::create_dir_all(stage.join("originals")).unwrap();
+            let state = root.path().join(".import.state.json");
+            fs::write(&state, br#"{"version":1,"stage":".import.stage"}"#).unwrap();
+            let original = root.path().join("originals/00001.bin");
+            let staged = stage.join("originals/00001.bin");
+            if !published {
+                fs::write(&original, png()).unwrap();
+            }
+            if let Some(name) = sentinel {
+                fs::hard_link(&original, &staged).unwrap();
+                fs::write(stage.join(name), b"private note").unwrap();
+            } else {
+                // Same bytes, separately created files. Neither proves ownership of the other.
+                fs::copy(&original, &staged).unwrap();
+            }
+            assert!(import_project(&input, &ImportOptions::default(), &root).is_err());
+            assert_eq!(fs::read(&original).unwrap(), png());
+            if published || sentinel.is_some() {
+                assert!(state.exists());
+                assert!(staged.exists());
+            }
+            if let Some(name) = sentinel {
+                assert_eq!(fs::read(stage.join(name)).unwrap(), b"private note");
+            }
+        }
+    }
+}
