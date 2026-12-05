@@ -1,6 +1,8 @@
 #[path = "support/flow.rs"]
 #[allow(dead_code)]
 mod flow;
+#[path = "support/selected_material.rs"]
+mod selected_material;
 mod support;
 
 use flow::{Flow, write};

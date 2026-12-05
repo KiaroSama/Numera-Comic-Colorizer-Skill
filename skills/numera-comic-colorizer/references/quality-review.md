@@ -20,4 +20,4 @@ Use `qa repair --project <path>` or `repair plan --project <path>` for failed it
 
 ## Stage 6: Verify continuity and package
 
-Check adjacent pages, scene transitions, and character state against locked decisions. Run `qa check` and `qa verify-review` on the current project. Do not export if either fails. Use `export`, then `qa package --project <path> --package <path>` to reopen each lossless PNG folder, CBZ, or PDF and check pixels, page order, and dimensions. Never waive a failure. Report what passed, what remains blocked, and where the verified outputs and evidence are stored.
+Check adjacent pages, scene transitions, and character state against locked decisions. Run `qa check --fail-on-defects` and `qa verify-review` on the current project. Do not export if either fails. Use `export`, then `qa package --project <path> --package <path>` to reopen each lossless PNG folder, CBZ, or PDF and check pixels, page order, and dimensions. Never waive a failure. Report what passed, what remains blocked, and where the verified outputs and evidence are stored.

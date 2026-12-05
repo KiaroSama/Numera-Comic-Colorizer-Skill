@@ -407,7 +407,7 @@ fn manifest(
             page_id: a.page_id.clone(),
             label: a.label,
             sample_id: Some(id),
-            confidence: Some(a.confidence.unwrap_or(0.0) as f32),
+            confidence: a.confidence.map(|confidence| confidence as f32),
         });
         group.crops.extend(a.references.iter().cloned());
     }

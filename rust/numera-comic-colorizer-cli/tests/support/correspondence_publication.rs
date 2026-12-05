@@ -255,6 +255,14 @@ fn correspondence_attaches_to_a_manual_material_without_replacing_its_profile() 
         attached["proposal"]["characters"][0]["anchors"][1]["reference_crop"],
         json!([1, 1, 2, 2])
     );
+    assert_eq!(
+        attached["proposal"]["characters"][0]["anchors"][0],
+        manual["proposal"]["characters"][0]["anchors"][0]
+    );
+    assert_eq!(
+        attached["proposal"]["characters"][0]["anchors"][0]["confidence"],
+        1.0
+    );
     assert_eq!(bank(&f, "references/bank.json"), published);
 }
 
@@ -690,30 +698,67 @@ fn final_review_oversized_proposal_rolls_back_and_previous_draft_remains_publish
 #[test]
 fn a_reviewed_provisional_anchor_keeps_the_confidence_of_its_selected_crop() {
     let f = setup();
-    revise_labels(&f, |_, _| 1);
-    for (confidence, crop) in [
-        (0.875, [0, 0, 1, 1]),
-        (0.25, [1, 1, 2, 2]),
-        (0.50, [1, 1, 2, 2]),
+    revise_labels(&f, |x, _| if x < 16 { 1 } else { 2 });
+    let (other_packet, other_request) = single_label_packet(&f, 2);
+    let mut other = assignment(&other_request);
+    other["part"] = json!("scarf");
+    other["confidence"] = json!(0.375);
+    let first = success(import(&f, &result(&other_packet, vec![other], vec![])));
+    let unaffected = &first["proposal"]["characters"][0]["anchors"][0];
+    let original_mapping = f.work.join(first["mapping_path"].as_str().unwrap());
+    let original_bytes = fs::read(&original_mapping).unwrap();
+    let mut earlier_coat = None;
+    for (provided, expected, crop) in [
+        (None, 0.0, [0, 0, 1, 1]),
+        (Some(0.875), 0.875, [0, 0, 1, 1]),
+        (None, 0.875, [1, 1, 2, 2]),
+        (Some(0.25), 0.25, [1, 1, 2, 2]),
+        (Some(0.0), 0.0, [1, 1, 2, 2]),
+        (Some(0.50), 0.50, [1, 1, 2, 2]),
     ] {
         let (packet, request) = single_label_packet(&f, 1);
         let mut a = assignment(&request);
-        a["confidence"] = json!(confidence);
+        if let Some(confidence) = provided {
+            a["confidence"] = json!(confidence);
+        }
         a["references"][0]["crop"] = json!(crop);
         let staged = success(import(&f, &result(&packet, vec![a], vec![])));
-        let mapping: Value = support::read(f.work.join(staged["mapping_path"].as_str().unwrap()));
-        let anchor = &staged["proposal"]["characters"][0]["anchors"][0];
+        let mapping_path = f.work.join(staged["mapping_path"].as_str().unwrap());
+        let mapping: Value = support::read(&mapping_path);
+        let anchors = &staged["proposal"]["characters"][0]["anchors"];
+        let anchor = &anchors[0];
         assert_eq!(anchor["reference_crop"], json!(crop));
-        assert_eq!(
-            anchor["confidence"],
-            mapping["assignments"][0]["confidence"]
-        );
+        assert_eq!(mapping["assignments"][0]["confidence"].as_f64(), provided);
+        assert_eq!(anchor["confidence"].as_f64(), Some(expected));
         assert_eq!(anchor["verified"], false);
+        assert_eq!(&anchors[1], unaffected);
+        assert_eq!(fs::read(&original_mapping).unwrap(), original_bytes);
+        if provided == Some(0.875) {
+            earlier_coat = Some((mapping_path.clone(), fs::read(&mapping_path).unwrap()));
+        }
     }
+    let (earlier_path, earlier_bytes) = earlier_coat.unwrap();
+    assert_eq!(fs::read(earlier_path).unwrap(), earlier_bytes);
+
+    let (invalid_packet, invalid_request) = single_label_packet(&f, 1);
+    let mut invalid = assignment(&invalid_request);
+    invalid["confidence"] = json!(1.125);
+    let before = artifact_hashes(&f);
+    assert!(
+        !import(&f, &result(&invalid_packet, vec![invalid], vec![]))
+            .status
+            .success()
+    );
+    assert_eq!(artifact_hashes(&f), before);
+
     let published = f.ok(["palette", "lock", "--project", f.project_arg()]);
     let approved = &published["palette"]["characters"][0]["anchors"][0];
     assert_eq!(approved["confidence"], 0.50);
     assert_eq!(approved["verified"], true);
+    assert_eq!(
+        published["palette"]["characters"][0]["anchors"][1]["confidence"],
+        0.375
+    );
 
     let (packet, request) = single_label_packet(&f, 1);
     let mut a = assignment(&request);

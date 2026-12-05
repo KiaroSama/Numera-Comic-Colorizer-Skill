@@ -325,6 +325,11 @@ fn correspondence_example_binds_approved_hints_host_patches_and_native_pixels() 
         ],
     );
     assert_eq!(rendered[0]["protected_changed_pixels"], 0);
+    let qa = support::ok(
+        cwd,
+        ["qa", "check", "--fail-on-defects", "--project", "Book"],
+    );
+    assert_eq!(qa[0]["passed"], true, "{qa}");
     let source = image::open(work.join(page["canonical"]["path"].as_str().unwrap()))
         .unwrap()
         .into_rgba8();

@@ -128,10 +128,21 @@ jobs:
           evaluator="$evaluator_dir/xtask"
           strip --strip-unneeded -o "$evaluator" target/debug/xtask
           chmod +x "$evaluator"
-          log DEBUG "Running the acceptance matrix with the staged evaluator."
-          REPORT="$("$evaluator" evaluate --offline --workspace-root "$GITHUB_WORKSPACE")"
+          log DEBUG "Running the acceptance matrix with an unusable caller state path."
+          caller_state="$evaluator_dir/caller-state"
+          printf '%s' 'caller-owned' > "$caller_state"
+          REPORT="$(XDG_STATE_HOME="$caller_state" "$evaluator" evaluate --offline --workspace-root "$GITHUB_WORKSPACE")"
+          test "$(cat "$caller_state")" = 'caller-owned'
           printf '%s\n' "$REPORT" | jq '.counts'
-          printf '%s\n' "$REPORT" | jq -e '(.cases | length) == 39 and (.counts.pass >= 37) and ((.counts.fail // 0) == 0)' >/dev/null
+          printf '%s\n' "$REPORT" | jq -e -f .github/scripts/check-acceptance.jq >/dev/null
+          for change in '.counts.fail = 7' \
+            '.cases[9].status = "not_exercised" | .cases[21].status = "pass" | .counts = (reduce .cases[] as $c ({}; .[$c.status] += 1))'; do
+            invalid_report="$(jq "$change" <<< "$REPORT")"
+            if jq -e -f .github/scripts/check-acceptance.jq <<< "$invalid_report" >/dev/null; then
+              echo "The acceptance gate accepted an inconsistent report: $change" >&2
+              exit 1
+            fi
+          done
       - name: Save developer evaluator for local live verification
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
