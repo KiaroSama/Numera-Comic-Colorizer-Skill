@@ -275,3 +275,81 @@ fn compact_palette_proposal_cannot_replace_a_draft_with_unreadable_pretty_json()
     );
     assert_eq!(f.project().color_bible_rev, Some(2));
 }
+
+#[test]
+fn recolor_checks_the_archive_identity_and_approval_before_any_write() {
+    use colorizer_ir::{ColorBible, ReviewStatus, Sha256Digest};
+    let f = Flow::new(1);
+    f.lock_palette(1);
+    let paths = [
+        "project.json",
+        "color-bible.json",
+        "references/palette-1.json",
+        "references/bank.json",
+        "color-memory.md",
+    ]
+    .map(|name| f.work.join(name));
+    let before = snapshots(&paths);
+    let mut valid: ColorBible = read(&paths[1]);
+    valid.revision = 2;
+    valid.characters[0]
+        .swatches
+        .get_mut("cloth.base")
+        .unwrap()
+        .version += 1;
+    let archive_digest = |b: &ColorBible| {
+        Sha256Digest::from_bytes(&serde_json::to_vec(&(b.revision, &b.characters)).unwrap())
+    };
+    valid.content_sha256 = archive_digest(&valid);
+    let command = |revision| {
+        [
+            "recolor",
+            "--project",
+            f.project_arg(),
+            "--character",
+            "character-1",
+            "--state",
+            "default",
+            "--palette",
+            revision,
+        ]
+    };
+    for (filename, mutation, expected) in [
+        ("99", "none", "VALIDATION"),
+        ("2", "digest", "DIGEST_MISMATCH"),
+        ("2", "missing-evidence", "MISSING_ARTIFACT"),
+        ("2", "provisional", "VALIDATION"),
+    ] {
+        let mut bad = valid.clone();
+        let swatch = bad.characters[0].swatches.get_mut("cloth.base").unwrap();
+        match mutation {
+            "digest" => bad.content_sha256 = Sha256Digest::from_bytes(b"old digest"),
+            "missing-evidence" => {
+                swatch.evidence_ids = vec!["missing-reference".into()];
+                bad.content_sha256 = archive_digest(&bad);
+            }
+            "provisional" => {
+                swatch.status = ReviewStatus::Provisional;
+                bad.content_sha256 = archive_digest(&bad);
+            }
+            _ => (),
+        }
+        let file = f.work.join(format!("references/palette-{filename}.json"));
+        write(&file, &bad);
+        let candidate = fs::read(&file).unwrap();
+        let output = run(f.temp.path(), command(filename));
+        assert!(
+            !output.status.success(),
+            "{mutation} in palette-{filename}.json"
+        );
+        let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(error["code"], expected, "{error}");
+        assert_unchanged(&paths, &before);
+        assert_eq!(fs::read(&file).unwrap(), candidate);
+        fs::remove_file(file).unwrap();
+        assert!(!f.work.join("references/palette-2.json").exists());
+    }
+    write(f.work.join("references/palette-2.json"), &valid);
+    assert_eq!(f.ok(command("2"))["palette_revision"], 2);
+    assert_eq!(read::<ColorBible>(f.work.join("color-bible.json")), valid);
+}

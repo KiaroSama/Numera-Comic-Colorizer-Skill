@@ -235,6 +235,7 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
         }
         Palette::RebindMaterials { file, .. } => {
             let old: ColorBible = read(&path(&root, PALETTE)?)?;
+            old.validate_locked_revision(p.color_bible_rev)?;
             let file = file.unwrap_or(path(&root, "references/palette-proposal.json")?);
             let revised = publish(&p, read(&file)?, None)?;
             let deps: Vec<PaletteDependency> =
@@ -251,6 +252,7 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
             ..
         } => {
             let old: ColorBible = read(&path(&root, PALETTE)?)?;
+            old.validate_locked_revision(p.color_bible_rev)?;
             let staged = from_staged || (file.is_none() && swatch.is_none());
             let (mut proposal, draft) = if staged {
                 let (proposal, draft) = select_staged(&root, &old, &character, &state)?;
@@ -359,7 +361,12 @@ pub(crate) fn recolor(
     let lock = root.lock()?;
     let mut p = load_project_unlocked(&root)?;
     let old: ColorBible = read(&path(&root, PALETTE)?)?;
+    old.validate_locked_revision(p.color_bible_rev)?;
     let new: ColorBible = read(&path(&root, format!("references/palette-{revision}.json"))?)?;
+    new.validate_locked_revision(Some(revision))?;
+    let bank = optional(&path(&root, pending_materials::BANK)?)?.unwrap_or_default();
+    validate_palette_evidence(&p, &new, &bank)?;
+
     let deps: Vec<PaletteDependency> = optional(&path(&root, DEPENDENCIES)?)?.unwrap_or_default();
     let affected = revise_character_palette(&mut p, &old, &new, character, state, &deps)?;
     let (paths, assignments) = palette_paths(&root, &p, &new, Some((character, state)))?;

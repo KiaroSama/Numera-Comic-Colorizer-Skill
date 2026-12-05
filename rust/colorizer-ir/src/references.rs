@@ -64,6 +64,19 @@ pub struct ReferenceRecord {
     pub status: ReviewStatus,
 }
 
+impl ReferenceRecord {
+    /// An unscoped reference may serve several appearances. Explicit restrictions must match.
+    pub fn approves_binding(&self, character: &str, state: &str, part: &str) -> bool {
+        self.status == ReviewStatus::Approved
+            && self
+                .character_id
+                .as_deref()
+                .is_none_or(|id| id == character)
+            && self.state_id.as_deref().is_none_or(|id| id == state)
+            && self.part.as_deref().is_none_or(|id| id == part)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReferenceBankFile {
     pub schema_version: u32,
