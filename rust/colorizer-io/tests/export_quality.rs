@@ -196,3 +196,6 @@ fn verifies_every_quality_and_preserves_originals() {
     assert!(export_preview(&project, &root, &spec).is_err());
     assert!(!spec.path.exists());
 }
+
+#[path = "support/tiff_orientation.rs"]
+mod tiff_orientation;

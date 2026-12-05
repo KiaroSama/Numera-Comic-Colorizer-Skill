@@ -156,16 +156,21 @@ pub fn import_project(
     };
     let _lock = acquire_import_lock(root)?;
     let manifest = work_path(root, "project.json")?;
-    if file_present(&manifest)? {
-        return Err(committed());
-    }
-    if file_present(&work_path(root, "project.intent.json")?)? {
-        // A durable journal intent means all originals were promoted before the interruption.
-        load_project(root)?;
-        return Err(committed());
-    }
     let state = work_path(root, ".import.state.json")?;
     let staging = work_path(root, ".import.stage")?;
+    let published = file_present(&manifest)?;
+    if published || file_present(&work_path(root, "project.intent.json")?)? {
+        let recorded = file_present(&state)?;
+        if recorded || !published {
+            // Complete the durable intent and verify published data before retiring staging.
+            load_project(root)?;
+        }
+        if recorded {
+            validate_import_record(&state)?;
+            finish_import(root, &state, &staging)?;
+        }
+        return Err(committed());
+    }
     recover_staging(root, &state, &staging)?;
     for name in ["originals", "source"] {
         let destination = work_path(root, name)?;
@@ -185,9 +190,7 @@ pub fn import_project(
         || (!file_present(&manifest)? && !file_present(&work_path(root, "project.intent.json")?)?)
     {
         if result.is_ok() {
-            fs::remove_dir_all(&staging)?;
-            fs::remove_file(&state)?;
-            sync_work_dir(root.path())?;
+            finish_import(root, &state, &staging)?;
         } else {
             recover_staging(root, &state, &staging)?;
         }
@@ -404,13 +407,27 @@ fn sync_work_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn validate_import_record(state: &Path) -> ColorizerResult<()> {
+    if read_file(state, IMPORT_STATE.len() as u64)? != IMPORT_STATE {
+        return Err(ColorizerError::Conflict(
+            "unrecognized import staging record".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn finish_import(root: &WorkRoot, state: &Path, staging: &Path) -> ColorizerResult<()> {
+    if file_present(staging)? {
+        fs::remove_dir_all(staging)?;
+    }
+    fs::remove_file(state)?;
+    sync_work_dir(root.path())?;
+    Ok(())
+}
+
 fn recover_staging(root: &WorkRoot, state: &Path, staging: &Path) -> ColorizerResult<()> {
     if file_present(state)? {
-        if read_file(state, IMPORT_STATE.len() as u64)? != IMPORT_STATE {
-            return Err(ColorizerError::Conflict(
-                "unrecognized import staging record".into(),
-            ));
-        }
+        validate_import_record(state)?;
         if file_present(staging)? {
             rollback_stage(root, staging)?;
         }

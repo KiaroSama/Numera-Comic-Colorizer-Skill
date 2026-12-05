@@ -104,6 +104,7 @@ fn open_decoder(bytes: &[u8], max: u64) -> ColorizerResult<(ImageFormat, impl Im
 
 pub(crate) fn decode(bytes: &[u8], max: u64) -> ColorizerResult<Decoded> {
     let (fmt, mut decoder) = open_decoder(bytes, max)?;
+    let mut orientation = None;
     let animated = match fmt {
         ImageFormat::Png => image::codecs::png::PngDecoder::new(Cursor::new(bytes))
             .map_err(image_error)?
@@ -112,9 +113,17 @@ pub(crate) fn decode(bytes: &[u8], max: u64) -> ColorizerResult<Decoded> {
         ImageFormat::WebP => image::codecs::webp::WebPDecoder::new(Cursor::new(bytes))
             .map_err(image_error)?
             .has_animation(),
-        ImageFormat::Tiff => tiff::decoder::Decoder::new(Cursor::new(bytes))
-            .map_err(|e| invalid(format!("TIFF decode: {e}")))?
-            .more_images(),
+        ImageFormat::Tiff => {
+            let bad = |e| invalid(format!("TIFF decode: {e}"));
+            let mut tiff = tiff::decoder::Decoder::new(Cursor::new(bytes)).map_err(bad)?;
+            // TIFF stores Orientation directly in its image directory.
+            orientation = tiff
+                .find_tag_unsigned::<u16>(tiff::tags::Tag::Orientation)
+                .map_err(bad)?
+                .and_then(|tag| u8::try_from(tag).ok())
+                .and_then(Orientation::from_exif);
+            tiff.more_images()
+        }
         _ => false,
     };
     if animated {
@@ -122,11 +131,13 @@ pub(crate) fn decode(bytes: &[u8], max: u64) -> ColorizerResult<Decoded> {
             "animated or multi-image input".into(),
         ));
     }
-    let orientation = decoder
-        .exif_metadata()
-        .map_err(image_error)?
-        .as_deref()
-        .and_then(Orientation::from_exif_chunk);
+    if fmt != ImageFormat::Tiff {
+        orientation = decoder
+            .exif_metadata()
+            .map_err(image_error)?
+            .as_deref()
+            .and_then(Orientation::from_exif_chunk);
+    }
     let icc_policy = if decoder.icc_profile().map_err(image_error)?.is_some() {
         "embedded_profile_not_applied"
     } else {

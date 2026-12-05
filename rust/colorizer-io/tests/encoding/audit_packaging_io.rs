@@ -382,3 +382,73 @@ fn a_live_import_lock_blocks_retries_without_writing_a_project() {
     );
     assert!(!root.path().join("project.json").exists());
 }
+
+#[test]
+fn interrupted_published_import_retires_only_its_staging_and_keeps_the_project() {
+    for (manifest_present, staging_present) in [(true, true), (false, true), (true, false)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = WorkRoot::create(tmp.path().join("work")).unwrap();
+        let input = tmp.path().join("page.png");
+        fs::write(&input, png()).unwrap();
+        let input = InputSpec::SingleImage(input);
+        let project = import_project(&input, &ImportOptions::default(), &root).unwrap();
+        let manifest = root.path().join("project.json");
+        let original_manifest = fs::read_to_string(&manifest).unwrap();
+        let state = root.path().join(".import.state.json");
+        let stage = root.path().join(".import.stage");
+        fs::write(&state, br#"{"version":1,"stage":".import.stage"}"#).unwrap();
+        let files = [
+            &project.pages[0].original_relpath,
+            &project.pages[0].canonical_relpath,
+        ];
+        if staging_present {
+            for file in files {
+                let stored = root.resolve(file).unwrap();
+                let link = stage.join(file.as_str());
+                fs::create_dir_all(link.parent().unwrap()).unwrap();
+                fs::hard_link(stored, link).unwrap();
+            }
+        }
+        if !manifest_present {
+            let digest = colorizer_ir::Sha256Digest::from_bytes(original_manifest.as_bytes());
+            let intent = format!(
+                r#"{{"previous_sha256":null,"next_sha256":"{digest}","next":{original_manifest}}}"#
+            );
+            fs::write(root.path().join("project.intent.json"), intent).unwrap();
+            fs::remove_file(&manifest).unwrap();
+        }
+        for _ in 0..2 {
+            assert!(matches!(
+                import_project(&input, &ImportOptions::default(), &root),
+                Err(ColorizerError::Conflict(ref reason)) if reason.contains("project.json")
+            ));
+            assert!(!state.exists() && !stage.exists());
+            assert_eq!(fs::read_to_string(&manifest).unwrap(), original_manifest);
+            assert_eq!(load_project(&root).unwrap(), project);
+        }
+    }
+}
+
+#[test]
+fn existing_project_preserves_unrecorded_staging_and_invalid_records() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = WorkRoot::create(tmp.path().join("work")).unwrap();
+    let input = tmp.path().join("page.png");
+    fs::write(&input, png()).unwrap();
+    let input = InputSpec::SingleImage(input);
+    let project = import_project(&input, &ImportOptions::default(), &root).unwrap();
+    let stage = root.path().join(".import.stage");
+    let state = root.path().join(".import.state.json");
+    fs::create_dir(&stage).unwrap();
+    let sentinel = stage.join("unrelated.txt");
+    fs::write(&sentinel, b"keep").unwrap();
+    for record in [None, Some(b"unknown record".as_slice())] {
+        if let Some(bytes) = record {
+            fs::write(&state, bytes).unwrap();
+        }
+        assert!(import_project(&input, &ImportOptions::default(), &root).is_err());
+        assert_eq!(fs::read(&sentinel).unwrap(), b"keep");
+        assert_eq!(fs::read(&state).ok().as_deref(), record);
+        assert_eq!(load_project(&root).unwrap(), project);
+    }
+}
