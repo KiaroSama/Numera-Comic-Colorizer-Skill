@@ -2,6 +2,8 @@
 
 Run `status --project <path>` and `resume --project <path>` on the existing project. Read the journal and `work/logs/` to locate the last committed step. Preserve original files, accepted pages, and passing receipts whose evidence has not changed. Resume only missing or invalidated work.
 
+`ready_job_ids` contains requests whose stored route and current project inputs allow a new attempt. Read `blocked_job_reasons` for each blocked ID. Re-prepare obsolete requests after updating the palette or host. Use `reconcile_attempts` to look up an existing attempt by its original job and attempt IDs. The CLI checks the supplied host capabilities again before recording a new intent.
+
 | State | Action |
 | --- | --- |
 | Intent persisted, outcome unknown | Look up the same attempt ID and existing external handle if present. Do not automatically send another submission. If the host cannot settle the outcome, report it and seek a deliberate decision within the remaining budget. |

@@ -15,7 +15,7 @@
       "name": "numera-comic-colorizer",
       "source": "./",
       "description": "Colorize manga, manhwa, manhua, and comics with a source-preserving Rust toolkit. Review six-view cast sheets before coloring, then verify the rendered pages before export.",
-      "version": "1.2.1",
+      "version": "1.2.2",
       "author": {
         "name": "Kiaro Sama",
         "email": "Kiaro.Sama.Dev@gmail.com",

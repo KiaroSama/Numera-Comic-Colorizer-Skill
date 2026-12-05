@@ -95,7 +95,7 @@ pub enum Command {
         project: PathBuf,
         #[arg(long)]
         out: PathBuf,
-        #[arg(long, value_enum)]
+        #[arg(long, value_parser = preview_format_parser())]
         format: Option<Format>,
     },
     Export {
@@ -496,6 +496,16 @@ pub enum Format {
     PngDir,
     Cbz,
     Pdf,
+}
+fn preview_format_parser() -> impl clap::builder::TypedValueParser<Value = Format> {
+    use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
+    // Keep the structured refusal for callers that already supply a delivery format.
+    PossibleValuesParser::new([
+        PossibleValue::new("png-dir"),
+        PossibleValue::new("cbz").hide(true),
+        PossibleValue::new("pdf").hide(true),
+    ])
+    .try_map(|name: String| Format::from_str(&name, false))
 }
 impl From<Format> for colorizer_io::ExportFormat {
     fn from(v: Format) -> Self {

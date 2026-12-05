@@ -49,16 +49,11 @@ pub(crate) fn jobs(action: Jobs) -> ColorizerResult<Value> {
             target_size,
         } => {
             let target_size = target_size.as_deref().map(parse_target_size).transpose()?;
-            let (root, p) = project(&p)?;
             let caps = read(&capabilities)?;
-            let bible = read(&path(&root, "color-bible.json")?)?;
-            let style = read(&path(&root, "style-lock.json")?)?;
-            value(colorizer_host::prepare_jobs_with_target_size(
-                &p,
+            let root = open(&p)?;
+            value(colorizer_host::jobs::prepare_workspace_jobs(
                 &root,
                 &caps,
-                &bible,
-                &style,
                 mode.into(),
                 target_size,
             )?)
@@ -112,7 +107,9 @@ pub(crate) fn recovery(project_path: &Path) -> ColorizerResult<Value> {
     let _lock = root.lock()?;
     let p = load_project_unlocked(&root)?;
     let (jobs, attempts) = history(&root)?;
-    Ok(json!({"project":p,"recovery":reconcile_recovery(&p,&jobs,&attempts)?}))
+    Ok(
+        json!({"project":p,"recovery":colorizer_host::jobs::recover_host_jobs(&root,&p,&jobs,&attempts)?}),
+    )
 }
 
 #[derive(Serialize, Deserialize)]

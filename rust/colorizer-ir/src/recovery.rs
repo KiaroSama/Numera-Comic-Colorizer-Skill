@@ -25,12 +25,25 @@ pub struct RecoveryPlan {
     pub ready_job_ids: Vec<String>,
     #[serde(default)]
     pub blocked_job_ids: Vec<String>,
+    /// Local reasons a prepared request cannot start a fresh attempt.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub blocked_job_reasons: BTreeMap<String, String>,
 }
 
 pub fn reconcile_recovery(
     project: &Project,
     requests: &[RenderJobRequest],
     attempts: &[RenderAttempt],
+) -> ColorizerResult<RecoveryPlan> {
+    reconcile_recovery_with(project, requests, attempts, |_| Ok(()))
+}
+
+/// Check fresh submissions only after classifying completed work and live attempts.
+pub fn reconcile_recovery_with(
+    project: &Project,
+    requests: &[RenderJobRequest],
+    attempts: &[RenderAttempt],
+    mut check_ready: impl FnMut(&RenderJobRequest) -> ColorizerResult<()>,
 ) -> ColorizerResult<RecoveryPlan> {
     let pages: BTreeSet<_> = project.pages.iter().map(|p| &p.page_id).collect();
     let accepted: BTreeSet<_> = project
@@ -46,6 +59,7 @@ pub fn reconcile_recovery(
         reconcile_attempts: Vec::new(),
         ready_job_ids: Vec::new(),
         blocked_job_ids: Vec::new(),
+        blocked_job_reasons: BTreeMap::new(),
     };
     let mut jobs = BTreeMap::new();
     for req in requests {
@@ -91,10 +105,18 @@ pub fn reconcile_recovery(
         }
         let used = u32::try_from(history.len())
             .map_err(|_| ColorizerError::BudgetExhausted("image attempts".into()))?;
-        if used >= request.attempt_budget {
-            plan.blocked_job_ids.push(request.render_job_id.clone());
+        let readiness = if used >= request.attempt_budget {
+            Err(ColorizerError::BudgetExhausted("image attempts".into()))
         } else {
-            plan.ready_job_ids.push(request.render_job_id.clone());
+            check_ready(request)
+        };
+        match readiness {
+            Ok(()) => plan.ready_job_ids.push(request.render_job_id.clone()),
+            Err(error) => {
+                plan.blocked_job_ids.push(request.render_job_id.clone());
+                plan.blocked_job_reasons
+                    .insert(request.render_job_id.clone(), error.to_string());
+            }
         }
     }
     Ok(plan)

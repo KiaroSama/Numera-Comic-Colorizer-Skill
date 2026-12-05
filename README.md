@@ -123,7 +123,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Status failed.' }
 | `qa check`, `qa review-pack`, `qa verify-review`, `qa package` | Check pixels and review receipts, or reopen an export for verification. |
 | `qa repair`, `repair plan`, `repair reopen --page <ID>` | Plan repairs for failed regions or explicitly reopen a reviewed page for fresh composition. `qa check` records a round after validating the new render. |
 | `recolor` | Update only the work affected by a character-state palette revision. |
-| `preview` | Save an explicitly unfinished preview. |
+| `preview` | Save an explicitly unfinished PNG preview folder. |
 | `export` | Write a page folder, CBZ, or raster PDF after QA passes. Select compression with `--quality`. |
 | `batch plan`, `batch merge`, `batch status` | Coordinate and reconcile batch shards. |
 | `resume` | Recover committed state and reconcile pending work. |
@@ -146,7 +146,7 @@ For large pages, give `masks revise --override <file>` a JSON manifest with `wid
 
 For fixed-size host output, pass `jobs prepare --target-size <WIDTHxHEIGHT>` if you know the preset in advance. The host can also provide a verified `UniformScalePad` mapping in the result's optional `declared_transform` field. Registration allows at most a `1.01` ratio between the two scales to account for pixel rounding. It maps the proposal back to `(page.width, page.height)` without resizing the source. The CLI quarantines undeclared size mismatches and nonuniform distortions beyond that tolerance.
 
-Before `export`, run `qa check --fail-on-defects` and `qa verify-review`. Strict QA writes the complete page report and exits unsuccessfully if any page fails. Plain `qa check` provides the report for repair planning. Run `qa package` on the exported container to verify delivery. Treat previews as unfinished.
+Before `export`, run `qa check --fail-on-defects` and `qa verify-review`. Strict QA writes the complete page report and exits unsuccessfully if any page fails. After recomposing a page, run QA again before planning repairs. The planner verifies current evidence using the saved QA policy. Plain `qa check` provides the report for repair planning. Run `qa package` on the exported container to verify delivery. Treat previews as unfinished.
 
 ```text
 export --project <path> --out <path> [--format png-dir|cbz|pdf] [--quality very-low|low|medium|high|lossless]

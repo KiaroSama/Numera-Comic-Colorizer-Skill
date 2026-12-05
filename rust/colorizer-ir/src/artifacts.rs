@@ -26,6 +26,8 @@ struct Intent {
     schema_version: u32,
     directory: String,
     files: Vec<Snapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_attempt: Option<PageId>,
     #[serde(default)]
     masks: Vec<MaskRevision>,
 }
@@ -104,6 +106,18 @@ fn sync_accepted(root: &WorkRoot, intent: &Intent) -> ColorizerResult<()> {
         sync_directory(&parent)?;
     }
     Ok(())
+}
+
+impl Intent {
+    fn allows(&self, path: &RelativeWorkPath, existed: bool) -> bool {
+        if let Some(id) = &self.host_attempt {
+            return matches!(
+                path.as_str(),
+                "project.json" | "project.intent.json" | "host-capabilities.json"
+            ) || path.as_str() == format!("jobs/{id}.attempts.json");
+        }
+        transaction_path(path, existed)
+    }
 }
 
 fn transaction_path(path: &RelativeWorkPath, existed: bool) -> bool {
@@ -187,6 +201,7 @@ pub(crate) fn recover(root: &WorkRoot) -> ColorizerResult<()> {
         || !intent.directory.starts_with(PREFIX)
         || intent.directory.contains(['/', '\\'])
         || intent.files.is_empty()
+        || (intent.host_attempt.is_some() && (intent.files.len() != 4 || !intent.masks.is_empty()))
     {
         return Err(ColorizerError::Validation(
             "invalid artifact transaction".into(),
@@ -194,7 +209,7 @@ pub(crate) fn recover(root: &WorkRoot) -> ColorizerResult<()> {
     }
     // Validate every backup before restoring any accepted artifact.
     for (index, snapshot) in intent.files.iter().enumerate() {
-        if !transaction_path(&snapshot.path, snapshot.sha256.is_some())
+        if !intent.allows(&snapshot.path, snapshot.sha256.is_some())
             || !seen.insert(snapshot.path.as_str())
         {
             return Err(ColorizerError::Validation(
@@ -272,7 +287,7 @@ pub fn with_artifact_transaction<T>(
     paths: &[RelativeWorkPath],
     action: impl FnOnce() -> ColorizerResult<T>,
 ) -> ColorizerResult<T> {
-    transaction(root, lock, paths, &[], action)
+    transaction(root, lock, paths, &[], None, action)
 }
 
 /// Also remove unpublished generated mask files when an operation is rolled back.
@@ -284,7 +299,22 @@ pub fn with_mask_artifact_transaction<T>(
     revisions: &[(PageId, u64)],
     action: impl FnOnce() -> ColorizerResult<T>,
 ) -> ColorizerResult<T> {
-    transaction(root, lock, paths, revisions, action)
+    transaction(root, lock, paths, revisions, None, action)
+}
+
+/// Only a reservation may update the observation and its single validated job history together.
+pub fn with_host_attempt_transaction<T>(
+    root: &WorkRoot,
+    lock: &WorkspaceLock,
+    job_id: &str,
+    action: impl FnOnce() -> ColorizerResult<T>,
+) -> ColorizerResult<T> {
+    let id = PageId::new(job_id)?;
+    let paths = [
+        RelativeWorkPath::new("host-capabilities.json")?,
+        RelativeWorkPath::new(format!("jobs/{id}.attempts.json"))?,
+    ];
+    transaction(root, lock, &paths, &[], Some(id), action)
 }
 
 fn transaction<T>(
@@ -292,6 +322,7 @@ fn transaction<T>(
     lock: &WorkspaceLock,
     paths: &[RelativeWorkPath],
     revisions: &[(PageId, u64)],
+    host_attempt: Option<PageId>,
     action: impl FnOnce() -> ColorizerResult<T>,
 ) -> ColorizerResult<T> {
     root.validate_lock(lock)?;
@@ -320,6 +351,7 @@ fn transaction<T>(
         schema_version: 1,
         directory,
         files: Vec::new(),
+        host_attempt,
         masks: Vec::new(),
     };
     for (page_id, revision) in revisions {
@@ -340,7 +372,7 @@ fn transaction<T>(
     for (index, relative) in paths.into_iter().enumerate() {
         let path = root.resolve(&relative)?;
         let metadata = fs::metadata(&path);
-        if !transaction_path(&relative, metadata.is_ok()) {
+        if !intent.allows(&relative, metadata.is_ok()) {
             return Err(ColorizerError::InvalidPath(
                 "transaction cannot replace immutable source or control files".into(),
             ));
@@ -407,6 +439,36 @@ fn transaction<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_reservation_restores_exactly_its_observation_and_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = WorkRoot::create(temp.path()).unwrap();
+        let lock = root.lock().unwrap();
+        let observation = root.named("host-capabilities.json").unwrap();
+        let history = root.named("jobs/test-job.attempts.json").unwrap();
+        let other = root.named("jobs/another-job.attempts.json").unwrap();
+        fs::write(&observation, b"prior host").unwrap();
+        fs::write(&other, b"other receipt").unwrap();
+        for prior in [None, Some(b"prior receipt".as_slice())] {
+            if let Some(bytes) = prior {
+                fs::write(&history, bytes).unwrap();
+            }
+            let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _: ColorizerResult<()> =
+                    with_host_attempt_transaction(&root, &lock, "test-job", || {
+                        fs::write(&observation, b"new host")?;
+                        fs::write(&history, b"new receipt")?;
+                        panic!("interrupted before commit");
+                    });
+            }));
+            assert!(interrupted.is_err());
+            recover(&root).unwrap();
+            assert_eq!(fs::read(&observation).unwrap(), b"prior host");
+            assert_eq!(fs::read(&history).ok().as_deref(), prior);
+            assert_eq!(fs::read(&other).unwrap(), b"other receipt");
+        }
+    }
 
     #[test]
     fn interrupted_transaction_restores_existing_files_and_removes_new_files() {
