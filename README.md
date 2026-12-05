@@ -146,7 +146,7 @@ For large pages, give `masks revise --override <file>` a JSON manifest with `wid
 
 For fixed-size host output, pass `jobs prepare --target-size <WIDTHxHEIGHT>` if you know the preset in advance. The host can also provide a verified `UniformScalePad` mapping in the result's optional `declared_transform` field. Registration allows at most a `1.01` ratio between the two scales to account for pixel rounding. It maps the proposal back to `(page.width, page.height)` without resizing the source. The CLI quarantines undeclared size mismatches and nonuniform distortions beyond that tolerance.
 
-Before `export`, run `qa check --fail-on-defects` and `qa verify-review`. Strict QA writes the complete page report and exits unsuccessfully if any page fails. Plain `qa check` provides the report for repair planning. Run `qa package` on the exported container to verify delivery. Treat previews as unfinished.
+Before `export`, run `qa check --fail-on-defects` and `qa verify-review`. Strict QA writes the complete page report and exits unsuccessfully if any page fails. After recomposing a page, run QA again before planning repairs. The planner verifies current evidence using the saved QA policy. Plain `qa check` provides the report for repair planning. Run `qa package` on the exported container to verify delivery. Treat previews as unfinished.
 
 ```text
 export --project <path> --out <path> [--format png-dir|cbz|pdf] [--quality very-low|low|medium|high|lossless]

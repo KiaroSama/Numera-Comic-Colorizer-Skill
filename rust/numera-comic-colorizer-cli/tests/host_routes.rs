@@ -561,3 +561,80 @@ fn later_immutable_conflict_preserves_the_host_batch_and_allows_retry() {
         );
     }
 }
+
+#[test]
+fn non_executable_routes_and_invalid_observations_never_reserve_an_attempt() {
+    let f = Flow::new(1);
+    f.lock_palette(1);
+    bind_palette_reference(&f);
+    f.build_masks(1);
+    capabilities(&f, "supported", Some(1));
+    let caps_path = f.temp.path().join("capabilities.json");
+    let good: Value = read(&caps_path);
+    let executable = prepare(&f).remove(0);
+    let begin = |id: &str| {
+        run(
+            f.temp.path(),
+            [
+                "jobs",
+                "begin-attempt",
+                "--project",
+                f.project_arg(),
+                "--job",
+                id,
+                "--capabilities",
+                "capabilities.json",
+            ],
+        )
+    };
+    let snapshot = f.work.join("host-capabilities.json");
+    let original_snapshot = std::fs::read(&snapshot).ok();
+    for (field, value) in [
+        ("max_references", json!(0)),
+        ("max_references", Value::Null),
+        ("source_edit", json!("unknown")),
+        ("original_retrieval", json!("unknown")),
+        ("original_retrieval", json!("unsupported")),
+    ] {
+        let mut caps = good.clone();
+        caps[field] = value;
+        write(&caps_path, &caps);
+        assert_eq!(plan(&f)["route"], "awaiting_host_render");
+        let job = prepare(&f).remove(0);
+        let id = &job.render_job_id;
+        let recovery = &f.ok(["resume", "--project", f.project_arg()])["recovery"];
+        assert!(
+            recovery["blocked_job_ids"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(id))
+        );
+        assert!(!begin(id).status.success());
+        assert!(!f.work.join(format!("jobs/{id}.attempts.json")).exists());
+        assert_eq!(std::fs::read(&snapshot).ok(), original_snapshot);
+    }
+    for (field, value) in [
+        ("tool_identity", " "),
+        ("schema_evidence", " "),
+        ("observed_utc", "2026-11-28T00:00:00"),
+        ("observed_utc", "yesterdayZ"),
+    ] {
+        let mut caps = good.clone();
+        caps[field] = json!(value);
+        write(&caps_path, &caps);
+        assert!(!begin(&executable.render_job_id).status.success());
+        assert!(
+            !f.work
+                .join(format!("jobs/{}.attempts.json", executable.render_job_id))
+                .exists()
+        );
+        assert_eq!(std::fs::read(&snapshot).ok(), original_snapshot);
+    }
+    write(&caps_path, &good);
+    assert!(begin(&executable.render_job_id).status.success());
+    let next = f.ok(["status", "--project", f.project_arg()]);
+    assert_eq!(
+        next["recovery"]["reconcile_attempts"][0]["render_job_id"],
+        executable.render_job_id
+    );
+}

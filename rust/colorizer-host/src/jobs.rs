@@ -564,17 +564,11 @@ pub(crate) fn stale_job_context(
     })
 }
 
-pub(crate) fn validate_attempt_route(
-    root: &WorkRoot,
-    job: &RenderJobRequest,
-    caps: &HostCapabilities,
-) -> ColorizerResult<()> {
-    let route = select_capability_route(caps, job.mode, attachment_count(&job.references))?;
+fn prepared_route(root: &WorkRoot, job: &RenderJobRequest) -> ColorizerResult<RouteSelection> {
     let job_id = &job.render_job_id;
     let prompt: PromptPack = read_json(&path(root, format!("jobs/{job_id}.prompt.json"))?)?;
     let has_materials = job.region_mappings.iter().any(|m| !m.materials.is_empty());
-    if (has_materials && build_prompt_pack(job, route)? != prompt)
-        || route != prompt.route
+    if (has_materials && build_prompt_pack(job, prompt.route)? != prompt)
         || prompt.prompt != job.prompt_text
         || prompt.forbidden_changes != job.forbidden_changes
     {
@@ -582,7 +576,28 @@ pub(crate) fn validate_attempt_route(
             "host route changed; prepare a new job".into(),
         ));
     }
+    Ok(prompt.route)
+}
+
+fn check_host_route(
+    job: &RenderJobRequest,
+    caps: &HostCapabilities,
+    prepared: RouteSelection,
+) -> ColorizerResult<()> {
+    if select_capability_route(caps, job.mode, attachment_count(&job.references))? != prepared {
+        return Err(ColorizerError::Conflict(
+            "host route changed; prepare a new job".into(),
+        ));
+    }
     Ok(())
+}
+
+pub(crate) fn validate_attempt_route(
+    root: &WorkRoot,
+    job: &RenderJobRequest,
+    caps: &HostCapabilities,
+) -> ColorizerResult<()> {
+    check_host_route(job, caps, prepared_route(root, job)?)
 }
 
 fn validate_submission_materials(
@@ -707,26 +722,55 @@ fn validate_submission_materials(
     Ok(())
 }
 
+/// Check the saved request under the caller's workspace lock, without reserving an attempt.
+fn submission_route(
+    root: &WorkRoot,
+    project: &Project,
+    job: &RenderJobRequest,
+) -> ColorizerResult<RouteSelection> {
+    validate_job_inputs(root, project, job)?;
+    if let Some((_, error)) = stale_job_context(project, job) {
+        return Err(error);
+    }
+    validate_submission_materials(root, project, job)?;
+    let route = prepared_route(root, job)?;
+    if route == RouteSelection::AwaitingHostRender {
+        return Err(ColorizerError::Conflict(
+            "job is waiting for a capable host; prepare a new job before submission".into(),
+        ));
+    }
+    Ok(route)
+}
+
+/// Reconcile historical attempts, then check whether each unused or retryable request can still run.
+/// The caller holds the lock used to read the project, requests and receipts.
+pub fn recover_host_jobs(
+    root: &WorkRoot,
+    project: &Project,
+    jobs: &[RenderJobRequest],
+    attempts: &[RenderAttempt],
+) -> ColorizerResult<RecoveryPlan> {
+    reconcile_recovery_with(project, jobs, attempts, |job| {
+        submission_route(root, project, job).map(|_| ())
+    })
+}
+
 pub fn begin_attempt(
     root: &WorkRoot,
     job_id: &str,
     caps: &HostCapabilities,
 ) -> ColorizerResult<RenderAttempt> {
-    let _lock = root.lock()?;
+    let lock = root.lock()?;
     let project = load_project_unlocked(root)?;
     let job = read_request(root, job_id)?;
-    validate_job_inputs(root, &project, &job)?;
-    if let Some((_, error)) = stale_job_context(&project, &job) {
-        return Err(error);
-    }
-    validate_submission_materials(root, &project, &job)?;
+    let route = submission_route(root, &project, &job)?;
     if caps.original_retrieval != CapabilitySupport::Supported {
         return Err(ColorizerError::Conflict(
             "prove original artifact retrieval before beginning a host attempt".into(),
         ));
     }
     let mut history = read_history(root, &job)?;
-    validate_attempt_route(root, &job, caps)?;
+    check_host_route(&job, caps, route)?;
     let attempt = RenderAttempt::begin(
         &job,
         format!("attempt-{:04}", history.len() + 1),
@@ -735,7 +779,11 @@ pub fn begin_attempt(
         &history,
     )?;
     history.push(attempt.clone());
-    write_json(&path(root, "host-capabilities.json")?, caps, true)?;
-    write_json(&history_path(root, job_id)?, &history, true)?;
-    Ok(attempt)
+    let observation = json_bytes(caps)?;
+    let receipts = json_bytes(&history)?;
+    with_host_attempt_transaction(root, &lock, job_id, || {
+        write_bytes(&path(root, "host-capabilities.json")?, &observation, true)?;
+        write_bytes(&history_path(root, job_id)?, &receipts, true)?;
+        Ok(attempt)
+    })
 }

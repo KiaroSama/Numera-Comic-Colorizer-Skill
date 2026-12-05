@@ -19,7 +19,7 @@ pub fn select_capability_route(
         && caps
             .max_references
             .is_none_or(|limit| ref_count > limit as usize)
-        || caps.original_retrieval == Unsupported
+        || caps.original_retrieval != Supported
     {
         return Ok(AwaitingHostRender);
     }

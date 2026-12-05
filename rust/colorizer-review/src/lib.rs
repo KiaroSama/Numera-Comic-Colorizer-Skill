@@ -20,4 +20,4 @@ pub use ledger::{
 };
 pub use pack::{ReviewItem, ReviewPack, build_review_pack};
 pub use policy::{DefectPolicy, QaPolicy, QaThresholds, Threshold};
-pub use qa::check_page;
+pub use qa::{check_page, check_page_for_review, current_repair_report};

@@ -57,7 +57,7 @@ pub(crate) fn atomic_json(path: &Path, value: &impl Serialize) -> ColorizerResul
     atomic_write(path, &serde_json::to_vec_pretty(value)?)
 }
 
-/// Keep region artifacts readable by both the CLI and the review loader. Pretty
+/// Keep review artifacts readable by both the CLI and the review loader. Pretty
 /// encoding is preferred, but a page with many small regions can exhaust the
 /// metadata budget on indentation alone.
 pub(crate) fn write_bounded_json(path: &Path, value: &impl Serialize) -> ColorizerResult<()> {
@@ -89,7 +89,7 @@ pub(crate) fn write_bounded_json(path: &Path, value: &impl Serialize) -> Coloriz
         if let Err(error) = serde_json::to_writer(&mut output, value) {
             if output.full {
                 return Err(ColorizerError::BudgetExhausted(
-                    "region evidence exceeds 16 MiB".into(),
+                    "review metadata exceeds 16 MiB".into(),
                 ));
             }
             return Err(error.into());

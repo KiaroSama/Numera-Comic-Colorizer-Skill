@@ -454,3 +454,35 @@ fn repair_prompt_only_names_the_failed_region_and_evidence() {
         .is_err()
     );
 }
+
+#[test]
+fn oversized_next_receipt_preserves_snapshot_and_attempt_history() {
+    let mut ex = Exchange::new();
+    ex.status(ResultOutcome::Failed);
+    ex.caps.schema_evidence = "e".repeat(9 << 20);
+    let id = &ex.job.render_job_id;
+    let second = begin_attempt(&ex.root, id, &ex.caps).unwrap();
+    let mut closed = ex.result.clone();
+    closed.attempt_id = second.attempt_id;
+    closed.outcome = ResultOutcome::Failed;
+    closed.artifacts.clear();
+    ingest_result(&ex.root, &closed).unwrap();
+    let snapshot = ex.root.path().join("host-capabilities.json");
+    let history = ex.root.path().join(format!("jobs/{id}.attempts.json"));
+    let prior = [
+        Sha256Digest::from_file(&snapshot).unwrap(),
+        Sha256Digest::from_file(&history).unwrap(),
+    ];
+    ex.caps.tool_identity = "second observation".into();
+    assert!(matches!(
+        begin_attempt(&ex.root, id, &ex.caps),
+        Err(ColorizerError::BudgetExhausted(_))
+    ));
+    assert_eq!(
+        [
+            Sha256Digest::from_file(snapshot).unwrap(),
+            Sha256Digest::from_file(history).unwrap()
+        ],
+        prior
+    );
+}
