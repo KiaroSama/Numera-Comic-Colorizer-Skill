@@ -518,7 +518,7 @@ impl StagedFiles {
                     for member in fs::read_dir(&path)? {
                         let member = member?;
                         let known = member.file_name().to_str().is_some_and(|n| {
-                            n == metadata::NAME
+                            (!legacy && n == metadata::NAME)
                                 || (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
                         });
                         if !known || !member.file_type()?.is_file() {
