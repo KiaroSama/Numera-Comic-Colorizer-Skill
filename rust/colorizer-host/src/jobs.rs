@@ -46,7 +46,7 @@ pub fn prepare_jobs_with_target_size(
             "job requires the current locked palette and style".into(),
         ));
     }
-    validate_locked_palette(project, color_bible)?;
+    color_bible.validate_locked_revision(project.color_bible_rev)?;
     if let Some(cast) = &approved_cast {
         cast.validate_palette(color_bible)?;
     }
@@ -168,7 +168,7 @@ pub fn planned_attachment_count(
     bible: &ColorBible,
 ) -> ColorizerResult<usize> {
     project.validate()?;
-    validate_locked_palette(project, bible)?;
+    bible.validate_locked_revision(project.color_bible_rev)?;
     let mut cache = EvidenceCache::default();
     let mut max = 0;
     for page in pages_needing_jobs(project) {
@@ -191,24 +191,6 @@ pub fn select_palette_route(
     select_capability_route(caps, mode, count)
 }
 
-fn validate_locked_palette(project: &Project, bible: &ColorBible) -> ColorizerResult<()> {
-    if bible.schema_version != SCHEMA_VERSION
-        || !bible.locked
-        || bible.revision == 0
-        || project.color_bible_rev != Some(bible.revision)
-    {
-        return Err(ColorizerError::Validation(
-            "job requires the current locked palette".into(),
-        ));
-    }
-    let digest =
-        Sha256Digest::from_bytes(&serde_json::to_vec(&(bible.revision, &bible.characters))?);
-    if digest != bible.content_sha256 {
-        return Err(ColorizerError::DigestMismatch("color bible".into()));
-    }
-    Ok(())
-}
-
 fn input_bindings(
     root: &WorkRoot,
     bible: &ColorBible,
@@ -216,7 +198,7 @@ fn input_bindings(
     cache: &mut EvidenceCache,
 ) -> ColorizerResult<(Vec<JobReferenceInput>, Vec<RegionColorMapping>)> {
     let current = crate::current_regions::CurrentRegions::load(root, page, bible)?;
-    let mut required = BTreeSet::new();
+    let mut required = BTreeMap::<_, BTreeSet<_>>::new();
     let mut mappings = BTreeMap::new();
     let mut masks = None;
     let mut labels_sha256 = None;
@@ -285,8 +267,13 @@ fn input_bindings(
                 }
                 mapping.selected_material_ref_id = Some(material.ref_id.clone());
             }
-            required.insert(anchor.reference_id.as_str());
-            required.extend(swatch.evidence_ids.iter().map(String::as_str));
+            for id in std::iter::once(&anchor.reference_id).chain(&swatch.evidence_ids) {
+                required.entry(id.as_str()).or_default().insert((
+                    character.character_id.as_str(),
+                    character.state_id.as_str(),
+                    swatch.key.as_str(),
+                ));
+            }
             if let Some(old) = mappings.insert(mapping.region_id.clone(), mapping.clone())
                 && old != mapping
             {
@@ -312,10 +299,14 @@ fn input_bindings(
             cache.bank = Some(records);
         }
         let records = cache.bank.as_ref().expect("loaded bank");
-        for id in required {
+        for (id, bindings) in required {
             let r = records
                 .get(id)
-                .filter(|r| r.status == ReviewStatus::Approved)
+                .filter(|r| {
+                    bindings
+                        .iter()
+                        .all(|&(c, s, p)| r.approves_binding(c, s, p))
+                })
                 .ok_or_else(|| {
                     ColorizerError::MissingArtifact("approved palette evidence".into())
                 })?;
@@ -585,24 +576,28 @@ pub(crate) fn validate_attempt_route(
     Ok(())
 }
 
-fn validate_submission_materials(
+fn validate_submission_bindings(
     root: &WorkRoot,
     project: &Project,
     job: &RenderJobRequest,
 ) -> ColorizerResult<()> {
-    let has_material_inputs = job
-        .region_mappings
-        .iter()
-        .any(|mapping| !mapping.materials.is_empty() || mapping.target.is_some())
-        || job
-            .references
+    let has_bound_inputs = !job.references.is_empty() || !job.region_mappings.is_empty();
+    let Some(bible) = optional_json::<ColorBible>(&path(root, "color-bible.json")?)? else {
+        // The crate API also accepts a legacy in-memory palette with no persisted archive.
+        let needs_palette = job
+            .region_mappings
             .iter()
-            .any(|reference| reference.role == "character_material_patch");
-    let Some(bible) = optional_json(&path(root, "color-bible.json")?)? else {
-        return if has_material_inputs
+            .any(|m| !m.materials.is_empty() || m.target.is_some())
+            || job
+                .references
+                .iter()
+                .any(|r| r.role == "character_material_patch")
             || project.cast_scope_active
             || job.cast_approval_sha256.is_some()
-        {
+            || has_bound_inputs
+                && path(root, format!("references/palette-{}.json", job.palette_rev))?
+                    .try_exists()?;
+        return if needs_palette {
             Err(ColorizerError::MissingArtifact(
                 "current locked palette".into(),
             ))
@@ -610,8 +605,8 @@ fn validate_submission_materials(
             Ok(())
         };
     };
-    validate_locked_palette(project, &bible)?;
-    if !has_material_inputs
+    bible.validate_locked_revision(project.color_bible_rev)?;
+    if !has_bound_inputs
         && !bible
             .characters
             .iter()
@@ -620,7 +615,7 @@ fn validate_submission_materials(
                 anchor
                     .scope
                     .as_ref()
-                    .is_some_and(|scope| scope.page_id == job.page_id)
+                    .is_none_or(|scope| scope.page_id == job.page_id)
             })
     {
         return Ok(());
@@ -633,19 +628,18 @@ fn validate_submission_materials(
     let (references, current) = input_bindings(root, &bible, page, &mut EvidenceCache::default())?;
     let mut required: BTreeMap<_, _> = current
         .iter()
-        .filter(|mapping| !mapping.materials.is_empty())
         .map(|mapping| (&mapping.region_id, mapping))
         .collect();
     for mapping in &job.region_mappings {
         let Some(approved) = required.remove(&mapping.region_id) else {
-            if mapping.materials.is_empty() {
-                continue;
-            }
             return Err(ColorizerError::Conflict(format!(
                 "selected material differs from the approved region {}; prepare a new job",
                 mapping.region_id
             )));
         };
+        if mapping.materials.is_empty() && mapping == approved {
+            continue;
+        }
         if mapping.materials.is_empty() {
             return Err(ColorizerError::Conflict(format!(
                 "job is missing the approved material for region {}; prepare a new job",
@@ -688,20 +682,18 @@ fn validate_submission_materials(
             "job is missing the approved material for region {region}; prepare a new job"
         )));
     }
-    let actual_patches: BTreeMap<_, _> = job
+    let actual_refs: BTreeMap<_, _> = job
         .references
         .iter()
-        .filter(|reference| reference.role == "character_material_patch")
         .map(|reference| (&reference.ref_id, reference))
         .collect();
-    let approved_patches: BTreeMap<_, _> = references
+    let approved_refs: BTreeMap<_, _> = references
         .iter()
-        .filter(|reference| reference.role == "character_material_patch")
         .map(|reference| (&reference.ref_id, reference))
         .collect();
-    if actual_patches != approved_patches {
+    if actual_refs != approved_refs {
         return Err(ColorizerError::Conflict(
-            "material attachments differ from the approved regions; prepare a new job".into(),
+            "reference attachments differ from the approved regions; prepare a new job".into(),
         ));
     }
     Ok(())
@@ -719,7 +711,7 @@ pub fn begin_attempt(
     if let Some((_, error)) = stale_job_context(&project, &job) {
         return Err(error);
     }
-    validate_submission_materials(root, &project, &job)?;
+    validate_submission_bindings(root, &project, &job)?;
     if caps.original_retrieval != CapabilitySupport::Supported {
         return Err(ColorizerError::Conflict(
             "prove original artifact retrieval before beginning a host attempt".into(),
