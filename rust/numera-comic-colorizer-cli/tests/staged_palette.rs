@@ -227,7 +227,17 @@ fn staged_approval_preserves_the_other_appearance_and_explicit_file_contract() {
             cwd,
             ["masks", "hints", "--project", "Book", "--page", "p00001"],
         );
-        assert_eq!(hints["hints"].as_array().unwrap().len(), 3);
+        assert_eq!(hints["palette_rev"], 3);
+        let colors: Vec<_> = hints["hints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hint| (&hint["region_id"], &hint["srgb"]))
+            .collect();
+        assert_eq!(
+            serde_json::to_value(colors).unwrap(),
+            json!([[1, [160, 55, 50]], [2, [45, 65, 164]], [3, [50, 154, 60]]])
+        );
         let stored: colorizer_ir::ColorBible = read(work.join("references/palette-3.json"));
         let reported: colorizer_ir::ColorBible =
             serde_json::from_value(final_palette["palette"].clone()).unwrap();

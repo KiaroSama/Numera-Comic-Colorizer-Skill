@@ -130,11 +130,25 @@ fn staged_appearances_can_be_approved_individually_after_the_first_lock() {
         );
     };
     let mut ambiguous = original.clone();
-    let extra = ambiguous["characters"][0].clone();
+    let extra = original["characters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["character_id"] == "ren" && row["state_id"] == "summer")
+        .unwrap()
+        .clone();
     ambiguous["characters"].as_array_mut().unwrap().push(extra);
     restage(&ambiguous);
     let ambiguous_state = state_snapshot();
-    assert!(!select("mira", "winter").status.success());
+    let rejected = select("ren", "summer");
+    assert!(!rejected.status.success());
+    let diagnostic: Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .contains("duplicate appearance in staged palette")
+    );
     assert_eq!(state_snapshot(), ambiguous_state);
 
     // A failing assignment after in-memory promotion must retain the entire reviewable draft.
