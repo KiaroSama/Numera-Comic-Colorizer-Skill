@@ -40,7 +40,7 @@ Use `lossless` when the recipient needs exact decoded pixels. `qa package` detec
 
 ## Archives and allocation limits
 
-Tests cover malformed CBR rejection and byte-exact import from real RAR4 store and WinRAR 7.23 RAR5 archives. The Rust reader does not call `unrar`. Import rejects incomplete chapters with unsupported page files by default. An OS file lock protects import, and the next import can recover abandoned staging.
+Tests cover malformed CBR rejection and byte-exact import from real RAR4 store and WinRAR 7.23 RAR5 archives. The Rust reader does not call `unrar`. Import rejects incomplete chapters with unsupported page files by default. An OS file lock protects import. A retry removes promoted hard links from an interrupted import and keeps independently created destination files, even when their bytes match. After publication it retires verified staging links while preserving the committed pages. If recovery reports an unexpected staging entry, move your own files out of the staging directory and retry.
 
 CBZ export keeps only the [ten supported `ComicInfo.xml` fields](compatibility.md#supported-formats), then regenerates `PageCount` and `BlackAndWhite=No`. Unsupported fields such as `Publisher` and XML comments do not survive export.
 
