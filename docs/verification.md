@@ -14,7 +14,7 @@ The initial round-08 native run recorded subprocess timeouts in the Windows x64 
 
 The workspace uses lopdf 0.48.0. Its PDF real objects accept f64, while the project's saved geometry retains f32 precision. The PDF tests include a finite source value above the representable f32 range and require import to reject it. [Upstream release](https://github.com/J-F-Liu/lopdf/releases/tag/v0.48.0)
 
-The GPU backend uses wgpu 30.0.2. Version 31 removes the enabled `parking_lot` feature and changes the queue submission API used by the backend. A major upgrade needs updated GPU code and fresh physical parity evidence. [wgpu 31 changes](https://github.com/gfx-rs/wgpu/blob/v31.0.0/CHANGELOG.md)
+The v1.2.1 release used wgpu 30.0.2. The wgpu 31.0.1 candidate removes the obsolete `parking_lot` feature and waits for the specific native queue submission that produced each tile. A queue that fails to start the submission returns a backend error before readback. The `native_queue_reads_back_each_submitted_tile` test checks two tiles through the native WGSL pipeline and can run on software Vulkan. A release with the new backend requires fresh physical GPU parity evidence on its integration commit. [wgpu release](https://github.com/gfx-rs/wgpu/releases/tag/v31.0.1) · [Queue submission contract](https://docs.rs/wgpu/31.0.1/wgpu/struct.Queue.html#method.submit)
 
 ## Character correspondence verification
 

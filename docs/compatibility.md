@@ -15,7 +15,7 @@ The source workspace pins Rust `1.100.1` and uses edition `2024` with Cargo reso
 
 ## Compute backends
 
-The workspace locks `wgpu` at `30.0.2` and enables DX12 and Vulkan. `--device auto` prefers an available hardware GPU and reports why it falls back to CPU. A software adapter does not count as hardware acceleration. `--device gpu` fails if the program cannot initialize a hardware adapter; `--device cpu` selects the CPU path without probing for a GPU. The 512 MiB default covers GPU dispatch tiles. CPU composition uses a separate 32 MiB default scratch budget for horizontal strips. See [performance](performance.md) for buffer sizes and [known limitations](known-limitations.md) for untested hardware.
+The workspace locks `wgpu` at `31.0.1` and enables DX12 and Vulkan. `--device auto` prefers an available hardware GPU and reports why it falls back to CPU. A software adapter does not count as hardware acceleration. `--device gpu` fails if the program cannot initialize a hardware adapter; `--device cpu` selects the CPU path without probing for a GPU. The 512 MiB default covers GPU dispatch tiles. CPU composition uses a separate 32 MiB default scratch budget for horizontal strips. See [performance](performance.md) for buffer sizes and [known limitations](known-limitations.md) for untested hardware.
 
 ## Supported formats
 
