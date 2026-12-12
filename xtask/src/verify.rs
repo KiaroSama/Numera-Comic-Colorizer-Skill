@@ -8,13 +8,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) const MANIFESTS: [&str; 5] = [
+pub(crate) const MANIFESTS: [&str; 12] = [
     "plugin.json",
     ".claude-plugin/plugin.json",
     ".codex-plugin/plugin.json",
     ".cursor-plugin/plugin.json",
     ".antigravity-plugin/plugin.json",
+    ".copilot-plugin/plugin.json",
+    ".devin-plugin/plugin.json",
+    ".hermes-plugin/plugin.yaml",
+    ".kimi-plugin/plugin.json",
+    ".muse-plugin/plugin.json",
+    "gemini-extension.json",
+    "package.json",
 ];
+const MUSE_MARKET: &str = ".muse-plugin/marketplace.json";
 pub(crate) const MARKET: &str = ".agents/plugins/marketplace.json";
 const CLAUDE_MARKET: &str = ".claude-plugin/marketplace.json";
 pub(crate) const INVENTORY: &str = "install/skill-files.txt";
@@ -65,7 +73,14 @@ pub(crate) fn inventory(root: &Path) -> Result<Vec<String>> {
     }
     let mut expected: BTreeSet<String> = MANIFESTS
         .into_iter()
-        .chain([MARKET, CLAUDE_MARKET])
+        .chain([
+            MARKET,
+            CLAUDE_MARKET,
+            MUSE_MARKET,
+            ".hermes-plugin/__init__.py",
+            ".opencode/v1.js",
+            "index.js",
+        ])
         .map(str::to_owned)
         .collect();
     for base in ["commands", "skills"] {
@@ -141,11 +156,30 @@ pub(crate) fn plugins(root: &Path) -> Result<()> {
                     SKILL_FILES.map(|path| format!("./{}", path.trim_end_matches("SKILL.md")));
                 doc["skills"] == json!(expected)
             }
-            ".codex-plugin/plugin.json" | ".cursor-plugin/plugin.json" => {
-                doc["skills"] == "./skills/"
+            ".codex-plugin/plugin.json"
+            | ".cursor-plugin/plugin.json"
+            | ".copilot-plugin/plugin.json"
+            | ".kimi-plugin/plugin.json" => doc["skills"] == "./skills/",
+            ".antigravity-plugin/plugin.json"
+            | ".devin-plugin/plugin.json"
+            | "gemini-extension.json" => doc.get("skills").is_none(),
+            ".hermes-plugin/plugin.yaml" => local(root, ".hermes-plugin/__init__.py")?.is_file(),
+            ".muse-plugin/plugin.json" => {
+                let entries = SKILL_FILES.map(|path| {
+                    let id = path.split('/').nth(1).expect("static skill path");
+                    json!({"id": id, "path": path})
+                });
+                doc["schemaVersion"] == 1
+                    && doc["compat"]["manifestDir"] == ".muse-plugin"
+                    && doc["capabilities"]["skills"] == json!(entries)
             }
-            // Antigravity discovers skills under the conventional directory.
-            ".antigravity-plugin/plugin.json" => doc.get("skills").is_none(),
+            "package.json" => {
+                doc["type"] == "module"
+                    && doc["main"] == "./index.js"
+                    && doc["pi"]["skills"] == json!(["./skills"])
+                    && local(root, "index.js")?.is_file()
+                    && local(root, ".opencode/v1.js")?.is_file()
+            }
             _ => false,
         };
         if !finds_both_skills {
@@ -190,6 +224,17 @@ pub(crate) fn plugins(root: &Path) -> Result<()> {
         || plugin["version"] != version
     {
         return Err(format!("invalid Claude Code marketplace manifest: {CLAUDE_MARKET}").into());
+    }
+    let market: Value = read_json(&local(root, MUSE_MARKET)?)?;
+    let entries = market["plugins"]
+        .as_array()
+        .ok_or("invalid Muse marketplace")?;
+    if entries.len() != 1
+        || entries[0]["name"] != "numera-comic-colorizer"
+        || entries[0]["source"] != "./"
+        || entries[0]["version"] != version
+    {
+        return Err(format!("invalid Muse marketplace manifest: {MUSE_MARKET}").into());
     }
     for name in inventory(root)? {
         if name.ends_with("references/host-image-tools.md") {
@@ -408,12 +453,13 @@ pub(crate) fn run(root: &Path, json_output: bool) -> Result<()> {
     }
     if json_output {
         emit(
-            &json!({"verified":true,"plugin_manifests":5,"schemas":schema_count,"rust_files":source_files}),
+            &json!({"verified":true,"plugin_manifests":MANIFESTS.len(),"schemas":schema_count,"rust_files":source_files}),
             None,
         )?;
     } else {
         println!(
-            "Verified five plugin manifests, {schema_count} schemas, exchange files, policy, signing metadata, dependencies, and {source_files} Rust files."
+            "Verified {} plugin manifests, {schema_count} schemas, exchange files, policy, signing metadata, dependencies, and {source_files} Rust files.",
+            MANIFESTS.len()
         );
     }
     Ok(())

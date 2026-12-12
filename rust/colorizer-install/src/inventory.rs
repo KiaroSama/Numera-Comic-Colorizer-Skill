@@ -12,14 +12,9 @@ use crate::{
 };
 
 const INVENTORY: &str = "install/skill-files.txt";
-const AGENT_MARKETPLACE: &str = ".agents/plugins/marketplace.json";
-const CLAUDE_MARKETPLACE: &str = ".claude-plugin/marketplace.json";
-const FORMATS: [PluginFormat; 5] = [
-    PluginFormat::AgentPlugins,
-    PluginFormat::ClaudeCode,
-    PluginFormat::Codex,
-    PluginFormat::Cursor,
-    PluginFormat::Antigravity,
+const SKILL_FILES: [&str; 2] = [
+    "skills/numera-comic-colorizer/SKILL.md",
+    "skills/numera-comic-colorizer-character-sheets/SKILL.md",
 ];
 const MAX_METADATA_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -233,7 +228,7 @@ pub(crate) fn inventory(
     let mut paths = if let Some(paths) = explicit {
         paths.to_vec()
     } else if format == PluginFormat::PortableBinary {
-        vec![format.manifest().to_owned()]
+        vec![format.entry_points()[0].to_owned()]
     } else {
         let file = checked(root, INVENTORY, false)?
             .ok_or(InstallError::Invalid("install/skill-files.txt is missing"))?;
@@ -245,21 +240,29 @@ pub(crate) fn inventory(
             .map(str::to_owned)
             .collect();
         unique_paths(paths.iter().map(String::as_str))?;
-        if !paths.iter().any(|path| path == format.manifest()) {
+        let entries = format.entry_points();
+        // Older packages may omit marketplace indexes and use a different skill name.
+        let legacy = format.includes_commands();
+        let required = if legacy { &entries[..1] } else { entries };
+        if required
+            .iter()
+            .any(|entry| !paths.iter().any(|p| p == entry))
+            || (!legacy
+                && SKILL_FILES
+                    .iter()
+                    .any(|skill| !paths.iter().any(|p| p == skill)))
+        {
             return Err(InstallError::Invalid(
-                "the requested plugin manifest is absent from the asset list",
+                "the asset list is missing a required host file or skill",
             ));
         }
         paths.retain(|path| {
-            if path.eq_ignore_ascii_case(AGENT_MARKETPLACE) {
-                return format == PluginFormat::AgentPlugins;
-            }
-            if path.eq_ignore_ascii_case(CLAUDE_MARKETPLACE) {
-                return format == PluginFormat::ClaudeCode;
-            }
-            !FORMATS
-                .iter()
-                .any(|item| item != &format && path.eq_ignore_ascii_case(item.manifest()))
+            entries.contains(&path.as_str())
+                || (format.includes_commands() && path.starts_with("commands/"))
+                || (legacy && path.starts_with("skills/"))
+                || SKILL_FILES
+                    .iter()
+                    .any(|skill| path.starts_with(skill.trim_end_matches("SKILL.md")))
         });
         paths
     };
@@ -273,6 +276,11 @@ pub(crate) fn inventory(
         .map(|relpath| {
             let path = checked(root, &relpath, false)?
                 .ok_or_else(|| InstallError::Changed(root.join(&relpath)))?;
+            let relpath = if explicit.is_none() {
+                format.destination(&relpath).to_owned()
+            } else {
+                relpath
+            };
             Ok(OwnedFileRecord {
                 relpath,
                 sha256: digest_file(&path)?,

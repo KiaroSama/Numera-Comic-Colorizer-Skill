@@ -1,6 +1,6 @@
 # Numera Comic Colorizer Skill specification
 
-Numera Comic Colorizer Skill (`numera-comic-colorizer` / `numera-comic-colorizer.exe`) is a pure Rust colorization toolkit for manga, manhwa, manhua, and comics, delivered as an agent skill in five plugin distributions (`plugin.json`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `.cursor-plugin/plugin.json`, `.antigravity-plugin/plugin.json`) with marketplace indexes in `.agents/plugins/marketplace.json` and `.claude-plugin/marketplace.json`. The [installation instructions](../README.md#install) list the Claude Code marketplace commands.
+Numera Comic Colorizer Skill (`numera-comic-colorizer` / `numera-comic-colorizer.exe`) is a pure Rust colorization toolkit for manga, manhwa, manhua, and comics. The [host installation guide](plugin-installation.md) covers the two shared skills, host manifests and marketplace indexes.
 
 - Repository: `https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill`
 - License: `GPL-3.0-or-later`
@@ -13,9 +13,9 @@ Numera Comic Colorizer Skill (`numera-comic-colorizer` / `numera-comic-colorizer
 
 | ID | Requirement | Primary crates and assets |
 | --- | --- | --- |
-| R01 | Pure Rust runtime and maintenance tooling with zero Python, Node.js, OpenCV, local diffusion, or C-codec runtime dependencies | Workspace root, `xtask` |
+| R01 | Keep Python, Node.js, OpenCV, local diffusion and C codecs out of the Rust CLI and installer. Hermes and OpenCode load their own registration modules | Workspace root, `xtask` |
 | R02 | Selective Revayat Rust module reuse with recorded provenance and retained attribution | `docs/upstream-provenance.md`, `LICENSE` |
-| R03 | Five synchronized plugin distributions sharing one canonical skill source | Five manifests, both marketplace indexes, `skills/numera-comic-colorizer/` |
+| R03 | Fourteen installation layouts share the two skills | Twelve manifests, three marketplace indexes, `install/skill-files.txt` |
 | R04 | Six-stage, seven-role logical workflow (1, 2, 3, 4, 5a, 5b, 6) and default worker policy | `skills/numera-comic-colorizer/references/`, `colorizer-ir` |
 | R05 | Detect and prioritize user locks and local colored pages or covers before external search | `colorizer-io`, `colorizer-vision`, `colorizer-ir` |
 | R06 | Bounded external anime and web reference ingestion with source provenance and conflict tracking | `colorizer-ir`, `references/reference-research.md` |
@@ -124,7 +124,7 @@ Live evaluation reports `local_export` separately from `host_ingestion`. Host in
 | A32 | Attempt or repair limit reached | Report the blocker without looping or marking the work complete. |
 | A33 | Folder, CBZ, and PDF round trips with spreads and natural page sorting | Reopen the delivery and verify page count, order, dimensions, and decoding. Require exact pixels for lossless export and bounded RGB fidelity for JPEG export. |
 | A34 | Windows, WSL, or remote paths contain spaces or Unicode | Transfer artifacts to the correct local environment and report paths that cannot be used. |
-| A35 | Install the five plugin packages with Revayat Comic present | Use distinct package identity and assets. Leave Revayat Comic files untouched. |
+| A35 | Exercise all fourteen skill layouts with Revayat Comic present | Use distinct package identity and assets. Leave Revayat Comic files untouched. |
 | A36 | Core workflow runs with networking disabled and no MCP server | Complete the workflow using a valid local fixture exchange. |
 | A37 | Already-colored page or unrelated palette edit | Skip unnecessary recoloring and image-tool calls. |
 | A38 | Protection mask covers artwork that still needs color | Report insufficient coverage and block acceptance. |

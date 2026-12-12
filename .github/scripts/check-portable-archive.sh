@@ -30,6 +30,31 @@ else
 fi
 cli="./portable/bin/$binary"
 fixture=./portable/examples/character-correspondence
+log INFO "Installing and removing both skills through every host format."
+for host in agent-plugins claude-code codex cursor antigravity copilot devin hermes kimi muse gemini pi opencode skills-only; do
+    dest="hosts/$host"
+    mkdir -p "$dest/skills/other"
+    printf 'untouched' > "$dest/skills/other/SKILL.md"
+    "$cli" --json install --source portable --target "$dest" --format "$host" >/dev/null
+    "$cli" --json update --source portable --target "$dest" --format "$host" >/dev/null
+    for skill in numera-comic-colorizer numera-comic-colorizer-character-sheets; do
+        cmp "portable/skills/$skill/SKILL.md" "$dest/skills/$skill/SKILL.md"
+    done
+    case "$host" in
+        hermes) cmp portable/.hermes-plugin/__init__.py "$dest/__init__.py" ;;
+        copilot) cmp portable/.copilot-plugin/plugin.json "$dest/plugin.json" ;;
+        opencode) cmp portable/.opencode/v1.js "$dest/.opencode/v1.js" ;;
+        skills-only) test ! -e "$dest/commands" ;;
+    esac
+    "$cli" --json uninstall --target "$dest" >/dev/null
+    test "$(cat "$dest/skills/other/SKILL.md")" = untouched
+    test "$(find "$dest" -type f | wc -l)" -eq 1
+done
+log INFO "Replaying the shipped host result in a clean copy of the bundled workspace."
+cp -R ./portable/examples/host-exchange HostExchange
+"$cli" --json jobs ingest --project HostExchange --result HostExchange/outcome_unknown.json | jq -e '.kind == "state_updated"' >/dev/null
+"$cli" --json jobs ingest --project HostExchange --result HostExchange/result.json | jq -e '.kind == "candidate_ready"' >/dev/null
+test -s HostExchange/work/logs/run.jsonl
 log DEBUG "Running legacy import and cast status with the extracted CLI."
 "$cli" --json import ./portable/examples/host-exchange/work/originals/page.png --out Legacy | jq -e '(.pages | length) == 1' >/dev/null
 "$cli" --json cast status --project Legacy/work | jq -e '.status == "legacy" and .packet_sha256 == null' >/dev/null

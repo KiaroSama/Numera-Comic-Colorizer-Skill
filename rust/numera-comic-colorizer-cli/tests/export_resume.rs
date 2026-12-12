@@ -12,6 +12,17 @@ use support::{read, run};
 
 #[test]
 fn preview_is_marked_and_only_reviewed_pages_can_be_exported() {
+    let cwd = tempfile::tempdir().unwrap();
+    let preview_help = run(cwd.path(), ["preview", "--help"]);
+    let export_help = run(cwd.path(), ["export", "--help"]);
+    assert!(preview_help.status.success() && export_help.status.success());
+    let preview_help = String::from_utf8(preview_help.stdout).unwrap();
+    let export_help = String::from_utf8(export_help.stdout).unwrap();
+    assert!(preview_help.contains("png-dir"));
+    for format in ["cbz", "pdf"] {
+        assert!(!preview_help.contains(format));
+        assert!(export_help.contains(format));
+    }
     let f = Flow::new(1);
     let p = f.project_arg();
     f.ok([
@@ -32,11 +43,35 @@ fn preview_is_marked_and_only_reviewed_pages_can_be_exported() {
             ["preview", "--project", p, "--out", out, "--format", fmt],
         );
         assert!(!refused.status.success());
+        let error: Value = serde_json::from_slice(&refused.stdout).unwrap();
+        assert_eq!(error["code"], "UNSUPPORTED_INPUT");
         assert!(!f.temp.path().join(out).exists());
     }
     f.lock_palette(1);
     f.build_masks(1);
     f.compose();
+
+    // An unused host request can wait while the independently composed local page is reviewed.
+    let mut observation: Value = serde_json::from_str(include_str!(
+        "../../../examples/host-exchange/work/host-capabilities.json"
+    ))
+    .unwrap();
+    observation["source_edit"] = serde_json::json!("unknown");
+    let capabilities = "waiting-host.json";
+    write(f.temp.path().join(capabilities), &observation);
+    let waiting = f.ok([
+        "jobs",
+        "prepare",
+        "--project",
+        p,
+        "--capabilities",
+        capabilities,
+        "--mode",
+        "smooth-field",
+    ]);
+    let id = waiting[0]["render_job_id"].as_str().unwrap();
+    let prompt: Value = read(f.work.join(format!("jobs/{id}.prompt.json")));
+    assert_eq!(prompt["route"], "awaiting_host_render");
     let refused = run(
         f.temp.path(),
         [

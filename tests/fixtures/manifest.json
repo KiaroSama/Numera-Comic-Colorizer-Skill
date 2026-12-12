@@ -181,7 +181,7 @@
     },
     {
       "id": "A35",
-      "scenario": "Five plugin packages installed with Revayat present",
+      "scenario": "All skill layouts installed with Revayat present",
       "expected": "Correct identity/assets; Revayat files untouched"
     },
     {

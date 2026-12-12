@@ -134,10 +134,9 @@ pub(crate) fn qa(action: Qa) -> ColorizerResult<Value> {
         }
         Qa::ReviewPack { project: p, page } => {
             let (root, p) = project(&p)?;
-            let policy = QaPolicy::builtin()?;
             let mut packs = Vec::new();
             for page in pages(&p, page.as_deref())? {
-                let report = check_page(&p, &root, &page.page_id, &policy)?;
+                let report = colorizer_review::check_page_for_review(&p, &root, &page.page_id)?;
                 packs.push(build_review_pack(&p, &root, &page.page_id, &report)?);
             }
             value(packs)
@@ -251,14 +250,10 @@ pub(crate) fn repair(project_path: &Path) -> ColorizerResult<Value> {
     with_artifact_transaction(&root, &lock, &paths, || {
         let mut plans = Vec::new();
         for page in &p.pages {
-            let Some(report) =
-                optional::<QaReport>(&path(&root, format!("review/{}.qa.json", page.page_id))?)?
+            let Some(report) = colorizer_review::current_repair_report(&p, &root, page, &lock)?
             else {
                 continue;
             };
-            if report.page_id != page.page_id {
-                return Err(invalid("QA report does not match its repair page"));
-            }
             let file = repair_rounds_file(&page.page_id);
             let prior = optional::<RepairRounds>(&path(&root, &file)?)?;
             let mut rounds = prior.unwrap_or_default();

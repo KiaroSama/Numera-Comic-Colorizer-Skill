@@ -10,143 +10,8 @@ fn attachment_count(refs: &[JobReferenceInput]) -> usize {
         .len()
 }
 
-pub fn prepare_jobs(
-    project: &Project,
-    root: &WorkRoot,
-    caps: &HostCapabilities,
-    color_bible: &ColorBible,
-    style_lock: &StyleLock,
-    mode: ColorMode,
-) -> ColorizerResult<Vec<RenderJobRequest>> {
-    prepare_jobs_with_target_size(project, root, caps, color_bible, style_lock, mode, None)
-}
-
-pub fn prepare_jobs_with_target_size(
-    project: &Project,
-    root: &WorkRoot,
-    caps: &HostCapabilities,
-    color_bible: &ColorBible,
-    style_lock: &StyleLock,
-    mode: ColorMode,
-    target_size: Option<(u32, u32)>,
-) -> ColorizerResult<Vec<RenderJobRequest>> {
-    project.validate()?;
-    if project.status == ProjectStatus::Completed {
-        return Ok(Vec::new());
-    }
-    let lock = root.lock()?;
-    let mut pages = pages_needing_jobs(project).peekable();
-    if pages.peek().is_none() {
-        return Ok(Vec::new());
-    }
-    let approved_cast = colorizer_ir::cast::approved_cast(root, project)?;
-    style_lock.validate()?;
-    if project.style_lock_rev != Some(style_lock.revision) {
-        return Err(ColorizerError::Validation(
-            "job requires the current locked palette and style".into(),
-        ));
-    }
-    validate_locked_palette(project, color_bible)?;
-    if let Some(cast) = &approved_cast {
-        cast.validate_palette(color_bible)?;
-    }
-    let mut evidence = EvidenceCache::default();
-    let mut prepared = Vec::new();
-    let mut missing = Vec::new();
-    for page in pages {
-        let (references, mut region_mappings) =
-            input_bindings(root, color_bible, page, &mut evidence)?;
-        if let Some(cast) = &approved_cast {
-            validate_mapping_appearances(cast, &region_mappings)?;
-        }
-        let route = select_capability_route(caps, mode, attachment_count(&references))?;
-        if route == RouteSelection::PaletteOnlyFallback {
-            for mapping in &mut region_mappings {
-                mapping.target = None;
-            }
-        }
-        if Sha256Digest::from_file(root.resolve(&page.canonical_relpath)?)? != page.canonical_sha256
-        {
-            return Err(ColorizerError::DigestMismatch("canonical source".into()));
-        }
-        let [w, h] = [page.width, page.height];
-        let (dw, dh) = target_size.unwrap_or((w, h));
-        let mask_rev = page
-            .mask_rev
-            .filter(|rev| *rev != 0)
-            .ok_or_else(|| ColorizerError::MissingArtifact("current page mask".into()))?;
-        let mut job = RenderJobRequest {
-            schema_version: SCHEMA_VERSION,
-            render_job_id: "job".into(),
-            page_id: page.page_id.clone(),
-            crop_rect: [0, 0, w, h],
-            source_sha256: page.canonical_sha256.clone(),
-            source_dims: [w, h],
-            transform: CoordinateTransform::uniform_scale_pad(w, h, dw, dh)?,
-            mode,
-            references,
-            mask_rev,
-            region_mappings,
-            palette_rev: color_bible.revision,
-            style_rev: style_lock.revision,
-            scene_rev: project.scene_context_rev.unwrap_or(0),
-            cast_approval_sha256: approved_cast
-                .as_ref()
-                .map(|cast| cast.packet_sha256().clone()),
-            expected_role: if route == RouteSelection::PaletteOnlyFallback {
-                ArtifactRole::PaletteSheet
-            } else {
-                ArtifactRole::ColorProposal
-            },
-            prompt_text: String::new(),
-            forbidden_changes: Vec::new(),
-            attempt_budget: DEFAULT_MAX_IMAGE_ATTEMPTS,
-        };
-        let PromptPack {
-            prompt,
-            forbidden_changes,
-            ..
-        } = build_prompt_pack(&job, route)?;
-        job.prompt_text = prompt;
-        job.forbidden_changes = forbidden_changes;
-        let id = Sha256Digest::from_bytes(&serde_json::to_vec(&(
-            &project.project_id,
-            &job,
-            &color_bible.content_sha256,
-            &style_lock.content_sha256,
-        ))?);
-        job.render_job_id = format!("job-{id}");
-        job.validate()?;
-        let request = RelativeWorkPath::new(format!("jobs/{}.json", job.render_job_id))?;
-        let prompt = RelativeWorkPath::new(format!("jobs/{}.prompt.json", job.render_job_id))?;
-        for destination in [&request, &prompt] {
-            if !root.resolve(destination)?.try_exists()? {
-                missing.push(destination.clone());
-            }
-        }
-        prepared.push((job, route, request, prompt));
-    }
-
-    let publish = || {
-        let mut jobs = Vec::with_capacity(prepared.len());
-        for (job, route, request_path, prompt_path) in prepared {
-            let prompt = PromptPack {
-                route,
-                prompt: job.prompt_text.clone(),
-                forbidden_changes: job.forbidden_changes.clone(),
-            };
-            write_json(&root.resolve(&prompt_path)?, &prompt, false)?;
-            write_json(&root.resolve(&request_path)?, &job, false)?;
-            jobs.push(job);
-        }
-        Ok(jobs)
-    };
-    if missing.is_empty() {
-        publish()
-    } else {
-        with_artifact_transaction(root, &lock, &missing, publish)
-    }
-}
+mod prepare;
+pub use prepare::{prepare_jobs, prepare_jobs_with_target_size, prepare_workspace_jobs};
 
 fn pages_needing_jobs(project: &Project) -> impl Iterator<Item = &Page> {
     project.pages.iter().filter(move |page| {
@@ -168,7 +33,7 @@ pub fn planned_attachment_count(
     bible: &ColorBible,
 ) -> ColorizerResult<usize> {
     project.validate()?;
-    validate_locked_palette(project, bible)?;
+    bible.validate_locked_revision(project.color_bible_rev)?;
     let mut cache = EvidenceCache::default();
     let mut max = 0;
     for page in pages_needing_jobs(project) {
@@ -191,24 +56,6 @@ pub fn select_palette_route(
     select_capability_route(caps, mode, count)
 }
 
-fn validate_locked_palette(project: &Project, bible: &ColorBible) -> ColorizerResult<()> {
-    if bible.schema_version != SCHEMA_VERSION
-        || !bible.locked
-        || bible.revision == 0
-        || project.color_bible_rev != Some(bible.revision)
-    {
-        return Err(ColorizerError::Validation(
-            "job requires the current locked palette".into(),
-        ));
-    }
-    let digest =
-        Sha256Digest::from_bytes(&serde_json::to_vec(&(bible.revision, &bible.characters))?);
-    if digest != bible.content_sha256 {
-        return Err(ColorizerError::DigestMismatch("color bible".into()));
-    }
-    Ok(())
-}
-
 fn input_bindings(
     root: &WorkRoot,
     bible: &ColorBible,
@@ -216,7 +63,7 @@ fn input_bindings(
     cache: &mut EvidenceCache,
 ) -> ColorizerResult<(Vec<JobReferenceInput>, Vec<RegionColorMapping>)> {
     let current = crate::current_regions::CurrentRegions::load(root, page, bible)?;
-    let mut required = BTreeSet::new();
+    let mut required = BTreeMap::<_, BTreeSet<_>>::new();
     let mut mappings = BTreeMap::new();
     let mut masks = None;
     let mut labels_sha256 = None;
@@ -285,8 +132,13 @@ fn input_bindings(
                 }
                 mapping.selected_material_ref_id = Some(material.ref_id.clone());
             }
-            required.insert(anchor.reference_id.as_str());
-            required.extend(swatch.evidence_ids.iter().map(String::as_str));
+            for id in std::iter::once(&anchor.reference_id).chain(&swatch.evidence_ids) {
+                required.entry(id.as_str()).or_default().insert((
+                    character.character_id.as_str(),
+                    character.state_id.as_str(),
+                    swatch.key.as_str(),
+                ));
+            }
             if let Some(old) = mappings.insert(mapping.region_id.clone(), mapping.clone())
                 && old != mapping
             {
@@ -312,10 +164,14 @@ fn input_bindings(
             cache.bank = Some(records);
         }
         let records = cache.bank.as_ref().expect("loaded bank");
-        for id in required {
+        for (id, bindings) in required {
             let r = records
                 .get(id)
-                .filter(|r| r.status == ReviewStatus::Approved)
+                .filter(|r| {
+                    bindings
+                        .iter()
+                        .all(|&(c, s, p)| r.approves_binding(c, s, p))
+                })
                 .ok_or_else(|| {
                     ColorizerError::MissingArtifact("approved palette evidence".into())
                 })?;
@@ -564,17 +420,11 @@ pub(crate) fn stale_job_context(
     })
 }
 
-pub(crate) fn validate_attempt_route(
-    root: &WorkRoot,
-    job: &RenderJobRequest,
-    caps: &HostCapabilities,
-) -> ColorizerResult<()> {
-    let route = select_capability_route(caps, job.mode, attachment_count(&job.references))?;
+fn prepared_route(root: &WorkRoot, job: &RenderJobRequest) -> ColorizerResult<RouteSelection> {
     let job_id = &job.render_job_id;
     let prompt: PromptPack = read_json(&path(root, format!("jobs/{job_id}.prompt.json"))?)?;
     let has_materials = job.region_mappings.iter().any(|m| !m.materials.is_empty());
-    if (has_materials && build_prompt_pack(job, route)? != prompt)
-        || route != prompt.route
+    if (has_materials && build_prompt_pack(job, prompt.route)? != prompt)
         || prompt.prompt != job.prompt_text
         || prompt.forbidden_changes != job.forbidden_changes
     {
@@ -582,27 +432,52 @@ pub(crate) fn validate_attempt_route(
             "host route changed; prepare a new job".into(),
         ));
     }
+    Ok(prompt.route)
+}
+
+fn check_host_route(
+    job: &RenderJobRequest,
+    caps: &HostCapabilities,
+    prepared: RouteSelection,
+) -> ColorizerResult<()> {
+    if select_capability_route(caps, job.mode, attachment_count(&job.references))? != prepared {
+        return Err(ColorizerError::Conflict(
+            "host route changed; prepare a new job".into(),
+        ));
+    }
     Ok(())
 }
 
-fn validate_submission_materials(
+pub(crate) fn validate_attempt_route(
+    root: &WorkRoot,
+    job: &RenderJobRequest,
+    caps: &HostCapabilities,
+) -> ColorizerResult<()> {
+    check_host_route(job, caps, prepared_route(root, job)?)
+}
+
+fn validate_submission_bindings(
     root: &WorkRoot,
     project: &Project,
     job: &RenderJobRequest,
 ) -> ColorizerResult<()> {
-    let has_material_inputs = job
-        .region_mappings
-        .iter()
-        .any(|mapping| !mapping.materials.is_empty() || mapping.target.is_some())
-        || job
-            .references
+    let has_bound_inputs = !job.references.is_empty() || !job.region_mappings.is_empty();
+    let Some(bible) = optional_json::<ColorBible>(&path(root, "color-bible.json")?)? else {
+        // The crate API also accepts a legacy in-memory palette with no persisted archive.
+        let needs_palette = job
+            .region_mappings
             .iter()
-            .any(|reference| reference.role == "character_material_patch");
-    let Some(bible) = optional_json(&path(root, "color-bible.json")?)? else {
-        return if has_material_inputs
+            .any(|m| !m.materials.is_empty() || m.target.is_some())
+            || job
+                .references
+                .iter()
+                .any(|r| r.role == "character_material_patch")
             || project.cast_scope_active
             || job.cast_approval_sha256.is_some()
-        {
+            || has_bound_inputs
+                && path(root, format!("references/palette-{}.json", job.palette_rev))?
+                    .try_exists()?;
+        return if needs_palette {
             Err(ColorizerError::MissingArtifact(
                 "current locked palette".into(),
             ))
@@ -610,8 +485,8 @@ fn validate_submission_materials(
             Ok(())
         };
     };
-    validate_locked_palette(project, &bible)?;
-    if !has_material_inputs
+    bible.validate_locked_revision(project.color_bible_rev)?;
+    if !has_bound_inputs
         && !bible
             .characters
             .iter()
@@ -620,7 +495,7 @@ fn validate_submission_materials(
                 anchor
                     .scope
                     .as_ref()
-                    .is_some_and(|scope| scope.page_id == job.page_id)
+                    .is_none_or(|scope| scope.page_id == job.page_id)
             })
     {
         return Ok(());
@@ -633,19 +508,18 @@ fn validate_submission_materials(
     let (references, current) = input_bindings(root, &bible, page, &mut EvidenceCache::default())?;
     let mut required: BTreeMap<_, _> = current
         .iter()
-        .filter(|mapping| !mapping.materials.is_empty())
         .map(|mapping| (&mapping.region_id, mapping))
         .collect();
     for mapping in &job.region_mappings {
         let Some(approved) = required.remove(&mapping.region_id) else {
-            if mapping.materials.is_empty() {
-                continue;
-            }
             return Err(ColorizerError::Conflict(format!(
                 "selected material differs from the approved region {}; prepare a new job",
                 mapping.region_id
             )));
         };
+        if mapping.materials.is_empty() && mapping == approved {
+            continue;
+        }
         if mapping.materials.is_empty() {
             return Err(ColorizerError::Conflict(format!(
                 "job is missing the approved material for region {}; prepare a new job",
@@ -688,23 +562,54 @@ fn validate_submission_materials(
             "job is missing the approved material for region {region}; prepare a new job"
         )));
     }
-    let actual_patches: BTreeMap<_, _> = job
+    let actual_refs: BTreeMap<_, _> = job
         .references
         .iter()
-        .filter(|reference| reference.role == "character_material_patch")
         .map(|reference| (&reference.ref_id, reference))
         .collect();
-    let approved_patches: BTreeMap<_, _> = references
+    let approved_refs: BTreeMap<_, _> = references
         .iter()
-        .filter(|reference| reference.role == "character_material_patch")
         .map(|reference| (&reference.ref_id, reference))
         .collect();
-    if actual_patches != approved_patches {
+    if actual_refs != approved_refs {
         return Err(ColorizerError::Conflict(
-            "material attachments differ from the approved regions; prepare a new job".into(),
+            "reference attachments differ from the approved regions; prepare a new job".into(),
         ));
     }
     Ok(())
+}
+
+/// Check the saved request under the caller's workspace lock, without reserving an attempt.
+fn submission_route(
+    root: &WorkRoot,
+    project: &Project,
+    job: &RenderJobRequest,
+) -> ColorizerResult<RouteSelection> {
+    validate_job_inputs(root, project, job)?;
+    if let Some((_, error)) = stale_job_context(project, job) {
+        return Err(error);
+    }
+    validate_submission_bindings(root, project, job)?;
+    let route = prepared_route(root, job)?;
+    if route == RouteSelection::AwaitingHostRender {
+        return Err(ColorizerError::Conflict(
+            "job is waiting for a capable host; prepare a new job before submission".into(),
+        ));
+    }
+    Ok(route)
+}
+
+/// Reconcile historical attempts, then check whether each unused or retryable request can still run.
+/// The caller holds the lock used to read the project, requests and receipts.
+pub fn recover_host_jobs(
+    root: &WorkRoot,
+    project: &Project,
+    jobs: &[RenderJobRequest],
+    attempts: &[RenderAttempt],
+) -> ColorizerResult<RecoveryPlan> {
+    reconcile_recovery_with(project, jobs, attempts, |job| {
+        submission_route(root, project, job).map(|_| ())
+    })
 }
 
 pub fn begin_attempt(
@@ -712,21 +617,17 @@ pub fn begin_attempt(
     job_id: &str,
     caps: &HostCapabilities,
 ) -> ColorizerResult<RenderAttempt> {
-    let _lock = root.lock()?;
+    let lock = root.lock()?;
     let project = load_project_unlocked(root)?;
     let job = read_request(root, job_id)?;
-    validate_job_inputs(root, &project, &job)?;
-    if let Some((_, error)) = stale_job_context(&project, &job) {
-        return Err(error);
-    }
-    validate_submission_materials(root, &project, &job)?;
+    let route = submission_route(root, &project, &job)?;
     if caps.original_retrieval != CapabilitySupport::Supported {
         return Err(ColorizerError::Conflict(
             "prove original artifact retrieval before beginning a host attempt".into(),
         ));
     }
     let mut history = read_history(root, &job)?;
-    validate_attempt_route(root, &job, caps)?;
+    check_host_route(&job, caps, route)?;
     let attempt = RenderAttempt::begin(
         &job,
         format!("attempt-{:04}", history.len() + 1),
@@ -735,7 +636,11 @@ pub fn begin_attempt(
         &history,
     )?;
     history.push(attempt.clone());
-    write_json(&path(root, "host-capabilities.json")?, caps, true)?;
-    write_json(&history_path(root, job_id)?, &history, true)?;
-    Ok(attempt)
+    let observation = json_bytes(caps)?;
+    let receipts = json_bytes(&history)?;
+    with_host_attempt_transaction(root, &lock, job_id, || {
+        write_bytes(&path(root, "host-capabilities.json")?, &observation, true)?;
+        write_bytes(&history_path(root, job_id)?, &receipts, true)?;
+        Ok(attempt)
+    })
 }

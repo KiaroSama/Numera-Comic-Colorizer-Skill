@@ -1,0 +1,88 @@
+use super::{Flow, capabilities, support};
+use std::{
+    fs::{self, OpenOptions},
+    io::Write,
+    process::Command,
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
+
+#[test]
+fn palette_can_advance_while_prepare_waits_for_an_external_observation() {
+    let f = Flow::new(1);
+    f.lock_palette(1);
+    f.build_masks(1);
+    capabilities(&f, "supported", Some(2));
+    let dir = f.temp.path();
+    let pipe = dir.join("observation.pipe");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let project = f.project_arg();
+    let output = thread::scope(|scope| {
+        let prepare = scope.spawn(|| {
+            support::run(
+                dir,
+                [
+                    "jobs",
+                    "prepare",
+                    "--project",
+                    project,
+                    "--capabilities",
+                    "observation.pipe",
+                    "--mode",
+                    "smooth-field",
+                ],
+            )
+        });
+        // A writer can open the pipe only after the CLI has reached the external observation.
+        let (writer, ready) = mpsc::channel();
+        let writer_path = &pipe;
+        scope.spawn(move || {
+            let _ = writer.send(OpenOptions::new().write(true).open(writer_path));
+        });
+        let mut observation = ready
+            .recv_timeout(Duration::from_secs(12))
+            .unwrap_or_else(|error| {
+                let _ = OpenOptions::new().read(true).write(true).open(&pipe);
+                panic!("jobs prepare did not open its capability stream: {error}");
+            })
+            .unwrap();
+        let revised = f.ok([
+            "palette",
+            "revise",
+            "--project",
+            project,
+            "--character",
+            "character-1",
+            "--state",
+            "default",
+            "--swatch",
+            "cloth.base=0099AA",
+        ]);
+        assert_eq!(revised["palette"]["revision"], 2);
+        observation
+            .write_all(&fs::read(dir.join("capabilities.json")).unwrap())
+            .unwrap();
+        drop(observation);
+        prepare.join().unwrap()
+    });
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let jobs: Vec<colorizer_ir::RenderJobRequest> = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].palette_rev, 2);
+    let status = f.ok(["status", "--project", project]);
+    assert_eq!(
+        status["recovery"]["ready_job_ids"],
+        serde_json::json!([jobs[0].render_job_id])
+    );
+}

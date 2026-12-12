@@ -74,6 +74,7 @@ pub(crate) fn run(
             "docs/known-limitations.md",
             "docs/paired-edition-guides.md",
             "docs/performance.md",
+            "docs/plugin-installation.md",
             "docs/rust-colorization-toolkit.md",
             "docs/signing/publisher.json",
             "docs/specification.md",

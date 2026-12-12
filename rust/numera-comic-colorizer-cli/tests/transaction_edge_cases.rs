@@ -3,7 +3,7 @@
 mod flow;
 mod support;
 
-use colorizer_ir::{DefectCode, DefectFinding, FindingSeverity, MaskSet, QaReport, Sha256Digest};
+use colorizer_ir::{MaskSet, QaReport};
 use flow::{Flow, write};
 use serde_json::{Value, json};
 use std::{
@@ -170,33 +170,20 @@ fn failed_later_page_repair_preserves_all_prior_rounds_and_plan() {
         let project = f.project();
         let first = &project.pages[0];
         let second = &project.pages[1];
-        let report = |page: &colorizer_ir::Page| QaReport {
-            page_id: page.page_id.clone(),
-            policy_version: "transaction-fixture-v1".into(),
-            passed: false,
-            hard_gate_failures: vec![DefectFinding {
-                code: DefectCode::ProtectedPixelChanged,
-                severity: FindingSeverity::HardFail,
-                page_id: page.page_id.clone(),
-                region_id: None,
-                message: "Protected pixels require a repair".into(),
-                measured_value: Some(1.0),
-                threshold: Some(0.0),
-            }],
-            measured_findings: Vec::new(),
-            protected_changed_pixels: 1,
-            editable_coverage_ratio: 1.0,
-            source_sha256: page.canonical_sha256.clone(),
-            rendered_sha256: Sha256Digest::from_bytes(b"rendered fixture"),
-        };
         let review = f.work.join("review");
-        fs::create_dir_all(&review).unwrap();
-        write(
-            review.join(format!("{}.qa.json", first.page_id)),
-            &report(first),
-        );
+        for page in [first, second] {
+            f.ok([
+                "qa",
+                "check",
+                "--project",
+                f.project_arg(),
+                "--page",
+                page.page_id.as_str(),
+            ]);
+        }
         let second_report = review.join(format!("{}.qa.json", second.page_id));
-        let mut invalid = report(second);
+        let original = fs::read(&second_report).unwrap();
+        let mut invalid: QaReport = read(&second_report);
         invalid.page_id = first.page_id.clone();
         write(&second_report, &invalid);
         if preexisting_rounds {
@@ -242,7 +229,7 @@ fn failed_later_page_repair_preserves_all_prior_rounds_and_plan() {
             project_before
         );
 
-        write(&second_report, &report(second));
+        fs::write(&second_report, original).unwrap();
         let retried = f.ok(["qa", "repair", "--project", f.project_arg()]);
         assert_eq!(retried["plans"].as_array().unwrap().len(), 2);
         for page in [first, second] {

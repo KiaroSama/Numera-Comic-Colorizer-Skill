@@ -445,3 +445,70 @@ fn a_legacy_request_with_one_unambiguous_material_remains_usable() {
     );
     assert_eq!(attempt["attempt_id"], "attempt-0001");
 }
+
+#[test]
+fn recovery_separates_replaced_material_jobs_from_live_attempts() {
+    let fixture = setup(1, false, false, true);
+    let cwd = fixture.temp.path();
+    let current_id = fixture.jobs[0]["render_job_id"].as_str().unwrap();
+    let jobs = fixture.work.join("jobs");
+    let mut legacy = fixture.jobs[0].clone();
+    let id = "job-legacy-multi";
+    legacy["render_job_id"] = json!(id);
+    for mapping in legacy["region_mappings"].as_array_mut().unwrap() {
+        mapping
+            .as_object_mut()
+            .unwrap()
+            .remove("selected_material_ref_id");
+    }
+    record_job(&fixture, &mut legacy);
+    let saved = fs::read(jobs.join(format!("{id}.json"))).unwrap();
+    for suffix in [".json", ".prompt.json"] {
+        fs::remove_file(jobs.join(format!("{current_id}{suffix}"))).unwrap();
+    }
+    let status = |command| support::ok(cwd, [command, "--project", "Book"])["recovery"].clone();
+    let before = status("resume");
+    assert_eq!(before["ready_job_ids"], json!([]));
+    assert_eq!(before["blocked_job_ids"], json!([id]));
+    assert!(
+        before["blocked_job_reasons"][id]
+            .as_str()
+            .unwrap()
+            .contains("ambiguous")
+    );
+    let jobs_again = support::ok(
+        cwd,
+        [
+            "jobs",
+            "prepare",
+            "--project",
+            "Book",
+            "--capabilities",
+            "caps.json",
+            "--mode",
+            "smooth-field",
+        ],
+    );
+    assert_eq!(jobs_again[0]["render_job_id"], current_id);
+    let after = status("status");
+    assert_eq!(status("resume"), after);
+    assert_eq!(after["ready_job_ids"], json!([current_id]));
+    assert_eq!(after["blocked_job_ids"], json!([id]));
+    assert_eq!(fs::read(jobs.join(format!("{id}.json"))).unwrap(), saved);
+    let history = jobs.join(format!("{id}.attempts.json"));
+    assert!(!history.exists());
+
+    let request = serde_json::from_value(legacy).unwrap();
+    let caps = support::read(cwd.join("caps.json"));
+    let attempt =
+        colorizer_ir::RenderAttempt::begin(&request, "attempt-0001".into(), 1, caps, &[]).unwrap();
+    write(&history, &[attempt]);
+    let receipt = fs::read(&history).unwrap();
+    let active = status("resume");
+    assert_eq!(
+        active["reconcile_attempts"],
+        json!([{"render_job_id":id,"attempt_id":"attempt-0001"}])
+    );
+    assert_eq!(active["blocked_job_ids"], json!([]));
+    assert_eq!(fs::read(history).unwrap(), receipt);
+}

@@ -67,6 +67,7 @@ fn plan_with_lock(
         }
         Some(source)
     };
+    let bundled = assets.is_none();
     let assets = if let Some(root) = &source_root {
         inventory(root, format, assets)?
     } else {
@@ -77,6 +78,7 @@ fn plan_with_lock(
     let previous = manifest(&target_root)?;
     let plan = InstallPlan {
         source_root,
+        bundled,
         target_root,
         mode,
         format,
@@ -98,6 +100,7 @@ pub fn plan_uninstall(target_root: &Path) -> InstallResult<InstallPlan> {
     ))?;
     let plan = InstallPlan {
         source_root: None,
+        bundled: false,
         target_root,
         mode: InstallMode::Uninstall,
         format: previous.format,
@@ -395,8 +398,13 @@ fn stage(
             if metadata(source)?.is_none() || normalize_root(source)? != source {
                 return Err(InstallError::UnsafePath(source.to_owned()));
             }
-            let source = checked(source, &swap.relpath, false)?
-                .ok_or_else(|| InstallError::Changed(source.join(&swap.relpath)))?;
+            let path_in_bundle = if plan.bundled {
+                plan.format.source(&swap.relpath)
+            } else {
+                swap.relpath.as_str()
+            };
+            let source = checked(source, path_in_bundle, false)?
+                .ok_or_else(|| InstallError::Changed(source.join(path_in_bundle)))?;
             let mut source = File::open(source)?;
             let mut file = File::create_new(&path)?;
             std::io::copy(&mut source, &mut file)?;

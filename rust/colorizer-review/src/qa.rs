@@ -15,6 +15,14 @@ use crate::{
     files::{self, invalid, path},
 };
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedQa {
+    #[serde(flatten)]
+    report: QaReport,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repair_policy: Option<QaPolicy>,
+}
+
 pub fn check_page(
     project: &Project,
     root: &WorkRoot,
@@ -22,9 +30,74 @@ pub fn check_page(
     policy: &QaPolicy,
 ) -> ColorizerResult<QaReport> {
     let _lock = root.lock()?;
+    measure_and_save(project, root, page_id, policy)
+}
+
+/// Review-pack refreshes observations using the page's last explicit QA policy.
+pub fn check_page_for_review(
+    project: &Project,
+    root: &WorkRoot,
+    page_id: &PageId,
+) -> ColorizerResult<QaReport> {
+    let _lock = root.lock()?;
+    let policy = saved_qa(root, page_id)?
+        .and_then(|saved| saved.repair_policy)
+        .map_or_else(QaPolicy::builtin, Ok)?;
+    measure_and_save(project, root, page_id, &policy)
+}
+
+fn measure_and_save(
+    project: &Project,
+    root: &WorkRoot,
+    page_id: &PageId,
+    policy: &QaPolicy,
+) -> ColorizerResult<QaReport> {
     let report = inspect_page(project, root, files::page(project, page_id)?, policy)?;
-    files::atomic_json(&path(root, format!("review/{page_id}.qa.json"))?, &report)?;
-    Ok(report)
+    let saved = SavedQa {
+        report,
+        repair_policy: (policy != &QaPolicy::builtin()?).then(|| policy.clone()),
+    };
+    files::write_bounded_json(&path(root, format!("review/{page_id}.qa.json"))?, &saved)?;
+    Ok(saved.report)
+}
+
+/// Remeasure the saved QA finding under the same lock as the repair plan.
+pub fn current_repair_report(
+    project: &Project,
+    root: &WorkRoot,
+    page: &Page,
+    lock: &colorizer_ir::WorkspaceLock,
+) -> ColorizerResult<Option<QaReport>> {
+    root.validate_lock(lock)?;
+    let Some(saved) = saved_qa(root, &page.page_id)? else {
+        return Ok(None);
+    };
+    if saved.report.page_id != page.page_id {
+        return Err(invalid("QA report does not match its repair page"));
+    }
+    let policy = match saved.repair_policy {
+        Some(policy) => policy,
+        None => QaPolicy::builtin()?,
+    };
+    if inspect_page(project, root, page, &policy)? != saved.report {
+        return Err(colorizer_ir::ColorizerError::Conflict(format!(
+            "QA report for {} is stale; run qa check for this page using the original policy",
+            page.page_id
+        )));
+    }
+    Ok(Some(saved.report))
+}
+
+fn saved_qa(root: &WorkRoot, page_id: &PageId) -> ColorizerResult<Option<SavedQa>> {
+    match files::json(&path(root, format!("review/{page_id}.qa.json"))?) {
+        Ok(saved) => Ok(Some(saved)),
+        Err(colorizer_ir::ColorizerError::Io(error))
+            if error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub(crate) fn inspect_page(

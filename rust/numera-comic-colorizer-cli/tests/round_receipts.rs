@@ -303,3 +303,69 @@ fn only_rechecked_repair_revisions_spend_the_persisted_budget() {
     let receipts: Value = read(path);
     assert_eq!(receipts["completed"].as_array().unwrap().len(), 3);
 }
+
+#[test]
+fn repair_requires_current_qa_and_keeps_custom_policy_across_rechecks() {
+    let f = Flow::new(1);
+    let project = f.project_arg();
+    f.lock_palette(1);
+    f.build_masks(1);
+    f.compose();
+    let page = f.project().pages[0].page_id.clone();
+    let review = f.work.join("review");
+    let report_path = review.join(format!("{page}.qa.json"));
+    let plan_path = review.join("repair-plan.json");
+    let rendered = f.work.join(format!("rendered/{page}.png"));
+    let mut policy: Value =
+        serde_json::from_str(include_str!("../../../config/qa-policy.json")).unwrap();
+    policy["thresholds"]["max_palette_oklab_distance"]["value"] = json!(0.0);
+    write(f.temp.path().join("strict.json"), &policy);
+    let check = || {
+        f.ok([
+            "qa",
+            "check",
+            "--project",
+            project,
+            "--page",
+            page.as_str(),
+            "--policy",
+            "strict.json",
+        ])
+    };
+    check();
+    let explicit_report = fs::read(&report_path).unwrap();
+    f.ok([
+        "qa",
+        "review-pack",
+        "--project",
+        project,
+        "--page",
+        page.as_str(),
+    ]);
+    assert_eq!(fs::read(&report_path).unwrap(), explicit_report);
+    let stored: Value = read(&report_path);
+    let saved_policy: colorizer_review::QaPolicy =
+        serde_json::from_value(stored["repair_policy"].clone()).unwrap();
+    assert_eq!(saved_policy, serde_json::from_value(policy).unwrap());
+    f.ok(["repair", "plan", "--project", project]);
+    let before = fs::read(&plan_path).unwrap();
+    let rounds = review.join(format!("{page}.repair-rounds.json"));
+    let prior_rounds = fs::read(&rounds).ok();
+    let before_project = fs::read(f.work.join("project.json")).unwrap();
+    fs::write(&rendered, b"unfinished render").unwrap();
+    for (group, subcommand) in [("repair", "plan"), ("qa", "repair")] {
+        let result = run(f.temp.path(), [group, subcommand, "--project", project]);
+        assert!(!result.status.success());
+        let error: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert!(error["message"].as_str().unwrap().contains("run qa check"));
+        assert_eq!(fs::read(&plan_path).unwrap(), before);
+        assert_eq!(fs::read(&rounds).ok(), prior_rounds);
+        assert_eq!(
+            fs::read(f.work.join("project.json")).unwrap(),
+            before_project
+        );
+    }
+    assert_eq!(check()[0]["passed"], false);
+    let plan = f.ok(["qa", "repair", "--project", project]);
+    assert!(!plan["plans"][0]["items"].as_array().unwrap().is_empty());
+}

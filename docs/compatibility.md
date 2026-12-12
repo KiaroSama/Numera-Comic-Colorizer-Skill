@@ -15,7 +15,7 @@ The source workspace pins Rust `1.100.1` and uses edition `2024` with Cargo reso
 
 ## Compute backends
 
-The workspace locks `wgpu` at `30.0.2` and enables DX12 and Vulkan. `--device auto` prefers an available hardware GPU and reports why it falls back to CPU. A software adapter does not count as hardware acceleration. `--device gpu` fails if the program cannot initialize a hardware adapter; `--device cpu` selects the CPU path without probing for a GPU. The 512 MiB default covers GPU dispatch tiles. CPU composition uses a separate 32 MiB default scratch budget for horizontal strips. See [performance](performance.md) for buffer sizes and [known limitations](known-limitations.md) for untested hardware.
+The workspace locks `wgpu` at `31.0.1` and enables DX12 and Vulkan. `--device auto` prefers an available hardware GPU and reports why it falls back to CPU. A software adapter does not count as hardware acceleration. `--device gpu` fails if the program cannot initialize a hardware adapter; `--device cpu` selects the CPU path without probing for a GPU. The 512 MiB default covers GPU dispatch tiles. CPU composition uses a separate 32 MiB default scratch budget for horizontal strips. See [performance](performance.md) for buffer sizes and [known limitations](known-limitations.md) for untested hardware.
 
 ## Supported formats
 
@@ -26,6 +26,8 @@ Import and export support black-and-white and mixed-color manga, manhwa, manhua,
 | Import | Still PNG, JPEG, WebP, and TIFF images; CBZ and CBR archives; rasterized PDF pages |
 | Export (default) | Lossless PNG directory, CBZ, and Flate-compressed raster PDF |
 | Export (JPEG) | `.jpg` pages in a directory or CBZ, or `DCTDecode` raster streams in PDF |
+
+Page and character-reference import apply TIFF Orientation before masks, sampling and spread detection. Page imports keep the original TIFF bytes. `references character-import` records the source hash and saves a PNG crop. Keep the original character-reference TIFF separately. To correct an older sideways or mirrored TIFF page, reimport its original into a new workspace and redo masks and review against the upright page.
 
 Password-protected and split RAR `.cbr` archives are unsupported. Deterministic tests cover rejection of encrypted and multi-volume RAR headers without leaving partial project state.
 
@@ -53,9 +55,9 @@ For large mask revisions, `masks revise --override <file>` accepts `p_png`, `e_p
 | Cursor | `.cursor-plugin/plugin.json` |
 | Antigravity | `.antigravity-plugin/plugin.json` |
 
-All five formats point to the same skill. Claude Code reads [`.claude-plugin/marketplace.json`](../.claude-plugin/marketplace.json); the [Agent Plugins index](../.agents/plugins/marketplace.json) points to the same repository. See the [Claude Code install commands](../README.md#install).
+The [host guide](plugin-installation.md) also covers Copilot, Hermes, Devin, Kimi, Muse, Gemini, Pi, OpenCode and skills-only installations. Every format includes both skills. Agent Plugins, Claude Code and Muse use separate marketplace indexes.
 
-The portable installer tracks its own assets, refuses unmanaged collisions, and leaves unrelated files alone. The coexistence test covers installing, updating, and uninstalling with Revayat Comic files present. That test does not exercise installation through a live marketplace. The Claude Code marketplace index is for repository registration and is not part of the portable installer inventory.
+The portable installer records only its own assets, refuses unmanaged collisions and leaves other plugins in place. CI checks installation, updates and removal for every layout. The native CLI tests use local files. Marketplace registration, user approvals and host sessions are separate steps.
 
 A host with fixed-size output can use `jobs prepare --target-size <WIDTHxHEIGHT>` or return a verified `UniformScalePad` in `RenderJobResult.declared_transform`. The two scale factors may differ by a ratio of at most `1.01`. Undeclared mismatches and nonuniform distortions beyond that tolerance are quarantined. The final page keeps the exact canonical source dimensions.
 

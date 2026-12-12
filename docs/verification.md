@@ -1,5 +1,11 @@
 # Verification
 
+## Host packages and dependency checks in 1.2.2
+
+Each native job reopens the portable ZIP, installs both skills for every [host layout](plugin-installation.md), updates the installation and removes it while retaining an unrelated skill. Installer tests cover an incomplete skill pair, missing Hermes entry files and source tampering between planning and staging. `bash .github/scripts/check-host-plugins.sh` exercises the Hermes registration API, both OpenCode APIs and the Pi package declaration in isolation. A successful check does not certify a live host session. Download `colorizer-offline-acceptance` from the CI run for individual A01–A39 results.
+
+The dependency floor for `serde_json` is 1.0.157 to address [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html) and [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html). The lockfile retains both required `rustc-hash` series. The Windows dependency in `rars` 0.13.2 through 0.13.4 still prevents an upgrade from 0.13.1. Keep checking newer releases against the advisory policy.
+
 ## Audit round 08
 
 The four signed v1.2.0 ZIPs each contained 59 entries. Their archived README linked to 12 missing local destinations, including the correspondence fixture and manual manifest. The packager now names the public guides and example files explicitly. Its unit test checks the README links and compares the eight correspondence resources with the source bytes. Each native CI job verifies the ZIP checksum, extracts it into an empty directory, runs the legacy cast check, rebuilds the bundled request, imports the sample result and renders with zero protected pixel changes. [Original release](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/releases/tag/v1.2.0)
@@ -8,13 +14,13 @@ The CLI regression fixtures check the actual serialized 16 MiB boundary and the 
 
 A correspondence re-review copies an explicitly supplied confidence into a provisional or newly retargeted anchor. Omission retains its previous value, and an explicit zero updates it. An unchanged, verified anchor retains its reviewed confidence. The regression follows the draft through palette publication and checks that another anchor and its original correspondence record remain unchanged.
 
-The published v1.2.0 CLI generated identical host prompts when two reviewed crops for one material were swapped between regions. The job initializer now carries the reviewed selection by page and label. The normal and repair prompts expose the selected association alongside available material references. Prepare a pending legacy request again before submission if a region mapping has multiple material samples and lacks `selected_material_ref_id`.
+The published v1.2.0 CLI generated identical host prompts when two reviewed crops for one material were swapped between regions. The job initializer now carries the reviewed selection by page and label. The CLI writes the selected association into its prepared prompt. The Rust `build_repair_prompt` helper includes the selection for the requested region. The CLI repair commands return a repair plan. Prepare a pending legacy request again before submission if a region mapping has multiple material samples and lacks `selected_material_ref_id`.
 
 The initial round-08 native run recorded subprocess timeouts in the Windows x64 CLI fixtures. The Windows CI test harness now runs its tests serially and allows each fixture process up to 90 seconds to exit. The fixtures retain their original output, state and byte-level assertions, and the native job remains time-bounded. [Initial CI](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/runs/47403629996/job/145288363539)
 
 The workspace uses lopdf 0.48.0. Its PDF real objects accept f64, while the project's saved geometry retains f32 precision. The PDF tests include a finite source value above the representable f32 range and require import to reject it. [Upstream release](https://github.com/J-F-Liu/lopdf/releases/tag/v0.48.0)
 
-The GPU backend uses wgpu 30.0.2. Version 31 removes the enabled `parking_lot` feature and changes the queue submission API used by the backend. A major upgrade needs updated GPU code and fresh physical parity evidence. [wgpu 31 changes](https://github.com/gfx-rs/wgpu/blob/v31.0.0/CHANGELOG.md)
+The v1.2.1 release used wgpu 30.0.2. The wgpu 31.0.1 update removes the obsolete `parking_lot` feature and waits for the specific native queue submission that produced each tile. If the queue refuses a submission after reporting device loss, automatic mode retries the page on CPU. Other refusals return a backend error before readback. The `native_queue_reads_back_each_submitted_tile` test checks two tiles through the native WGSL pipeline and can run on software Vulkan. A hardware parity claim requires fresh workstation evidence tied to the release commit. The 1.2.2 release defers A27 until a physical adapter is available. See [the release procedure](../README.md#releases-and-tags). [wgpu release](https://github.com/gfx-rs/wgpu/releases/tag/v31.0.1) · [Queue submission contract](https://docs.rs/wgpu/31.0.1/wgpu/struct.Queue.html#method.submit)
 
 ## Character correspondence verification
 
@@ -44,9 +50,11 @@ The dependency refresh updates ten compatible transitive packages: `android_syst
 
 The attempted `rars 0.13.2` update failed the unchanged `cargo audit --deny warnings` gate because its mandatory Windows dependency introduces `chrono`, which [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543) marks unmaintained with no patched version. Disabling rars default features does not remove this target dependency. Retain the previously used, policy-compatible `rars = "=0.13.1"` and remove the orphaned chrono dependency tree. Dependabot ignores only the exact rejected `=0.13.2` release; future releases remain eligible for review. Revisit this constraint when upstream removes that dependency, without adding an advisory exception or suppressing audit warnings. [Upstream manifest](https://github.com/bitplane/rars/blob/v0.13.2/crates/rars/Cargo.toml) and [Dependabot ignore semantics](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#ignore).
 
-Semgrep is pinned to its verified `1.188.0` multi-platform image digest. The projection verifier is pinned to `rust-anything 5.1.1` and its official archive SHA-256, with timestamped INFO/WARNING/ERROR/DEBUG diagnostics. A local run passed 608 exact recorded comparisons, all six reference lines, the four Rust assertions, and 46 fresh plus 50 perturbed held-out inputs (seed `315838329`). Its complete record/build/diff/gate sequence must pass on CI too; do not relax tolerances, suppress cases or add waivers to make an update pass. Primary references: [rars release](https://github.com/bitplane/rars/releases/tag/v0.13.2), [Semgrep release](https://github.com/semgrep/semgrep/releases/tag/v1.188.0), [Semgrep image metadata](https://hub.docker.com/v2/repositories/semgrep/semgrep/tags/1.188.0), and [projection verifier release](https://github.com/erkamyaman/rust-anything/releases/tag/v5.1.1).
+Semgrep is pinned to its verified `1.189.0` multi-platform image digest. The projection verifier is pinned to `rust-anything 5.1.1` and its official archive SHA-256, with timestamped INFO/WARNING/ERROR/DEBUG diagnostics. A local run passed 608 exact recorded comparisons, all six reference lines, the four Rust assertions, and 46 fresh plus 50 perturbed held-out inputs (seed `315838329`). Its complete record/build/diff/gate sequence must pass on CI too; do not relax tolerances, suppress cases or add waivers to make an update pass. Primary references: [rars release](https://github.com/bitplane/rars/releases/tag/v0.13.2), [Semgrep release](https://github.com/semgrep/semgrep/releases/tag/v1.189.0), [Semgrep image metadata](https://hub.docker.com/v2/repositories/semgrep/semgrep/tags/1.189.0), and [projection verifier release](https://github.com/erkamyaman/rust-anything/releases/tag/v5.1.1).
 
 Independent verification of the published `v1.1.0` bytes on 2026-12-03 checked the signed checksum manifest, all four ZIP signatures against the pinned publisher key, per-file checksums, all 56 members per archive, platform headers, package version fields and source provenance. The shared non-binary contents agree across all platforms. Release executables were not run during that byte check; the presence of Windows certificate tables alone does not establish Authenticode chain or timestamp trust.
+
+Palette archive coverage includes mismatched revisions, stale digests, missing or changed backing files and a restored retry. Linux CI also streams a capability observation through a named pipe while another command commits a palette revision, then checks the prepared job against the current palette. The snapshot-based Rust API remains available for deliberate in-memory inputs.
 
 Keep the intentionally manual CI trigger. Before merge, dispatch and verify all eight primary CI jobs plus security/dependency checks on the final PR commit; after merge, repeat for the resulting `main` commit. The PR and audit handoff record the final commit and run URLs. Passing hosted CPU tests does not establish a fresh physical-GPU run (`A27`) or a fresh source-bound external-host run (`A22`). Existing weekly Cargo/Actions Dependabot coverage and dynamic release/tag badges remain enabled.
 
@@ -92,7 +100,7 @@ The integrated Linux audit run passed 180 tests with zero failures and the same 
 
 The primary CI matrix runs the tests without changed-path filters on Linux x64/arm64 and Windows x64/arm64. For the latest PR head, verify formatting, Clippy and Rustdoc with warnings denied, `xtask verify`, dependency and license reports, offline acceptance, test packaging, and the security and dependency workflows.
 
-The A35 probe installs both skills in five temporary plugin targets. The developer evaluator runs the installer in-process with a private lock directory allocated alongside each fresh target. CI runs the staged evaluator with a regular file as the caller’s state path, then checks that the file still holds its original contents. Native target tests check that a writable profile stays empty. CI also checks every case ID and status against the summary counts.
+The A35 probe installs both skills in fourteen temporary targets. The developer evaluator runs the installer in-process with a private lock directory allocated alongside each fresh target. CI runs the staged evaluator with a regular file as the caller’s state path, then checks that the file still holds its original contents. Native target tests check that a writable profile stays empty. CI also checks every case ID and status against the summary counts.
 
 The audit Linux runner's `doctor --json` reported CPU fallback because no hardware DX12/Vulkan GPU was available. Offline acceptance had 37 passing cases, one `pending_hardware` case (`A27`), and one `pending_live_host` case (`A22`). Hosted CPU CI and synthetic host fixtures do not verify physical GPU execution or a live host route. The Windows, GPU, and live-host results below are historical; the procedures in the next two sections do not record new runs.
 
@@ -103,6 +111,7 @@ On a workstation with a physical DX12 or Vulkan GPU, run these commands from the
 ```powershell
 & ./bin/numera-comic-colorizer.exe doctor --json
 cargo test --locked -p colorizer-gpu --test parity -- --nocapture
+cargo run --locked -p xtask -- evaluate --offline --device gpu
 ```
 
 Check `compute.backend`, `compute.adapter`, and `compute.fallback_reason` in `doctor`. In the test output, record the hardware adapter, backend, and driver for each parity run. Count a backend as verified only if the test ran on that physical GPU and passed. A passing CPU fallback or software adapter does not verify hardware parity. Protected RGBA8 and RGBA16 samples must match exactly; editable samples may differ by at most one least-significant bit.
@@ -193,15 +202,15 @@ The integrated workspace run on Windows 11 x64 with Rust `1.100.1` (`2026-11-28`
 | `numera-comic-colorizer-cli` | 16/16 | 5 unit tests plus 11 binary integration tests across `import --reading-direction`, durable search and repair round receipts (`references ingest --record-search-round` and `qa repair`/`qa check`), workflow, export quality tiers, resume, A22, A35, A36, and A37 |
 | `xtask` | 6/6 | Separated local-export vs source-bound host-original ingestion checks in `evaluate` (preventing zero-job offline A22 promotion), tag-bound release workflow checks, package version and source-SHA provenance tests, target mapping, and workspace verification |
 
-The repository contains ten Draft 2020-12 JSON schemas, 15 QA defect codes, five plugin manifests, and two marketplace indexes. `xtask verify` checks both indexes against the workspace version and scans both for forbidden identifiers.
+The current repository has 13 Draft 2020-12 JSON schemas, 15 QA defect codes, 12 host manifests and three marketplace indexes. `xtask verify` checks each index against the workspace version and scans the inventory for forbidden identifiers.
 
 The GPU parity fixture used an 8 KiB tile budget. CPU and GPU preserved protected samples exactly in RGBA8 and RGBA16. Editable samples differed by at most one least-significant bit. See [performance](performance.md) for the separate debug timing run.
 
 ## GitHub Actions CI and security workflows
 
-[The Semgrep workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/semgrep.yml) pins `semgrep/semgrep:1.188.0@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8`. The digest identifies the multi-architecture OCI manifest index published for that tag (verified against Docker Hub on 2026-12-03).
+[The Semgrep workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/semgrep.yml) pins `semgrep/semgrep:1.189.0@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40`. The digest identifies the multi-architecture OCI manifest index published for that tag (verified against Docker Hub on 2026-12-03).
 
-To refresh the pin, query the [Docker Hub tag metadata](https://hub.docker.com/v2/repositories/semgrep/semgrep/tags/1.188.0) for the intended version. Use the top-level index digest, not an individual platform digest. Update the tag and digest together, then confirm that Semgrep CI, including SARIF upload, passes on the updated commit.
+To refresh the pin, query the [Docker Hub tag metadata](https://hub.docker.com/v2/repositories/semgrep/semgrep/tags/1.189.0) for the intended version. Use the top-level index digest, not an individual platform digest. Update the tag and digest together, then confirm that Semgrep CI, including SARIF upload, passes on the updated commit.
 
 Commit `3d17df1f3cd9172f877cdcd38e95e8f2a18a78b3` on `main` passed all 17 check runs on `2026-11-28` with zero open Code Scanning alerts:
 

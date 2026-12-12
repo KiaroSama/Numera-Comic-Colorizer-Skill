@@ -239,3 +239,116 @@ fn changed_package_is_rejected_before_update() {
         manifest
     );
 }
+
+const COLOR: &str = "skills/numera-comic-colorizer/SKILL.md";
+const SHEETS: &str = "skills/numera-comic-colorizer-character-sheets/SKILL.md";
+
+#[test]
+fn every_host_has_both_skills_and_only_its_own_entry_points() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    for format in PluginFormat::SKILL_FORMATS {
+        let fixture = Fixture::new();
+        let target = &fixture.target;
+        write(target, "skills/other/SKILL.md", b"foreign");
+        let plan = |mode| plan_install(&root, target, format, mode, None, false).unwrap();
+        let receipt = apply_install(&plan(InstallMode::Install)).unwrap();
+        for file in [COLOR, SHEETS] {
+            assert_eq!(
+                fs::read(target.join(file)).unwrap(),
+                fs::read(root.join(file)).unwrap()
+            );
+        }
+        let mut loaders: Vec<_> = receipt
+            .installed
+            .iter()
+            .filter(|file| !file.starts_with("commands/") && !file.starts_with("skills/"))
+            .map(String::as_str)
+            .collect();
+        loaders.sort_unstable();
+        use PluginFormat::*;
+        let expected: &[&str] = match format {
+            AgentPlugins => &[".agents/plugins/marketplace.json", "plugin.json"],
+            ClaudeCode => &[
+                ".claude-plugin/marketplace.json",
+                ".claude-plugin/plugin.json",
+            ],
+            Codex => &[".codex-plugin/plugin.json"],
+            Cursor => &[".cursor-plugin/plugin.json"],
+            Antigravity => &[".antigravity-plugin/plugin.json"],
+            Copilot => &["plugin.json"],
+            Devin => &[".devin-plugin/plugin.json"],
+            Hermes => &["__init__.py", "plugin.yaml"],
+            Kimi => &[".kimi-plugin/plugin.json"],
+            Muse => &[".muse-plugin/marketplace.json", ".muse-plugin/plugin.json"],
+            Gemini => &["gemini-extension.json"],
+            Pi => &["index.js", "package.json"],
+            OpenCode => &[".opencode/v1.js", "index.js", "package.json"],
+            SkillsOnly => &[],
+            PortableBinary => panic!("binary listed as a skill format"),
+        };
+        assert_eq!(loaders, expected, "{format:?}");
+        if format == Copilot {
+            assert_eq!(
+                fs::read(target.join("plugin.json")).unwrap(),
+                fs::read(root.join(".copilot-plugin/plugin.json")).unwrap()
+            );
+        }
+        if format == SkillsOnly {
+            assert!(!target.join("commands").exists());
+        }
+        apply_update(&plan(InstallMode::Update)).unwrap();
+        apply_uninstall(&plan(InstallMode::Uninstall)).unwrap();
+        assert_eq!(
+            fs::read(target.join("skills/other/SKILL.md")).unwrap(),
+            b"foreign"
+        );
+        for file in receipt.installed {
+            assert!(!target.join(file).exists());
+        }
+    }
+}
+
+#[test]
+fn native_host_rejects_an_incomplete_bundle_and_rechecks_mapped_sources() {
+    let fixture = Fixture::new();
+    let source = &fixture.source;
+    let target = &fixture.target;
+    let entry = ".hermes-plugin/__init__.py";
+    let manifest = ".hermes-plugin/plugin.yaml";
+    let inventory = "install/skill-files.txt";
+    let files = [COLOR, SHEETS, manifest, entry];
+    for file in files {
+        write(source, file, file.as_bytes());
+    }
+    let plan = || {
+        plan_install(
+            source,
+            target,
+            PluginFormat::Hermes,
+            InstallMode::Install,
+            None,
+            false,
+        )
+    };
+    for omitted in files {
+        let paths = files
+            .into_iter()
+            .filter(|path| *path != omitted)
+            .collect::<Vec<_>>();
+        write(source, inventory, paths.join("\n").as_bytes());
+        assert!(plan().is_err());
+        assert!(!target.exists());
+    }
+    write(source, inventory, files.join("\n").as_bytes());
+    let pending = plan().unwrap();
+    write(source, entry, b"changed after planning");
+    assert!(apply_install(&pending).is_err());
+    assert!(!target.join("__init__.py").exists());
+    write(source, entry, b"restored");
+    apply_install(&plan().unwrap()).unwrap();
+    assert_eq!(fs::read(target.join("__init__.py")).unwrap(), b"restored");
+    assert!(!target.join(".hermes-plugin").exists());
+}

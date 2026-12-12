@@ -176,7 +176,7 @@ pub(crate) fn run(root: &Path, out: Option<&Path>, json_output: bool) -> Result<
     }
     let names: Vec<_> = allowed.iter().filter_map(toml::Value::as_str).collect();
     let text = format!(
-        "# License audit\n\nWorkspace and five plugin manifests: {LICENSE}.\n\nCrates: {}.\n\nThird-party license policy: {}.\n\n{note}\n",
+        "# License audit\n\nThe workspace and all plugin manifests use {LICENSE}.\n\nCrates: {}.\n\nThird-party license policy: {}.\n\n{note}\n",
         crates.join(", "),
         names.join(", ")
     );

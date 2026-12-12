@@ -329,13 +329,9 @@ pub fn verify_render_ingestion(
         ));
     }
     let caps = &attempt.capabilities;
-    if caps.tool_identity.trim().is_empty()
-        || caps.schema_evidence.trim().is_empty()
-        || !caps.observed_utc.ends_with('Z')
-        || caps.original_retrieval != CapabilitySupport::Supported
-    {
+    if caps.original_retrieval != CapabilitySupport::Supported {
         return Err(ColorizerError::Validation(
-            "invalid host capability snapshot or original retrieval not supported".into(),
+            "host original retrieval not supported".into(),
         ));
     }
     validate_attempt_route(root, job, caps)?;

@@ -1,7 +1,4 @@
-use colorizer_ir::{
-    CapabilitySupport::*, ColorMode, ColorizerError, ColorizerResult, HostCapabilities,
-    SCHEMA_VERSION,
-};
+use colorizer_ir::{CapabilitySupport::*, ColorMode, ColorizerResult, HostCapabilities};
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -17,14 +14,12 @@ pub fn select_capability_route(
     ref_count: usize,
 ) -> ColorizerResult<RouteSelection> {
     use RouteSelection::*;
-    if caps.schema_version != SCHEMA_VERSION {
-        return Err(ColorizerError::SchemaVersion(caps.schema_version));
-    }
+    caps.validate()?;
     if ref_count != 0
         && caps
             .max_references
             .is_none_or(|limit| ref_count > limit as usize)
-        || caps.original_retrieval == Unsupported
+        || caps.original_retrieval != Supported
     {
         return Ok(AwaitingHostRender);
     }

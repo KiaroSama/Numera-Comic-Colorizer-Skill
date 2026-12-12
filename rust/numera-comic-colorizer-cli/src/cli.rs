@@ -95,7 +95,7 @@ pub enum Command {
         project: PathBuf,
         #[arg(long)]
         out: PathBuf,
-        #[arg(long, value_enum)]
+        #[arg(long, value_parser = preview_format_parser())]
         format: Option<Format>,
     },
     Export {
@@ -497,6 +497,16 @@ pub enum Format {
     Cbz,
     Pdf,
 }
+fn preview_format_parser() -> impl clap::builder::TypedValueParser<Value = Format> {
+    use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
+    // Keep the structured refusal for callers that already supply a delivery format.
+    PossibleValuesParser::new([
+        PossibleValue::new("png-dir"),
+        PossibleValue::new("cbz").hide(true),
+        PossibleValue::new("pdf").hide(true),
+    ])
+    .try_map(|name: String| Format::from_str(&name, false))
+}
 impl From<Format> for colorizer_io::ExportFormat {
     fn from(v: Format) -> Self {
         match v {
@@ -532,6 +542,16 @@ pub enum InstallFormat {
     Codex,
     Cursor,
     Antigravity,
+    Copilot,
+    Devin,
+    Hermes,
+    Kimi,
+    Muse,
+    Gemini,
+    Pi,
+    #[value(name = "opencode", alias = "open-code")]
+    OpenCode,
+    SkillsOnly,
     PortableBinary,
 }
 impl From<InstallFormat> for colorizer_install::PluginFormat {
@@ -542,6 +562,15 @@ impl From<InstallFormat> for colorizer_install::PluginFormat {
             InstallFormat::Codex => Self::Codex,
             InstallFormat::Cursor => Self::Cursor,
             InstallFormat::Antigravity => Self::Antigravity,
+            InstallFormat::Copilot => Self::Copilot,
+            InstallFormat::Devin => Self::Devin,
+            InstallFormat::Hermes => Self::Hermes,
+            InstallFormat::Kimi => Self::Kimi,
+            InstallFormat::Muse => Self::Muse,
+            InstallFormat::Gemini => Self::Gemini,
+            InstallFormat::Pi => Self::Pi,
+            InstallFormat::OpenCode => Self::OpenCode,
+            InstallFormat::SkillsOnly => Self::SkillsOnly,
             InstallFormat::PortableBinary => Self::PortableBinary,
         }
     }

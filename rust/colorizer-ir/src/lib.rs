@@ -23,7 +23,9 @@ pub mod stages;
 pub mod style;
 pub mod workspace;
 
-pub use artifacts::{with_artifact_transaction, with_mask_artifact_transaction};
+pub use artifacts::{
+    with_artifact_transaction, with_host_attempt_transaction, with_mask_artifact_transaction,
+};
 pub use assignments::*;
 pub use batch::*;
 pub use context::*;

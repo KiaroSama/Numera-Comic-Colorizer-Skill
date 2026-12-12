@@ -9,6 +9,8 @@ compatibility: Requires the portable numera-comic-colorizer binary on Windows or
 
 Prepare one physical color PNG for each appearance in the chapter. Show the complete set of registered sheets to the human and wait for their explicit acceptance before coloring any page.
 
+After approval, return the registered sheet IDs and the accepted packet digest to `numera-comic-colorizer`. Use the host's registered skill name if it adds a plugin prefix.
+
 ## Identify the cast and sources
 
 Inspect the selected pages, including flashbacks and any costume, age, injury or disguise changes. Give each character a stable `character_id` and each distinct look a `state_id`. Record which pages use each appearance and what dates the design. Ask the human to resolve materially different plausible looks before preparing the affected sheet.

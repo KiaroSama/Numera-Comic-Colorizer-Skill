@@ -41,6 +41,40 @@ fn style_scene(root: &WorkRoot, p: &mut Project) -> ColorizerResult<()> {
     Ok(())
 }
 
+fn verify_reference_files(
+    root: &WorkRoot,
+    bible: &ColorBible,
+    bank: &ReferenceBankFile,
+) -> ColorizerResult<()> {
+    // Metadata validation already checked that every requested ID exists and is approved.
+    let mut required = BTreeSet::new();
+    for state in &bible.characters {
+        required.extend(
+            state
+                .anchors
+                .iter()
+                .map(|anchor| anchor.reference_id.as_str()),
+        );
+        for swatch in state.swatches.values() {
+            required.extend(swatch.evidence_ids.iter().map(String::as_str));
+        }
+    }
+    let mut verified = BTreeSet::new();
+    for record in &bank.records {
+        if required.contains(record.ref_id.as_str())
+            && verified.insert((&record.local_relpath, &record.sha256))
+            && (!record.local_relpath.as_str().starts_with("references/")
+                || Sha256Digest::from_file(root.resolve(&record.local_relpath)?)? != record.sha256)
+        {
+            return Err(ColorizerError::DigestMismatch(format!(
+                "palette evidence {}",
+                record.ref_id
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn save(root: &WorkRoot, bible: &ColorBible) -> ColorizerResult<()> {
     let mut memory = format!("# Color memory\n\nPalette revision: {}\n", bible.revision);
     for c in &bible.characters {
@@ -212,11 +246,16 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
     }
     let mut pending = pending_materials::load(&root)?;
     let mut promoted = false;
-    let mut publish = |project: &Project, mut proposal: ColorBible, scope: Option<(&str, &str)>| {
+    let mut publish = |project: &Project,
+                       mut proposal: ColorBible,
+                       scope: Option<(&str, &str)>|
+     -> ColorizerResult<ColorBible> {
         crate::material_bindings::approve(&mut proposal);
         promoted =
             pending_materials::promote_used(&root, &proposal, &mut pending, &mut bank, scope)?;
-        lock_palette(project, &proposal, &bank)
+        let locked = lock_palette(project, &proposal, &bank)?;
+        verify_reference_files(&root, &locked, &bank)?;
+        Ok(locked)
     };
     let mut affected = std::collections::BTreeMap::new();
     let mut rebased_draft = None;
@@ -235,6 +274,7 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
         }
         Palette::RebindMaterials { file, .. } => {
             let old: ColorBible = read(&path(&root, PALETTE)?)?;
+            old.validate_locked_revision(p.color_bible_rev)?;
             let file = file.unwrap_or(path(&root, "references/palette-proposal.json")?);
             let revised = publish(&p, read(&file)?, None)?;
             let deps: Vec<PaletteDependency> =
@@ -251,6 +291,7 @@ pub(crate) fn run(action: Palette) -> ColorizerResult<Value> {
             ..
         } => {
             let old: ColorBible = read(&path(&root, PALETTE)?)?;
+            old.validate_locked_revision(p.color_bible_rev)?;
             let staged = from_staged || (file.is_none() && swatch.is_none());
             let (mut proposal, draft) = if staged {
                 let (proposal, draft) = select_staged(&root, &old, &character, &state)?;
@@ -359,7 +400,13 @@ pub(crate) fn recolor(
     let lock = root.lock()?;
     let mut p = load_project_unlocked(&root)?;
     let old: ColorBible = read(&path(&root, PALETTE)?)?;
+    old.validate_locked_revision(p.color_bible_rev)?;
     let new: ColorBible = read(&path(&root, format!("references/palette-{revision}.json"))?)?;
+    new.validate_locked_revision(Some(revision))?;
+    let bank = optional(&path(&root, pending_materials::BANK)?)?.unwrap_or_default();
+    validate_palette_evidence(&p, &new, &bank)?;
+    verify_reference_files(&root, &new, &bank)?;
+
     let deps: Vec<PaletteDependency> = optional(&path(&root, DEPENDENCIES)?)?.unwrap_or_default();
     let affected = revise_character_palette(&mut p, &old, &new, character, state, &deps)?;
     let (paths, assignments) = palette_paths(&root, &p, &new, Some((character, state)))?;

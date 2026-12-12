@@ -23,13 +23,15 @@
     },
     "tool_identity": {
       "type": "string",
-      "minLength": 1
+      "minLength": 1,
+      "pattern": "\\S"
     },
     "model_identity": {
       "anyOf": [
         {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "pattern": "\\S"
         },
         {
           "type": "null"
@@ -41,7 +43,8 @@
     },
     "schema_evidence": {
       "type": "string",
-      "minLength": 1
+      "minLength": 1,
+      "pattern": "\\S"
     },
     "source_edit": {
       "$ref": "#/$defs/support"

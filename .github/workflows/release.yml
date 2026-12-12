@@ -69,16 +69,18 @@ jobs:
             printf 'Release tag %s does not match Cargo workspace version %s.\n' "$TAG" "$WORKSPACE_VERSION" >&2
             exit 1
           fi
-          for manifest in plugin.json .{claude,codex,cursor,antigravity}-plugin/plugin.json .agents/plugins/marketplace.json; do
+          for manifest in plugin.json .*-plugin/plugin.json .hermes-plugin/plugin.yaml gemini-extension.json package.json .agents/plugins/marketplace.json; do
             if ! jq -e --arg version "$VERSION" '.version == $version' "$manifest" >/dev/null; then
               printf 'Release version %s does not match %s.\n' "$VERSION" "$manifest" >&2
               exit 1
             fi
           done
-          if ! jq -e --arg version "$VERSION" '.plugins[0].version == $version' .claude-plugin/marketplace.json >/dev/null; then
-            printf 'Release version %s does not match .claude-plugin/marketplace.json.\n' "$VERSION" >&2
-            exit 1
-          fi
+          for index in .claude-plugin/marketplace.json .muse-plugin/marketplace.json; do
+            if ! jq -e --arg version "$VERSION" '.plugins[0].version == $version' "$index" >/dev/null; then
+              printf 'Release version %s does not match %s.\n' "$VERSION" "$index" >&2
+              exit 1
+            fi
+          done
           find_run() {
             local workflow=$1 event=$2 ref=$3 runs
             runs=$(gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs" \

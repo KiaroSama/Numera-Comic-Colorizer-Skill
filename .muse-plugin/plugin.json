@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "name": "numera-comic-colorizer",
+  "version": "1.2.2",
+  "description": "Colorize manga, manhwa, manhua, and comics with a source-preserving Rust toolkit. Review six-view cast sheets before coloring, then verify the rendered pages before export.",
+  "license": "GPL-3.0-or-later",
+  "displayName": "Numera Comic Colorizer",
+  "compat": {
+    "source": "native",
+    "manifestDir": ".muse-plugin"
+  },
+  "capabilities": {
+    "skills": [
+      {
+        "id": "numera-comic-colorizer",
+        "path": "skills/numera-comic-colorizer/SKILL.md"
+      },
+      {
+        "id": "numera-comic-colorizer-character-sheets",
+        "path": "skills/numera-comic-colorizer-character-sheets/SKILL.md"
+      }
+    ],
+    "commands": [],
+    "hooks": [],
+    "mcpServers": [],
+    "reminders": []
+  }
+}

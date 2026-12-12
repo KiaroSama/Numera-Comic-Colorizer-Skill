@@ -4,7 +4,7 @@ The host chooses an available image tool, or the user supplies a local proposal.
 
 Before the palette is locked, `plan` previews the host route with zero bound references. After the lock, `plan` and `prepare_jobs` verify each eligible page's approved palette bindings. A missing or invalid locked palette or required reference blocks planning and leaves the previous plan in place.
 
-`prepare_jobs` counts unique image attachments by `(relpath, sha256)` for each page. Several character associations can share one PNG. `plan` previews the route for the largest per-page attachment count. A route selects `awaiting_host_render` if its count exceeds `HostCapabilities.max_references`, if there are attachments and the limit is unknown, or if `original_retrieval` is `Unsupported`. The request keeps the full reference set. If a request exceeds the limit, use a capable host or prepare a local proposal. Verify forwarded inputs before treating them as evidence.
+`prepare_jobs` counts unique image attachments by `(relpath, sha256)` for each page. Several character associations can share one PNG. `plan` previews the route for the largest per-page attachment count. A route selects `awaiting_host_render` if its count exceeds `HostCapabilities.max_references`, if there are attachments and the limit is unknown, if source-edit support is unknown, or if original retrieval is unconfirmed. The request keeps the full reference set. Job preparation reads the current project, locked palette and style together after it receives the capability record. A waiting route cannot reserve an attempt. Prepare a new request once the host can take the job. A capability record needs a tool identity, schema evidence and a UTC observation time ending in `Z`. If a request exceeds the limit, use a capable host or prepare a local proposal. Verify forwarded inputs before treating them as evidence.
 
 If the route can proceed, use native-mask source editing when you can verify source and mask inputs. If the tool accepts the source but no verified native mask, request a source-conditioned proposal and enforce the mask during local composition. If source input is unavailable, use a palette-only route or local input. A `palette_sheet` remains valid palette evidence, but it cannot be used as a spatial `smooth-field` proposal even if its image dimensions happen to match the page. Use reviewed swatches with local `region-flat` composition or obtain a source-bound page proposal.
 
@@ -27,6 +27,8 @@ Use the approved base color and the actual patch as appearance evidence. `chroma
 Numeric mappings that no longer match current resolved page evidence are withheld. After mask edits, prepare fresh correspondence evidence or supply explicit current targets. When replacing prior material assignments, follow the reviewed manual replacement and `palette rebind-materials` workflow. Reduce the number of patches or targets if the request exceeds the documented 16 MiB exchange limit.
 
 ## Submit, retrieve, and ingest
+
+Before planning or starting a submission, record a nonblank tool name, nonblank schema evidence and an RFC 3339 observation timestamp in UTC ending in `Z`. Omit an unknown model name. An invalid observation leaves the submission budget available for a corrected snapshot.
 
 1. For material-guided rendering, use `plan --project <path> --capabilities <path> --mode smooth-field` and `jobs prepare --project <path> --capabilities <path> --mode smooth-field`. Read the immutable `RenderJobRequest` and bind the page, crop rectangle, source digest and dimensions, transform, region IDs, approved reference set, and mask/palette/style/scene revisions.
 2. Confirm permission to send the actual inputs to the destination. Run `jobs begin-attempt --project <path> --job <id> --capabilities <path>` before any tool call. Keep its attempt ID, and reuse the same request key for that attempt if the host supports one. Respect the job budget and the one-pending default per coordinator.
@@ -83,7 +85,7 @@ Inspect [source page and native crop]. For [region IDs], return source-pixel bou
 ### Single targeted color repair
 
 ```text
-Correct [defect code] for [page, region, crop and current artifact revision] using the supplied approved evidence. Retain passing areas and the original composition. Return the original repair candidate using the transform declared in the request. Name any affected dependency. Do not approve the repair. Request fresh Stage 5a review after local recomposition.
+Correct [defect code] for [page, region, crop and current artifact revision] using [selected_material_ref_id for that region and its verified attachment] when the request binds material samples. Retain passing areas and the original composition. Return the original repair candidate using the transform declared in the request. Name any affected dependency. Do not approve the repair. Request fresh Stage 5a review after local recomposition.
 ```
 
 ### Final visual review
