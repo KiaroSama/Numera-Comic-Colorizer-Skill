@@ -78,6 +78,7 @@ pub(crate) fn inventory(root: &Path) -> Result<Vec<String>> {
             CLAUDE_MARKET,
             MUSE_MARKET,
             ".hermes-plugin/__init__.py",
+            ".opencode/v1.js",
             "index.js",
         ])
         .map(str::to_owned)
@@ -177,6 +178,7 @@ pub(crate) fn plugins(root: &Path) -> Result<()> {
                     && doc["main"] == "./index.js"
                     && doc["pi"]["skills"] == json!(["./skills"])
                     && local(root, "index.js")?.is_file()
+                    && local(root, ".opencode/v1.js")?.is_file()
             }
             _ => false,
         };

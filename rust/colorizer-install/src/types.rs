@@ -61,7 +61,8 @@ impl PluginFormat {
             Self::Kimi => &[".kimi-plugin/plugin.json"],
             Self::Muse => &[".muse-plugin/plugin.json", ".muse-plugin/marketplace.json"],
             Self::Gemini => &["gemini-extension.json"],
-            Self::Pi | Self::OpenCode => &["package.json", "index.js"],
+            Self::Pi => &["package.json", "index.js"],
+            Self::OpenCode => &["package.json", "index.js", ".opencode/v1.js"],
             Self::SkillsOnly => &[],
             Self::PortableBinary => {
                 if cfg!(windows) {
@@ -80,12 +81,12 @@ impl PluginFormat {
         )
     }
 
-    // Hermes loads the manifest and registration module next to the skills directory.
+    // Dedicated hosts look for their own entry points next to the skills directory.
     pub(crate) fn destination(self, source: &str) -> &str {
-        if self == Self::Hermes {
-            source.strip_prefix(".hermes-plugin/").unwrap_or(source)
-        } else {
-            source
+        match self {
+            Self::Hermes => source.strip_prefix(".hermes-plugin/").unwrap_or(source),
+            Self::Copilot => source.strip_prefix(".copilot-plugin/").unwrap_or(source),
+            _ => source,
         }
     }
 

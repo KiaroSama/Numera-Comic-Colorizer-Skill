@@ -10,7 +10,7 @@ copilot plugin install numera-comic-colorizer@numera-comic-colorizer-skill
 copilot plugin list
 ```
 
-The repository includes a Copilot manifest and a compatible marketplace index. Look for the enabled plugin and two installed skills. For a local copy, point `copilot plugin marketplace add` at the extracted archive directory. VS Code users can also use the skills directory below.
+The repository includes a Copilot manifest and a compatible marketplace index. For a direct install, `--format copilot` places the Copilot manifest at the installed root as `plugin.json`. Check that directory with `copilot --plugin-dir /absolute/path/to/numera-copilot plugin list`. Look for the enabled plugin and two installed skills. For a local copy, point `copilot plugin marketplace add` at the extracted archive directory. VS Code users can also use the skills directory below.
 
 ## Hermes Agent
 
@@ -45,7 +45,15 @@ Run the commands from the extracted archive or a clean checkout when a command u
 
 ### OpenCode
 
-Use `"plugin"` for V1 and `"plugins"` for V2 (2.0.4 or later). Merge the entry into the existing array in `opencode.json`. For example, on V2 use the directory containing `index.js`.
+Merge one entry into your existing `opencode.json`. For V1, point directly at the callable entry point. Older loaders invoke every export, so they need this file.
+
+```json
+{
+  "plugin": ["file:///absolute/path/to/numera-comic-colorizer/.opencode/v1.js"]
+}
+```
+
+For V2 (2.0.4 or later), use the directory containing `index.js`.
 
 ```json
 {

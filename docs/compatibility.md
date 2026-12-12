@@ -27,7 +27,7 @@ Import and export support black-and-white and mixed-color manga, manhwa, manhua,
 | Export (default) | Lossless PNG directory, CBZ, and Flate-compressed raster PDF |
 | Export (JPEG) | `.jpg` pages in a directory or CBZ, or `DCTDecode` raster streams in PDF |
 
-Page and character-reference import apply TIFF Orientation before masks, sampling and spread detection. Original TIFF bytes are retained. To correct an older sideways or mirrored TIFF page, reimport its original into a new workspace and redo masks and review against the upright page.
+Page and character-reference import apply TIFF Orientation before masks, sampling and spread detection. Page imports keep the original TIFF bytes. `references character-import` records the source hash and saves a PNG crop. Keep the original character-reference TIFF separately. To correct an older sideways or mirrored TIFF page, reimport its original into a new workspace and redo masks and review against the upright page.
 
 Password-protected and split RAR `.cbr` archives are unsupported. Deterministic tests cover rejection of encrypted and multi-volume RAR headers without leaving partial project state.
 

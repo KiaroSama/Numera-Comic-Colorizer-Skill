@@ -57,12 +57,6 @@ impl GpuComputeKernel {
             dispatch: Mutex::new(()),
         })
     }
-    fn ensure_device(&self) -> CoreResult<()> {
-        if self.lost.load(Ordering::Acquire) {
-            return Err(CoreError::DeviceLost("wgpu reported device loss".into()));
-        }
-        Ok(())
-    }
     fn tile(
         &self,
         source: &[[f32; 4]],
@@ -111,10 +105,7 @@ impl GpuComputeKernel {
             pass.dispatch_workgroups((output.len() as u32).div_ceil(64), 1, 1);
         }
         encoder.copy_buffer_to_buffer(&result, 0, &staging, 0, size);
-        let submission = self
-            .queue
-            .submit([encoder.finish()])
-            .ok_or_else(|| backend("Native GPU queue did not start the tile submission"))?;
+        let submission = checked_submission(self.queue.submit([encoder.finish()]), &self.lost)?;
         let (send, receive) = std::sync::mpsc::channel();
         staging
             .slice(..)
@@ -125,13 +116,11 @@ impl GpuComputeKernel {
             submission_index: Some(submission),
             timeout: Some(Duration::from_secs(30)),
         });
-        self.ensure_device()?;
+        ensure_device(&self.lost)?;
         poll.map_err(backend)?;
-        let mapped = receive
-            .recv_timeout(Duration::from_secs(2))
-            .map_err(backend)?;
-        self.ensure_device()?;
-        mapped.map_err(backend)?;
+        let mapped = receive.recv_timeout(Duration::from_secs(2));
+        ensure_device(&self.lost)?;
+        mapped.map_err(backend)?.map_err(backend)?;
         let view = staging.slice(..).get_mapped_range().map_err(backend)?;
         bytemuck::cast_slice_mut(output).copy_from_slice(&view);
         drop(view);
@@ -162,7 +151,7 @@ impl ComputeKernel for GpuComputeKernel {
             .dispatch
             .lock()
             .map_err(|_| CoreError::Backend("GPU dispatch lock poisoned".into()))?;
-        self.ensure_device()?;
+        ensure_device(&self.lost)?;
         let limits = self.device.limits();
         let budget = MemoryBudget {
             bytes: self
@@ -185,6 +174,19 @@ impl ComputeKernel for GpuComputeKernel {
         result
     }
 }
+fn ensure_device(lost: &AtomicBool) -> CoreResult<()> {
+    if lost.load(Ordering::Acquire) {
+        return Err(CoreError::DeviceLost("wgpu reported device loss".into()));
+    }
+    Ok(())
+}
+
+fn checked_submission<T>(submission: Option<T>, lost: &AtomicBool) -> CoreResult<T> {
+    // The loss callback can fire inside submit. Preserve the signal for automatic CPU retry.
+    ensure_device(lost)?;
+    submission.ok_or_else(|| backend("Native GPU queue did not start the tile submission"))
+}
+
 fn backend(error: impl std::fmt::Display) -> CoreError {
     CoreError::Backend(error.to_string())
 }
@@ -192,6 +194,21 @@ fn backend(error: impl std::fmt::Display) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn submission_distinguishes_a_lost_device_from_a_backend_refusal() {
+        let lost = AtomicBool::new(false);
+        assert_eq!(checked_submission(Some(42), &lost).unwrap(), 42);
+        assert!(matches!(
+            checked_submission(None::<u32>, &lost),
+            Err(CoreError::Backend(_))
+        ));
+        lost.store(true, Ordering::Release);
+        assert!(matches!(
+            checked_submission(None::<u32>, &lost),
+            Err(CoreError::DeviceLost(_))
+        ));
+    }
 
     #[test]
     fn native_queue_reads_back_each_submitted_tile() {

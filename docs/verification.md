@@ -20,7 +20,7 @@ The initial round-08 native run recorded subprocess timeouts in the Windows x64 
 
 The workspace uses lopdf 0.48.0. Its PDF real objects accept f64, while the project's saved geometry retains f32 precision. The PDF tests include a finite source value above the representable f32 range and require import to reject it. [Upstream release](https://github.com/J-F-Liu/lopdf/releases/tag/v0.48.0)
 
-The v1.2.1 release used wgpu 30.0.2. The wgpu 31.0.1 update removes the obsolete `parking_lot` feature and waits for the specific native queue submission that produced each tile. A queue that fails to start the submission returns a backend error before readback. The `native_queue_reads_back_each_submitted_tile` test checks two tiles through the native WGSL pipeline and can run on software Vulkan. A release with the new backend requires fresh physical GPU parity evidence on its integration commit. [wgpu release](https://github.com/gfx-rs/wgpu/releases/tag/v31.0.1) · [Queue submission contract](https://docs.rs/wgpu/31.0.1/wgpu/struct.Queue.html#method.submit)
+The v1.2.1 release used wgpu 30.0.2. The wgpu 31.0.1 update removes the obsolete `parking_lot` feature and waits for the specific native queue submission that produced each tile. If the queue refuses a submission after reporting device loss, automatic mode retries the page on CPU. Other refusals return a backend error before readback. The `native_queue_reads_back_each_submitted_tile` test checks two tiles through the native WGSL pipeline and can run on software Vulkan. A hardware parity claim requires fresh workstation evidence tied to the release commit. The 1.2.2 release defers A27 until a physical adapter is available. See [the release procedure](../README.md#releases-and-tags). [wgpu release](https://github.com/gfx-rs/wgpu/releases/tag/v31.0.1) · [Queue submission contract](https://docs.rs/wgpu/31.0.1/wgpu/struct.Queue.html#method.submit)
 
 ## Character correspondence verification
 
@@ -111,6 +111,7 @@ On a workstation with a physical DX12 or Vulkan GPU, run these commands from the
 ```powershell
 & ./bin/numera-comic-colorizer.exe doctor --json
 cargo test --locked -p colorizer-gpu --test parity -- --nocapture
+cargo run --locked -p xtask -- evaluate --offline --device gpu
 ```
 
 Check `compute.backend`, `compute.adapter`, and `compute.fallback_reason` in `doctor`. In the test output, record the hardware adapter, backend, and driver for each parity run. Count a backend as verified only if the test ran on that physical GPU and passed. A passing CPU fallback or software adapter does not verify hardware parity. Protected RGBA8 and RGBA16 samples must match exactly; editable samples may differ by at most one least-significant bit.

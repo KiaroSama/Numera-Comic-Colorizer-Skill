@@ -42,7 +42,8 @@ for host in agent-plugins claude-code codex cursor antigravity copilot devin her
     done
     case "$host" in
         hermes) cmp portable/.hermes-plugin/__init__.py "$dest/__init__.py" ;;
-        copilot) cmp portable/.copilot-plugin/plugin.json "$dest/.copilot-plugin/plugin.json" ;;
+        copilot) cmp portable/.copilot-plugin/plugin.json "$dest/plugin.json" ;;
+        opencode) cmp portable/.opencode/v1.js "$dest/.opencode/v1.js" ;;
         skills-only) test ! -e "$dest/commands" ;;
     esac
     "$cli" --json uninstall --target "$dest" >/dev/null

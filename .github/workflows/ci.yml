@@ -33,7 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           unexpected=$(git ls-files '*.py' '*.js' '*.ts' '*.mjs' '*.cjs' '.cargo/**' \
-            ':(exclude,top).hermes-plugin/__init__.py' ':(exclude,top)index.js')
+            ':(exclude,top).hermes-plugin/__init__.py' ':(exclude,top)index.js' ':(exclude,top).opencode/v1.js')
           if [[ -n "$unexpected" ]]; then
             printf 'Unexpected runtime source or Cargo configuration\n%s\n' "$unexpected" >&2
             exit 1

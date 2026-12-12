@@ -47,13 +47,17 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import plugin, { NumeraPlugin } from "./index.js";
+import * as legacy from "./.opencode/v1.js";
 
 const pkg = JSON.parse(readFileSync("package.json", "utf8"));
 assert.equal(pkg.main, "./index.js");
 assert.deepEqual(pkg.pi.skills, ["./skills"]);
 assert.equal(plugin.id, pkg.name);
 assert.equal(plugin.server, NumeraPlugin);
-const v1 = await NumeraPlugin();
+// Older OpenCode versions call every distinct export as a plugin function.
+const loaders = [...new Set(Object.values(legacy))];
+assert.deepEqual(loaders, [NumeraPlugin]);
+const v1 = await loaders[0]({});
 const config = { skills: { paths: ["/other"] } };
 await v1.config(config);
 await v1.config(config);

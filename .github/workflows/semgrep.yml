@@ -42,7 +42,7 @@ jobs:
             --error \
             --sarif \
             --output semgrep.sarif \
-            rust xtask .hermes-plugin/__init__.py index.js .github/workflows
+            rust xtask .hermes-plugin/__init__.py .opencode/v1.js index.js .github/workflows
       - name: Upload Semgrep SARIF to GitHub Code Scanning
         if: always() && hashFiles('semgrep.sarif') != ''
         uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6

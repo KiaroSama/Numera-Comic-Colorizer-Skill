@@ -278,17 +278,24 @@ fn every_host_has_both_skills_and_only_its_own_entry_points() {
             Codex => &[".codex-plugin/plugin.json"],
             Cursor => &[".cursor-plugin/plugin.json"],
             Antigravity => &[".antigravity-plugin/plugin.json"],
-            Copilot => &[".copilot-plugin/plugin.json"],
+            Copilot => &["plugin.json"],
             Devin => &[".devin-plugin/plugin.json"],
             Hermes => &["__init__.py", "plugin.yaml"],
             Kimi => &[".kimi-plugin/plugin.json"],
             Muse => &[".muse-plugin/marketplace.json", ".muse-plugin/plugin.json"],
             Gemini => &["gemini-extension.json"],
-            Pi | OpenCode => &["index.js", "package.json"],
+            Pi => &["index.js", "package.json"],
+            OpenCode => &[".opencode/v1.js", "index.js", "package.json"],
             SkillsOnly => &[],
             PortableBinary => panic!("binary listed as a skill format"),
         };
         assert_eq!(loaders, expected, "{format:?}");
+        if format == Copilot {
+            assert_eq!(
+                fs::read(target.join("plugin.json")).unwrap(),
+                fs::read(root.join(".copilot-plugin/plugin.json")).unwrap()
+            );
+        }
         if format == SkillsOnly {
             assert!(!target.join("commands").exists());
         }

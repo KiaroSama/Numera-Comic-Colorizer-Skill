@@ -11,6 +11,7 @@
 .kimi-plugin/plugin.json
 .muse-plugin/marketplace.json
 .muse-plugin/plugin.json
+.opencode/v1.js
 commands/colorize.md
 commands/qa.md
 commands/references.md
