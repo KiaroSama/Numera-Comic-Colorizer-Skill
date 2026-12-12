@@ -24,6 +24,19 @@ hermes plugins enable numera-comic-colorizer
 
 Restart the session. The installer puts `plugin.yaml` and `__init__.py` next to `skills/`. The entry point checks both skill files before registering either one. It runs no session hooks. To use the portable Agent Plugins adapter instead, follow the [repository install](../README.md#install). Disable the plugin before removing the installation.
 
+## Codex
+
+Run these commands from the extracted archive or the repository root. The catalog points to the public Git repository, so installation needs network access.
+
+```sh
+codex plugin marketplace add .
+codex plugin list --marketplace numera-comic-colorizer-skill --available --json
+codex plugin add numera-comic-colorizer@numera-comic-colorizer-skill
+codex plugin list --marketplace numera-comic-colorizer-skill --json
+```
+
+Check that the plugin is installed and enabled. Start a new session and look for both skills. For an offline installation, use the [skills directory](#clients-that-read-skillmd) instead.
+
 ## Native loaders
 
 Run the commands from the extracted archive or a clean checkout when a command uses `./`. Host marketplaces and permissions vary. Inspect the source and approve only the plugin you chose.
@@ -31,7 +44,7 @@ Run the commands from the extracted archive or a clean checkout when a command u
 | Host | Installation |
 | --- | --- |
 | Claude Code | Use [the Claude marketplace commands](../README.md#install). |
-| Codex CLI and app | Add this repository as a marketplace. Its `.agents/plugins/marketplace.json` lists `numera-comic-colorizer`. |
+| Codex app | Add this repository as a marketplace. Its `.agents/plugins/marketplace.json` lists `numera-comic-colorizer`. |
 | Cursor | Open the plugin directory containing `.cursor-plugin/plugin.json` in the local plugin workflow. |
 | Antigravity | `agy plugin install https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill` |
 | Devin CLI | `devin plugins install KiaroSama/Numera-Comic-Colorizer-Skill` |

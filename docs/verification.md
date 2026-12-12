@@ -2,7 +2,9 @@
 
 ## Host packages and dependency checks in 1.2.2
 
-Each native job reopens the portable ZIP, installs both skills for every [host layout](plugin-installation.md), updates the installation and removes it while retaining an unrelated skill. Installer tests cover an incomplete skill pair, missing Hermes entry files and source tampering between planning and staging. `bash .github/scripts/check-host-plugins.sh` exercises the Hermes registration API, both OpenCode APIs and the Pi package declaration in isolation. A successful check does not certify a live host session. Download `colorizer-offline-acceptance` from the CI run for individual A01–A39 results.
+Each native job reopens the portable ZIP, installs both skills for every [host layout](plugin-installation.md), updates the installation and removes it while retaining an unrelated skill. Installer tests cover an incomplete skill pair, missing Hermes entry files and source tampering between planning and staging. Download `colorizer-offline-acceptance` from the CI run for individual A01–A39 results.
+
+`bash .github/scripts/check-host-plugins.sh` checks the Codex marketplace policy, the Hermes registration API, both OpenCode APIs and the Pi package declaration in isolation. Codex rejects an unknown authentication policy before it can list the plugin. The catalog uses `ON_INSTALL`, the [Codex default](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core-plugins/src/marketplace.rs#L172-L179). To check actual discovery, follow the [Codex installation steps](plugin-installation.md#codex) in a fresh profile.
 
 The dependency floor for `serde_json` is 1.0.157 to address [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html) and [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html). The lockfile retains both required `rustc-hash` series. The Windows dependency in `rars` 0.13.2 through 0.13.4 still prevents an upgrade from 0.13.1. Keep checking newer releases against the advisory policy.
 

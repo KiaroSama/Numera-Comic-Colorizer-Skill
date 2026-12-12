@@ -50,6 +50,15 @@ import plugin, { NumeraPlugin } from "./index.js";
 import * as legacy from "./.opencode/v1.js";
 
 const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+const market = JSON.parse(readFileSync(".agents/plugins/marketplace.json", "utf8"));
+const codex = JSON.parse(readFileSync(".codex-plugin/plugin.json", "utf8"));
+assert.equal(market.name, "numera-comic-colorizer-skill");
+assert.deepEqual(market.plugins.map(entry => entry.name), [codex.name]);
+assert.equal(codex.name, pkg.name);
+const { installation, authentication } = market.plugins[0].policy;
+assert.equal(installation, "AVAILABLE");
+assert.ok(["ON_INSTALL", "ON_USE"].includes(authentication), "Unsupported Codex authentication policy");
+
 assert.equal(pkg.main, "./index.js");
 assert.deepEqual(pkg.pi.skills, ["./skills"]);
 assert.equal(plugin.id, pkg.name);
