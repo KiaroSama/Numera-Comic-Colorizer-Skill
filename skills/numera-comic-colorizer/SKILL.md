@@ -13,6 +13,8 @@ The Rust CLI owns local import, exchange validation, composition, and QA. A host
 
 ## Start or resume
 
+Check that the host can find the signed `numera-comic-colorizer` CLI and the companion `numera-comic-colorizer-character-sheets` skill. Use the host's registered skill name if it adds a plugin prefix.
+
 Get the source, output location and format (page folder, CBZ, or raster PDF), and any user-locked colors or approved references. Use lossless delivery unless the user requests a JPEG quality level. Keep originals, working files, and exports separate. For an existing project, run `status` and `resume` before starting work. Run sequentially unless parallel mode is authorized for this workflow; [parallel coordination](references/parallel-workflow.md) governs workers and merges.
 
 PowerShell 7 example (replace the bundle, input, and project paths):

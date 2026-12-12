@@ -542,6 +542,16 @@ pub enum InstallFormat {
     Codex,
     Cursor,
     Antigravity,
+    Copilot,
+    Devin,
+    Hermes,
+    Kimi,
+    Muse,
+    Gemini,
+    Pi,
+    #[value(name = "opencode", alias = "open-code")]
+    OpenCode,
+    SkillsOnly,
     PortableBinary,
 }
 impl From<InstallFormat> for colorizer_install::PluginFormat {
@@ -552,6 +562,15 @@ impl From<InstallFormat> for colorizer_install::PluginFormat {
             InstallFormat::Codex => Self::Codex,
             InstallFormat::Cursor => Self::Cursor,
             InstallFormat::Antigravity => Self::Antigravity,
+            InstallFormat::Copilot => Self::Copilot,
+            InstallFormat::Devin => Self::Devin,
+            InstallFormat::Hermes => Self::Hermes,
+            InstallFormat::Kimi => Self::Kimi,
+            InstallFormat::Muse => Self::Muse,
+            InstallFormat::Gemini => Self::Gemini,
+            InstallFormat::Pi => Self::Pi,
+            InstallFormat::OpenCode => Self::OpenCode,
+            InstallFormat::SkillsOnly => Self::SkillsOnly,
             InstallFormat::PortableBinary => Self::PortableBinary,
         }
     }

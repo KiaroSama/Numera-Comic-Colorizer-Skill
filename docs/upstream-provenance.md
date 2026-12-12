@@ -24,7 +24,7 @@ The upstream `revayat-comic-cli/Cargo.toml` declared `GPL-3.0-only`; its five pl
 | Balloon and text geometry | `colorizer-vision` builds `P/E/U/A/R` masks. `colorcore-rs` applies linear-light color fields and checks for new chromatic contours. |
 | Artifact-bound review packs | `colorizer-review` binds receipts to hashes, rejects duplicate or unknown keys, records `review_mode`, and checks publication. |
 | Transactional installation | `colorizer-install` stages changes, checks digests, and rolls back failed installs with its own ownership markers. |
-| Plugin layouts and six-stage, seven-role workflow | The colorizer provides five manifest formats and its own marketplace entry, commands, prompts, and references. |
+| Plugin layouts and six-stage, seven-role workflow | The colorizer ships its own manifests, marketplace indexes, commands and references. The [host layouts](plugin-installation.md) follow the discovery conventions used by [Understand Anything](https://github.com/Egonex-AI/Understand-Anything) and [Superpowers](https://github.com/obra/superpowers). |
 
 ## Upstream modules and dependencies excluded
 

@@ -11,14 +11,14 @@ Colorize manga, manhwa, manhua, and comics while preserving the original ink, te
 [![Cargo workspace tests](https://img.shields.io/badge/tests-Cargo%20workspace-0d9488?style=flat-square)](#testing-and-verification)
 [![Pinned Rust toolchain](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FKiaroSama%2FNumera-Comic-Colorizer-Skill%2Fmain%2Frust-toolchain.toml&query=%24.toolchain.channel&label=Rust&style=flat-square&color=8b5cf6)](rust-toolchain.toml)
 [![Windows and Linux, x64 and arm64](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%28x64%20%7C%20arm64%29-0891b2?style=flat-square)](#install)
-[![Five plugin formats and portable CLI](https://img.shields.io/badge/install-5%20plugins%20%7C%20portable%20CLI-4f46e5?style=flat-square)](#install)
+[![Fourteen skill layouts and portable CLI](https://img.shields.io/badge/install-14%20skill%20layouts%20%7C%20portable%20CLI-4f46e5?style=flat-square)](#install)
 [![English documentation](https://img.shields.io/badge/docs-English-0284c7?style=flat-square)](docs/specification.md)
 [![Repository size](https://img.shields.io/github/repo-size/KiaroSama/Numera-Comic-Colorizer-Skill?style=flat-square&color=ca8a04)](#workspace-layout)
 [![Pure Rust and wgpu](https://img.shields.io/badge/runtime-pure%20Rust%20%7C%20wgpu-059669?style=flat-square)](#architecture)
 [![Manga, manhwa, manhua, and comics](https://img.shields.io/badge/scope-manga%20%7C%20manhwa%20%7C%20manhua%20%7C%20comics-e11d48?style=flat-square)](#overview)
 [![Six stages and seven roles](https://img.shields.io/badge/workflow-6%20stages%20%7C%207%20roles-7c3aed?style=flat-square)](skills/numera-comic-colorizer/references/multi-agent-workflow.md)
 [![Signed release archives](https://img.shields.io/badge/releases-signed%20archives-b45309?style=flat-square)](#releases-and-tags)
-[![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)
+[![Support donations](https://img.shields.io/badge/Support-donations-d04a9a?style=flat-square)](#donate)
 
 </div>
 
@@ -48,8 +48,17 @@ Download the signed ZIP for your platform from the [latest GitHub release](https
 | Codex | [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json) |
 | Cursor | [`.cursor-plugin/plugin.json`](.cursor-plugin/plugin.json) |
 | Antigravity | [`.antigravity-plugin/plugin.json`](.antigravity-plugin/plugin.json) |
+| GitHub Copilot | [`.copilot-plugin/plugin.json`](.copilot-plugin/plugin.json) |
+| Hermes Agent | [`.hermes-plugin/plugin.yaml`](.hermes-plugin/plugin.yaml) |
+| Devin CLI | [`.devin-plugin/plugin.json`](.devin-plugin/plugin.json) |
+| Kimi Code | [`.kimi-plugin/plugin.json`](.kimi-plugin/plugin.json) |
+| Muse | [`.muse-plugin/plugin.json`](.muse-plugin/plugin.json) |
+| Gemini CLI | [`gemini-extension.json`](gemini-extension.json) |
+| Pi and OpenCode | [`package.json`](package.json) and [`index.js`](index.js) |
 
-All five formats include both `numera-comic-colorizer` and `numera-comic-colorizer-character-sheets`. Claude Code reads [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json). The [Agent Plugins marketplace](.agents/plugins/marketplace.json) points to the same repository.
+See the [host installation guide](docs/plugin-installation.md) for Copilot, native Hermes, OpenCode, other clients and a skills-only installation.
+
+All formats include both `numera-comic-colorizer` and `numera-comic-colorizer-character-sheets`. Claude Code reads [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json). The [Agent Plugins marketplace](.agents/plugins/marketplace.json) points to the same repository.
 
 Hermes Agent reads the root `plugin.json` using its [Agent Plugins v1 adapter](https://hermes-agent.nousresearch.com/docs/developer-guide/plugins#portable-agent-plugins-v1-packages). Install and enable the skills, then use the signed CLI from the platform ZIP above.
 
@@ -75,7 +84,7 @@ numera-comic-colorizer update --source <dir> --target <dir> --format <format> [-
 numera-comic-colorizer uninstall --target <dir> [--json]
 ```
 
-Use `agent-plugins`, `claude-code`, `codex`, `cursor`, `antigravity`, or `portable-binary` for `<format>`. Pass `--overwrite-modified` only if you intend to replace modified owned files. Keep one canonical runtime executable under `bin/`.
+Choose a [plugin format](docs/plugin-installation.md#portable-installer), `skills-only` or `portable-binary`. Pass `--overwrite-modified` only if you intend to replace modified owned files. Keep one canonical runtime executable under `bin/`.
 
 Installer operations recover an interrupted transaction before reading installed ownership, including an interruption during commit or rollback cleanup. Uninstall needs only the installation directory, including after an interrupted update. Conflicting recovery records or unrecognized files are retained for diagnosis instead of being discarded. Lock files use an absolute `LOCALAPPDATA` directory on Windows, or `XDG_STATE_HOME` / `HOME` on Linux. Empty or relative environment values are ignored, and symlinked selected paths are refused. If no valid state directory is available, the installer reports an error without changing an installation parent's permissions.
 
@@ -221,7 +230,7 @@ $ColorizerPublisher = Get-Content -Raw -Encoding utf8 'G:\Program Files\Numera C
 Set-Content -Encoding ascii -NoNewline -LiteralPath 'publisher-key.pem' -Value $ColorizerPublisher.public_key_pem
 openssl dgst -sha256 -verify publisher-key.pem -signature SHA256SUMS.sig SHA256SUMS
 if ($LASTEXITCODE -ne 0) { throw 'Checksum signature verification failed.' }
-$ColorizerArchive = 'numera-comic-colorizer-1.2.0-windows-x64.zip'
+$ColorizerArchive = 'numera-comic-colorizer-1.2.2-windows-x64.zip'
 openssl dgst -sha256 -verify publisher-key.pem -signature "$ColorizerArchive.sig" $ColorizerArchive
 if ($LASTEXITCODE -ne 0) { throw 'Archive signature verification failed.' }
 $ColorizerExpected = @(Get-Content -Encoding utf8 -LiteralPath 'SHA256SUMS' | Where-Object { ($_ -split '  ', 2)[1] -ceq $ColorizerArchive })

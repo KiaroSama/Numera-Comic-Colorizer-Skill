@@ -14,25 +14,87 @@ pub enum PluginFormat {
     Codex,
     Cursor,
     Antigravity,
+    Copilot,
+    Devin,
+    Hermes,
+    Kimi,
+    Muse,
+    Gemini,
+    Pi,
+    OpenCode,
+    SkillsOnly,
     PortableBinary,
 }
 
 impl PluginFormat {
-    pub(crate) fn manifest(self) -> &'static str {
+    /// Supported installation layouts for the pair of bundled skills.
+    pub const SKILL_FORMATS: [Self; 14] = [
+        Self::AgentPlugins,
+        Self::ClaudeCode,
+        Self::Codex,
+        Self::Cursor,
+        Self::Antigravity,
+        Self::Copilot,
+        Self::Devin,
+        Self::Hermes,
+        Self::Kimi,
+        Self::Muse,
+        Self::Gemini,
+        Self::Pi,
+        Self::OpenCode,
+        Self::SkillsOnly,
+    ];
+
+    pub(crate) fn entry_points(self) -> &'static [&'static str] {
         match self {
-            Self::AgentPlugins => "plugin.json",
-            Self::ClaudeCode => ".claude-plugin/plugin.json",
-            Self::Codex => ".codex-plugin/plugin.json",
-            Self::Cursor => ".cursor-plugin/plugin.json",
-            Self::Antigravity => ".antigravity-plugin/plugin.json",
+            Self::AgentPlugins => &["plugin.json", ".agents/plugins/marketplace.json"],
+            Self::ClaudeCode => &[
+                ".claude-plugin/plugin.json",
+                ".claude-plugin/marketplace.json",
+            ],
+            Self::Codex => &[".codex-plugin/plugin.json"],
+            Self::Cursor => &[".cursor-plugin/plugin.json"],
+            Self::Antigravity => &[".antigravity-plugin/plugin.json"],
+            Self::Copilot => &[".copilot-plugin/plugin.json"],
+            Self::Devin => &[".devin-plugin/plugin.json"],
+            Self::Hermes => &[".hermes-plugin/plugin.yaml", ".hermes-plugin/__init__.py"],
+            Self::Kimi => &[".kimi-plugin/plugin.json"],
+            Self::Muse => &[".muse-plugin/plugin.json", ".muse-plugin/marketplace.json"],
+            Self::Gemini => &["gemini-extension.json"],
+            Self::Pi | Self::OpenCode => &["package.json", "index.js"],
+            Self::SkillsOnly => &[],
             Self::PortableBinary => {
                 if cfg!(windows) {
-                    "bin/numera-comic-colorizer.exe"
+                    &["bin/numera-comic-colorizer.exe"]
                 } else {
-                    "bin/numera-comic-colorizer"
+                    &["bin/numera-comic-colorizer"]
                 }
             }
         }
+    }
+
+    pub(crate) fn includes_commands(self) -> bool {
+        matches!(
+            self,
+            Self::AgentPlugins | Self::ClaudeCode | Self::Codex | Self::Cursor | Self::Antigravity
+        )
+    }
+
+    // Hermes loads the manifest and registration module next to the skills directory.
+    pub(crate) fn destination(self, source: &str) -> &str {
+        if self == Self::Hermes {
+            source.strip_prefix(".hermes-plugin/").unwrap_or(source)
+        } else {
+            source
+        }
+    }
+
+    pub(crate) fn source(self, destination: &str) -> &str {
+        self.entry_points()
+            .iter()
+            .copied()
+            .find(|path| self.destination(path) == destination)
+            .unwrap_or(destination)
     }
 }
 
@@ -79,6 +141,7 @@ pub enum InstallConflict {
 #[derive(Clone, Debug)]
 pub struct InstallPlan {
     pub(crate) source_root: Option<PathBuf>,
+    pub(crate) bundled: bool,
     pub(crate) target_root: PathBuf,
     pub(crate) mode: InstallMode,
     pub(crate) format: PluginFormat,

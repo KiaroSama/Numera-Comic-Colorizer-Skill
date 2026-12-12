@@ -84,6 +84,8 @@ The Rust workflow does not call external image or web tools. Run `cargo run --lo
 
 ## Release packaging
 
-The repository has two marketplace indexes: `.agents/plugins/marketplace.json` and `.claude-plugin/marketplace.json`. Claude Code uses its index to discover the plugin in the repository root. The portable installer does not use that index. See [install](../README.md#install) for the marketplace commands.
+The [installer](plugin-installation.md) filters a sorted asset inventory by host. Agent Plugins, Claude Code and Muse each have a marketplace index. The two skills and their references share one source tree. The installer maps Hermes entry files to the root of the installed plugin and verifies their digests before committing the transaction. The other layouts retain their relative paths. A skills-only install skips commands and loaders.
+
+Hermes requires a Python registration module. OpenCode V2 loads `index.js` from a package directory, so the entry point uses a type-checked JavaScript module with JSDoc types. Pi reads the same package's skill paths. These files run in the host. Neither the Rust CLI nor the installer starts an interpreter.
 
 GitHub Actions resolves the release tag to a commit and builds from that SHA. The protected signing job rechecks the tag and verifies each archive's embedded source SHA before signing. Releases cover Windows and Linux on x64 and arm64 only; the project ships no macOS or 32-bit packages. The README is English only. See [verification](verification.md) for release evidence and the [Semgrep workflow pin and refresh procedure](verification.md#github-actions-ci-and-security-workflows).

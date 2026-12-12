@@ -9,16 +9,7 @@ pub(super) fn verify_in_isolation(root: &Path) -> Result<String> {
         .map(|path| fs::read(root.join(path)))
         .into_iter()
         .collect::<std::io::Result<Vec<_>>>()?;
-    for (index, format) in [
-        PluginFormat::AgentPlugins,
-        PluginFormat::ClaudeCode,
-        PluginFormat::Codex,
-        PluginFormat::Cursor,
-        PluginFormat::Antigravity,
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (index, format) in PluginFormat::SKILL_FORMATS.into_iter().enumerate() {
         let parent = temp.path().join(format!("host café {index}"));
         fs::create_dir(&parent)?;
         let marker = "skills/revayat-comic/SKILL.md";
@@ -40,7 +31,7 @@ pub(super) fn verify_in_isolation(root: &Path) -> Result<String> {
     }
     temp.close()?;
     Ok(
-        "Installed both skills through all five formats in Unicode paths and verified unrelated plugin bytes."
+        "Installed both skills through every host layout in Unicode paths and verified unrelated plugin bytes."
             .into(),
     )
 }

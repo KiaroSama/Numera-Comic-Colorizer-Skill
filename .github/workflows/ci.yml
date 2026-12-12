@@ -28,15 +28,17 @@ jobs:
           for path in .ai/memory.md .cargo/config.toml .signing-private/publisher.pfx bin/numera-comic-colorizer work/project.json; do
             git check-ignore --quiet "$path"
           done
-      - name: Verify zero Python or Node source files and clean .cargo ignore
+      - name: Check both host entry points and keep the Rust runtime isolated
         shell: bash
         run: |
           set -euo pipefail
-          if [ -n "$(git ls-files '*.py' '*.js' '*.ts' '.cargo/**')" ]; then
-            echo "Forbidden tracked non-Rust runtime or .cargo file detected:" >&2
-            git ls-files '*.py' '*.js' '*.ts' '.cargo/**' >&2
+          unexpected=$(git ls-files '*.py' '*.js' '*.ts' '*.mjs' '*.cjs' '.cargo/**' \
+            ':(exclude,top).hermes-plugin/__init__.py' ':(exclude,top)index.js')
+          if [[ -n "$unexpected" ]]; then
+            printf 'Unexpected runtime source or Cargo configuration\n%s\n' "$unexpected" >&2
             exit 1
           fi
+          bash .github/scripts/check-host-plugins.sh
       - name: Install Rust 1.100.1
         shell: bash
         run: |
@@ -135,6 +137,7 @@ jobs:
           test "$(cat "$caller_state")" = 'caller-owned'
           printf '%s\n' "$REPORT" | jq '.counts'
           printf '%s\n' "$REPORT" | jq -e -f .github/scripts/check-acceptance.jq >/dev/null
+          printf '%s\n' "$REPORT" > "$RUNNER_TEMP/offline-acceptance.json"
           for change in '.counts.fail = 7' \
             '.cases[9].status = "not_exercised" | .cases[21].status = "pass" | .counts = (reduce .cases[] as $c ({}; .[$c.status] += 1))'; do
             invalid_report="$(jq "$change" <<< "$REPORT")"
@@ -143,6 +146,13 @@ jobs:
               exit 1
             fi
           done
+      - name: Save offline case verdicts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: colorizer-offline-acceptance
+          path: ${{ runner.temp }}/offline-acceptance.json
+          retention-days: 14
+          if-no-files-found: error
       - name: Save developer evaluator for local live verification
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -164,7 +174,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for f in plugin.json .claude-plugin/plugin.json .codex-plugin/plugin.json .cursor-plugin/plugin.json .antigravity-plugin/plugin.json .agents/plugins/marketplace.json config/qa-policy.json docs/signing/publisher.json tests/fixtures/manifest.json schemas/*.schema.json; do
+          for f in plugin.json .*-plugin/plugin.json .*-plugin/marketplace.json .hermes-plugin/plugin.yaml gemini-extension.json package.json .agents/plugins/marketplace.json config/qa-policy.json docs/signing/publisher.json tests/fixtures/manifest.json schemas/*.schema.json; do
             jq empty "$f"
           done
           jq -e '(.defects | length) == 15 and (.thresholds.max_protected_changed_pixels.value == 0)' config/qa-policy.json >/dev/null
