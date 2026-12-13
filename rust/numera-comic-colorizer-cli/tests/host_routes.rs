@@ -3,6 +3,8 @@ mod approved_appearance;
 #[path = "support/flow.rs"]
 #[allow(dead_code)]
 mod flow;
+#[path = "support/host_admission.rs"]
+mod host_admission;
 #[cfg(target_os = "linux")]
 #[path = "support/prepare_snapshot.rs"]
 mod prepare_snapshot;

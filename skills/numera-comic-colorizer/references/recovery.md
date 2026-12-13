@@ -4,6 +4,8 @@ Run `status --project <path>` and `resume --project <path>` on the existing proj
 
 `ready_job_ids` contains requests whose stored route and current project inputs allow a new attempt. Read `blocked_job_reasons` for each blocked ID. Re-prepare obsolete requests after updating the palette or host. Use `reconcile_attempts` to look up an existing attempt by its original job and attempt IDs. The CLI checks the supplied host capabilities again before recording a new intent.
 
+For a locked chapter, restore a missing palette, style lock or scene context from the matching project revision. A spatial job also needs the original mask manifest, rasters and region evidence for its page. Check `resume` after restoring these files. A blocked request keeps its attempt budget. Reconcile any existing submission before starting another one.
+
 | State | Action |
 | --- | --- |
 | Intent persisted, outcome unknown | Look up the same attempt ID and existing external handle if present. Do not automatically send another submission. If the host cannot settle the outcome, report it and seek a deliberate decision within the remaining budget. |

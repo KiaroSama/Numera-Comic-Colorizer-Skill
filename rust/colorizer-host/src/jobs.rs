@@ -474,9 +474,7 @@ fn validate_submission_bindings(
                 .any(|r| r.role == "character_material_patch")
             || project.cast_scope_active
             || job.cast_approval_sha256.is_some()
-            || has_bound_inputs
-                && path(root, format!("references/palette-{}.json", job.palette_rev))?
-                    .try_exists()?;
+            || path(root, format!("references/palette-{}.json", job.palette_rev))?.try_exists()?;
         return if needs_palette {
             Err(ColorizerError::MissingArtifact(
                 "current locked palette".into(),
@@ -607,8 +605,20 @@ pub fn recover_host_jobs(
     jobs: &[RenderJobRequest],
     attempts: &[RenderAttempt],
 ) -> ColorizerResult<RecoveryPlan> {
+    recover_host_jobs_with_check(root, project, jobs, attempts, |_, _| Ok(()))
+}
+
+/// Check the caller's local rendering inputs only for jobs eligible for a fresh attempt.
+pub fn recover_host_jobs_with_check(
+    root: &WorkRoot,
+    project: &Project,
+    jobs: &[RenderJobRequest],
+    attempts: &[RenderAttempt],
+    mut check: impl FnMut(&Project, &RenderJobRequest) -> ColorizerResult<()>,
+) -> ColorizerResult<RecoveryPlan> {
     reconcile_recovery_with(project, jobs, attempts, |job| {
-        submission_route(root, project, job).map(|_| ())
+        submission_route(root, project, job)?;
+        check(project, job)
     })
 }
 
@@ -617,10 +627,21 @@ pub fn begin_attempt(
     job_id: &str,
     caps: &HostCapabilities,
 ) -> ColorizerResult<RenderAttempt> {
+    begin_attempt_with_check(root, job_id, caps, |_, _| Ok(()))
+}
+
+/// Validate the caller's local inputs under the same lock as the reservation.
+pub fn begin_attempt_with_check(
+    root: &WorkRoot,
+    job_id: &str,
+    caps: &HostCapabilities,
+    check: impl FnOnce(&Project, &RenderJobRequest) -> ColorizerResult<()>,
+) -> ColorizerResult<RenderAttempt> {
     let lock = root.lock()?;
     let project = load_project_unlocked(root)?;
     let job = read_request(root, job_id)?;
     let route = submission_route(root, &project, &job)?;
+    check(&project, &job)?;
     if caps.original_retrieval != CapabilitySupport::Supported {
         return Err(ColorizerError::Conflict(
             "prove original artifact retrieval before beginning a host attempt".into(),

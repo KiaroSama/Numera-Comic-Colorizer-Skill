@@ -40,6 +40,45 @@ fn parse_target_size(size: &str) -> ColorizerResult<(u32, u32)> {
         .ok_or_else(|| invalid("target size must be WIDTHxHEIGHT with positive integer dimensions"))
 }
 
+// CLI workspaces need the same local inputs at reservation time as at composition.
+// Standalone exchanges can carry a palette and style in memory without a scene.
+fn check_workspace_inputs(
+    root: &WorkRoot,
+    project: &Project,
+    job: &RenderJobRequest,
+) -> ColorizerResult<()> {
+    if project.scene_context_rev.is_none() {
+        return Ok(());
+    }
+    if !path(root, crate::cmd_palette::PALETTE)?.try_exists()? {
+        return Err(ColorizerError::MissingArtifact(
+            "current locked palette".into(),
+        ));
+    }
+    let style: StyleLock = optional(&path(root, "style-lock.json")?)?
+        .ok_or_else(|| ColorizerError::MissingArtifact("current style lock".into()))?;
+    style.validate()?;
+    if style.revision != job.style_rev {
+        return Err(invalid("style lock is stale"));
+    }
+    let scene: SceneContext = optional(&path(root, "scene-context.json")?)?
+        .ok_or_else(|| ColorizerError::MissingArtifact("current scene context".into()))?;
+    if scene.revision != job.scene_rev {
+        return Err(invalid("scene context is stale"));
+    }
+    scene.lighting_for(&job.page_id)?;
+    if job.expected_role == ArtifactRole::ColorProposal {
+        let page = project
+            .pages
+            .iter()
+            .find(|page| page.page_id == job.page_id)
+            .ok_or_else(|| invalid("job page no longer exists"))?;
+        crate::cmd_masks::load(root, page)
+            .map_err(|error| invalid(format!("current masks for {}: {error}", page.page_id)))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn jobs(action: Jobs) -> ColorizerResult<Value> {
     match action {
         Jobs::Prepare {
@@ -64,10 +103,11 @@ pub(crate) fn jobs(action: Jobs) -> ColorizerResult<Value> {
             capabilities,
         } => {
             let root = open(&p)?;
-            value(colorizer_host::begin_attempt(
+            value(colorizer_host::jobs::begin_attempt_with_check(
                 &root,
                 &job,
                 &read(&capabilities)?,
+                |project, job| check_workspace_inputs(&root, project, job),
             )?)
         }
         Jobs::Ingest { project: p, result } => {
@@ -107,9 +147,14 @@ pub(crate) fn recovery(project_path: &Path) -> ColorizerResult<Value> {
     let _lock = root.lock()?;
     let p = load_project_unlocked(&root)?;
     let (jobs, attempts) = history(&root)?;
-    Ok(
-        json!({"project":p,"recovery":colorizer_host::jobs::recover_host_jobs(&root,&p,&jobs,&attempts)?}),
-    )
+    let recovery = colorizer_host::jobs::recover_host_jobs_with_check(
+        &root,
+        &p,
+        &jobs,
+        &attempts,
+        |project, job| check_workspace_inputs(&root, project, job),
+    )?;
+    Ok(json!({"project": p, "recovery": recovery}))
 }
 
 #[derive(Serialize, Deserialize)]
