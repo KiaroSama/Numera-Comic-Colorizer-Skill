@@ -420,6 +420,7 @@ dependencies = [
 name = "colorizer-install"
 version = "1.2.2"
 dependencies = [
+ "same-file",
  "serde",
  "serde_json",
  "sha2",

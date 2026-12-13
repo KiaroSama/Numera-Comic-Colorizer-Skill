@@ -35,7 +35,7 @@ codex plugin add numera-comic-colorizer@numera-comic-colorizer-skill
 codex plugin list --marketplace numera-comic-colorizer-skill --json
 ```
 
-Check that the plugin is installed and enabled. Start a new session and look for both skills. For an offline installation, use the [skills directory](#clients-that-read-skillmd) instead.
+Check that the plugin is installed and enabled. Start a new session and look for both skills. The portable `--format codex` target is a plugin directory for an existing catalog, so use the extracted archive or repository root for `marketplace add`. For an offline installation, use the [skills directory](#clients-that-read-skillmd) instead.
 
 ## Native loaders
 
@@ -90,6 +90,10 @@ target="$HOME/.local/share/numera-copilot"
 ```
 
 Choose `agent-plugins`, `claude-code`, `codex`, `cursor`, `antigravity`, `copilot`, `devin`, `hermes`, `kimi`, `muse`, `gemini`, `pi` or `opencode`. Point your host at the resulting directory. The CLI tracks owned files in the target and refuses to overwrite unrelated files. Use a separate target for `portable-binary`. Keep the source and destination separate.
+
+Choose a target that supports hard links, such as NTFS on Windows. Install and update check link support before moving any existing files. The installer retains a staged link until it commits or rolls back. If interrupted recovery reports a changed file, move the conflicting file to a separate location and retry with the same target. Leave the transaction directory and backups in place.
+
+Older installers moved staged files into place. A legacy update can restore a matching backup when the destination has the recorded new digest and the stage is absent. An interrupted first install lacks that backup, so if no link remains, preserve the file separately before retrying.
 
 ### Clients that read SKILL.md
 

@@ -30,6 +30,8 @@ pub(crate) struct Swap {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Journal {
     pub ownership: String,
+    #[serde(default)]
+    pub linked_staging: bool,
     pub swaps: Vec<Swap>,
     pub create_dirs: Vec<String>,
     pub retire_dirs: Vec<String>,
@@ -155,6 +157,12 @@ impl<'a> Transaction<'a> {
         serde_json::to_writer(&file, &journal)?;
         file.sync_all()?;
         drop(file);
+        // Probe the target volume before moving any installed file into a backup.
+        if journal.swaps.iter().any(|swap| swap.after.is_some()) {
+            let probe = dir.path().join("link-probe");
+            fs::hard_link(&path, &probe).map_err(InstallError::HardLink)?;
+            fs::remove_file(probe)?;
+        }
         sync_dir(dir.path())?;
         let path = root.join(TRANSACTION_DIR);
         if metadata(&path)?.is_some() {
@@ -198,7 +206,9 @@ impl<'a> Transaction<'a> {
         if item.after.is_some() {
             let stage = self.stage(i);
             verify(local_digest(&stage)?, &item.after, &stage)?;
-            move_file(&stage, &target)?;
+            // Keep an identity witness until the terminal decision is durable.
+            fs::hard_link(&stage, &target)?;
+            sync_parent(&target)?;
         }
         verify(
             current_digest(self.root, &item.relpath)?,
@@ -209,6 +219,7 @@ impl<'a> Transaction<'a> {
 
     pub(crate) fn publish(self) -> InstallResult<()> {
         let result = (|| {
+            sync_dir(&self.dir())?;
             for dir in &self.journal.create_dirs {
                 let path = self.root.join(dir);
                 fs::create_dir(&path)?;
@@ -242,13 +253,29 @@ impl<'a> Transaction<'a> {
             let current = current_digest(self.root, &item.relpath)?;
             let backup = self.backup(i);
             let saved = local_digest(&backup)?;
-            if current == item.before && (saved.is_none() || saved == item.before) {
+            if current == item.before {
+                // Both names can survive a crash during backup or restoration.
+                if saved.is_some()
+                    && (saved != item.before || !same_file::is_same_file(&target, &backup)?)
+                {
+                    return Err(InstallError::Changed(target));
+                }
                 continue;
             }
             if saved != item.before || (current.is_some() && current != item.after) {
                 return Err(InstallError::Changed(target));
             }
             if current.is_some() {
+                let stage = self.stage(i);
+                // Older updates moved the stage away, leaving only the owned backup.
+                // A legacy fresh install with no surviving link is ambiguous.
+                let owned = match metadata(&stage)? {
+                    Some(meta) => meta.is_file() && same_file::is_same_file(&stage, &target)?,
+                    None => !self.journal.linked_staging && saved.is_some(),
+                };
+                if !owned {
+                    return Err(InstallError::Changed(target));
+                }
                 fs::remove_file(&target)?;
                 sync_parent(&target)?;
             }
@@ -261,9 +288,16 @@ impl<'a> Transaction<'a> {
     }
 
     fn clean(&self, marker: &str) -> InstallResult<()> {
-        for (i, _) in self.journal.swaps.iter().enumerate() {
-            remove_local_file(&self.stage(i))?;
-            remove_local_file(&self.backup(i))?;
+        for (i, item) in self.journal.swaps.iter().enumerate() {
+            if item.after == item.before {
+                continue;
+            }
+            if item.after.is_some() {
+                remove_local_file(&self.stage(i))?;
+            }
+            if item.before.is_some() {
+                remove_local_file(&self.backup(i))?;
+            }
         }
         let dirs = if marker == COMMITTED {
             &self.journal.retire_dirs
@@ -425,6 +459,7 @@ mod tests {
         fs::write(root.join(OWNERSHIP_MANIFEST), b"manifest v1").unwrap();
         let journal = Journal {
             ownership: OWNERSHIP_MARKER.into(),
+            linked_staging: true,
             swaps: [
                 ("a.txt", b"v1".as_slice(), b"v2".as_slice()),
                 ("b.txt", b"original".as_slice(), b"new".as_slice()),
@@ -483,6 +518,105 @@ mod tests {
         assert_restored(&root);
     }
 
+    #[test]
+    fn recovery_only_removes_a_new_target_linked_to_its_staged_file() {
+        for legacy in [false, true] {
+            for phase in ["before-stage", "separate", "linked"] {
+                let temp = tempfile::tempdir().unwrap();
+                let root = temp.path().canonicalize().unwrap();
+                let dir = root.join(TRANSACTION_DIR);
+                fs::create_dir(&dir).unwrap();
+                let mut journal = serde_json::json!({
+                    "ownership": OWNERSHIP_MARKER,
+                    "swaps": [
+                        {"relpath": "new.txt", "before": null, "after": digest(b"same")},
+                        {"relpath": OWNERSHIP_MANIFEST, "before": null, "after": digest(b"manifest")}
+                    ],
+                    "create_dirs": [], "retire_dirs": []
+                });
+                if !legacy {
+                    journal["linked_staging"] = true.into();
+                }
+                fs::write(dir.join(PENDING), serde_json::to_vec(&journal).unwrap()).unwrap();
+                let target = root.join("new.txt");
+                if phase != "before-stage" {
+                    fs::write(dir.join("s0"), b"same").unwrap();
+                }
+                if phase == "linked" {
+                    fs::hard_link(dir.join("s0"), &target).unwrap();
+                } else {
+                    fs::write(&target, b"same").unwrap();
+                    for _ in 0..2 {
+                        assert!(matches!(recover(&root), Err(InstallError::Changed(_))));
+                        assert_eq!(fs::read(&target).unwrap(), b"same");
+                        assert!(dir.join(PENDING).exists());
+                    }
+                    fs::rename(&target, root.join("saved.txt")).unwrap();
+                }
+                recover(&root).unwrap();
+                recover(&root).unwrap();
+                assert!(!dir.exists());
+                assert!(!target.exists());
+                if phase != "linked" {
+                    assert_eq!(fs::read(root.join("saved.txt")).unwrap(), b"same");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_preserves_independent_replacements_and_the_original_backup() {
+        for (replacement, remove_stage) in [
+            (b"v1", false),
+            (b"v2", false),
+            (b"v2", true),
+            (b"??", false),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().canonicalize().unwrap();
+            let tx = interrupted_fixture(&root);
+            tx.publish_one(0, &tx.journal.swaps[0]).unwrap();
+            let target = root.join("a.txt");
+            fs::remove_file(&target).unwrap();
+            fs::write(&target, replacement).unwrap();
+            if remove_stage {
+                fs::remove_file(tx.stage(0)).unwrap();
+            }
+            assert!(matches!(recover(&root), Err(InstallError::Changed(_))));
+            assert_eq!(fs::read(&target).unwrap(), replacement);
+            assert_eq!(fs::read(tx.backup(0)).unwrap(), b"v1");
+            fs::rename(&target, root.join("kept.txt")).unwrap();
+            // Simulate a crash after restoring the backup link but before unlinking its old name.
+            fs::hard_link(tx.backup(0), &target).unwrap();
+            recover(&root).unwrap();
+            assert_restored(&root);
+            assert_eq!(fs::read(root.join("kept.txt")).unwrap(), replacement);
+        }
+    }
+
+    #[test]
+    fn cleanup_preserves_an_unexpected_backup_for_a_fresh_install() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let dir = root.join(TRANSACTION_DIR);
+        fs::create_dir(&dir).unwrap();
+        let journal = serde_json::json!({
+            "ownership": OWNERSHIP_MARKER,
+            "swaps": [
+                {"relpath": OWNERSHIP_MANIFEST, "before": null, "after": digest(b"manifest")}
+            ],
+            "create_dirs": [], "retire_dirs": []
+        });
+        fs::write(dir.join(COMMITTED), serde_json::to_vec(&journal).unwrap()).unwrap();
+        fs::write(dir.join("b0"), b"independent").unwrap();
+        assert!(matches!(recover(&root), Err(InstallError::Cleanup(_))));
+        assert_eq!(fs::read(dir.join("b0")).unwrap(), b"independent");
+        assert!(dir.join(COMMITTED).exists());
+        fs::rename(dir.join("b0"), root.join("kept")).unwrap();
+        recover(&root).unwrap();
+        assert!(!dir.exists());
+    }
+
     fn terminal_marker_with_pending_alias(marker: &str) {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
@@ -518,6 +652,7 @@ mod tests {
             &root,
             Journal {
                 ownership: OWNERSHIP_MARKER.into(),
+                linked_staging: true,
                 swaps: vec![
                     Swap {
                         relpath: "a.txt".into(),

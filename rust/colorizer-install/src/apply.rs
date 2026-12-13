@@ -218,6 +218,7 @@ fn apply(
         root,
         Journal {
             ownership: OWNERSHIP_MARKER.into(),
+            linked_staging: true,
             swaps,
             create_dirs,
             retire_dirs,

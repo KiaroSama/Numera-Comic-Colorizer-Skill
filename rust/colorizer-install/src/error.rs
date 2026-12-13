@@ -14,6 +14,8 @@ pub enum InstallError {
     Conflicts(Vec<InstallConflict>),
     #[error("another installer is using this directory")]
     Busy,
+    #[error("cannot create a hard link on the installation target: {0}")]
+    HardLink(#[source] std::io::Error),
     #[error("file changed while processing the installation: {0}")]
     Changed(PathBuf),
     #[error(
