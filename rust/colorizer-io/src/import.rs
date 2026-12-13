@@ -110,7 +110,8 @@ impl ImportStage<'_> {
         let canonical = format!("source/{}.png", page_id.as_str());
         let canonical_file = self.path.join(&canonical);
         images::write_png(&decoded.image, &canonical_file)?;
-        let (classification, color_pixel_ratio) = images::classify(&decoded.image);
+        // Recovery can expose the first journaled revision even if the CLI never returns.
+        let (classification, evidence) = colorizer_vision::classify_page_image(&decoded.image);
         let (width, height) = (decoded.image.width(), decoded.image.height());
         self.pages.push(Page {
             page_id,
@@ -129,7 +130,7 @@ impl ImportStage<'_> {
             pdf_transform,
             is_spread: is_spread(width, height),
             classification,
-            color_pixel_ratio,
+            color_pixel_ratio: evidence.color_pixel_ratio,
             mask_rev: None,
             layer_rev: None,
             rendered_rev: None,
