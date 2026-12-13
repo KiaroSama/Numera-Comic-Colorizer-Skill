@@ -141,6 +141,69 @@ fn preview_is_marked_and_only_reviewed_pages_can_be_exported() {
 }
 
 #[test]
+fn package_qa_rechecks_review_evidence_for_every_delivery_format() {
+    let f = Flow::new(1);
+    let p = f.project_arg();
+    f.lock_palette(1);
+    f.build_masks(1);
+    f.compose();
+    f.review();
+    let outputs = ["pages", "book.cbz", "book.pdf"];
+    let verify = |out| ["qa", "package", "--project", p, "--package", out];
+    for out in outputs {
+        let report = f.ok(["export", "--project", p, "--out", out]);
+        assert_eq!(report, f.ok(verify(out)));
+    }
+
+    let ledger = f.work.join("review/ledger.json");
+    let approved = fs::read(&ledger).unwrap();
+    fs::remove_file(&ledger).unwrap();
+    for out in outputs {
+        let rejected = run(f.temp.path(), verify(out));
+        assert!(
+            !rejected.status.success(),
+            "missing review accepted for {out}"
+        );
+        let error: Value = serde_json::from_slice(&rejected.stdout).unwrap();
+        assert!(error["message"].as_str().unwrap().contains("visual review"));
+        assert!(!ledger.exists());
+    }
+    fs::write(&ledger, &approved).unwrap();
+    for out in outputs {
+        assert_eq!(f.ok(verify(out))["lossless_verified"], true);
+    }
+}
+
+#[test]
+fn package_qa_rejects_matching_render_and_delivery_after_a_protected_pixel_changes() {
+    let f = Flow::new(1);
+    let p = f.project_arg();
+    f.lock_palette(1);
+    f.build_masks(1);
+    f.compose();
+    f.review();
+    f.ok(["export", "--project", p, "--out", "pages"]);
+    let render = f.work.join("rendered/p00001.png");
+    let delivery = f.temp.path().join("pages/page-00001.png");
+    let before = fs::read(&render).unwrap();
+    let mut pixels = image::open(&render).unwrap().into_rgba8();
+    assert_eq!(pixels.get_pixel(0, 0).0, [0, 0, 0, 255]);
+    pixels.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+    pixels.save(&render).unwrap();
+    fs::copy(&render, &delivery).unwrap();
+    let args = ["qa", "package", "--project", p, "--package", "pages"];
+    let rejected = run(f.temp.path(), args);
+    assert!(
+        !rejected.status.success(),
+        "changed ink was verified as lossless"
+    );
+    assert_eq!(fs::read(&render).unwrap(), fs::read(&delivery).unwrap());
+    fs::write(&render, &before).unwrap();
+    fs::write(&delivery, &before).unwrap();
+    assert_eq!(f.ok(args)["lossless_verified"], true);
+}
+
+#[test]
 fn export_quality_is_verified_without_changing_reviewed_bytes() {
     let (temp, input) = support::chapter().unwrap();
     let texture = |x: u32, y: u32| ((73 * x + 113 * y + 13 * x * y) % 23) as u8;

@@ -7,7 +7,8 @@ use colorizer_io::{
 };
 use colorizer_ir::*;
 use colorizer_review::{
-    QaPolicy, build_review_pack, check_page, record_review_with_lock, review_receipt_with_lock,
+    PublicationApproval, QaPolicy, build_review_pack, check_page, record_review_with_lock,
+    review_receipt_with_lock,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -171,9 +172,10 @@ pub(crate) fn qa(action: Qa) -> ColorizerResult<Value> {
             package,
         } => {
             let root = open(&p)?;
-            let _lock = root.lock()?;
-            let p = load_project_unlocked(&root)?;
-            value(verify_package(&p, &root, &package)?)
+            let approval = PublicationApproval::acquire(&root, None)?;
+            let report = verify_package(approval.project(), &root, &package)?;
+            approval.check_current()?;
+            value(report)
         }
     }
 }
