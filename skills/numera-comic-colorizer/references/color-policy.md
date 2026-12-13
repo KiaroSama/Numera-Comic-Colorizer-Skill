@@ -11,3 +11,9 @@ Use `region_flat` by default. Use `smooth_field` when a registered proposal supp
 Use `palette propose` and `palette lock` before application. Use `palette revise` for a reviewed change or `recolor --project <path> --character <id> --state <id> --palette <rev>` to apply a stored next revision that changes one appearance. The archive in `work/references/palette-<rev>.json` must carry the requested revision, its matching content digest and approved evidence for that character, state and material. A region anchor may use independent evidence if its approval and any appearance restrictions also match. Inspect what the revision invalidates and regenerate only dependent layers and review items. A new color revision does not authorize unrelated page changes.
 
 Locking, revising or restoring an archived palette verifies the actual files referenced by approved swatches and anchors. If a file is missing or its bytes changed, restore the approved copy or submit the replacement for review before trying again. A refusal preserves the current palette and project.
+
+### Smooth color next to protected ink
+
+A scaled host proposal can place a dark contour just inside an editable area. Within three four-connected steps of a protected pixel, the compositor follows compatible color ratios from farther inside the same material. It uses the approved region color where the proposal lacks that support. A narrow material can keep a gradual variation when its center agrees with the approved swatch. The guard uses one temporary byte per pixel on pages with protection.
+
+Inspect the boundary crop and verify the individual material labels before requesting another render. A single background swatch cannot describe several different objects. Recompose the existing verified candidate when its source, mask, palette and context are still current. After changing a binding, prepare a fresh request. Run strict QA and the visual review again before delivery.

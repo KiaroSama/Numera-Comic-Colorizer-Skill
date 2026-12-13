@@ -86,7 +86,7 @@ pub fn extract_smooth_field(
     let colors = material_factors(plan)?;
     let mut layer = region_flat_field(masks, n, &colors);
     layer.mode = ColorMode::SmoothField;
-    let raw: Vec<_> = layer
+    let mut raw: Vec<_> = layer
         .alpha
         .iter()
         .enumerate()
@@ -101,6 +101,7 @@ pub fn extract_smooth_field(
                 .then(|| ratio.map(|v| v.min(1.0)))
         })
         .collect();
+    reject_unsupported_edge_ratios(masks, &layer.field_linear_rgb, &mut raw, config);
     for (i, field) in layer.field_linear_rgb.iter_mut().enumerate() {
         let Some(center) = raw[i] else {
             continue;
@@ -141,6 +142,82 @@ pub fn extract_smooth_field(
     retain_source_shading(source, masks, &mut layer, config.epsilon);
     restore_local_shading(source, masks, &mut layer, &colors);
     Ok(layer)
+}
+
+// A resampled host outline can extend a few pixels beyond the source ink.
+// There the dark ratio is valid in isolation, but the adjacent brighter fill
+// may have no usable ratio at all. Require support from the material interior.
+fn reject_unsupported_edge_ratios(
+    masks: &MaskBuffers,
+    approved: &[[f32; 3]],
+    raw: &mut [Option<[f32; 3]>],
+    config: &SmoothFieldConfig,
+) {
+    const BAND: u8 = 3;
+    let w = masks.width as usize;
+    let n = raw.len();
+    if !(0..n).any(|i| masks.protected(i)) {
+        return;
+    }
+
+    // Two sweeps give the capped four-connected distance to protection.
+    let mut depth = vec![BAND + 1; n];
+    for i in 0..n {
+        if masks.protected(i) {
+            depth[i] = 0;
+            continue;
+        }
+        if i >= w {
+            depth[i] = depth[i].min(depth[i - w] + 1);
+        }
+        if !i.is_multiple_of(w) {
+            depth[i] = depth[i].min(depth[i - 1] + 1);
+        }
+    }
+    for i in (0..n).rev() {
+        if i + w < n {
+            depth[i] = depth[i].min(depth[i + w] + 1);
+        }
+        if i % w + 1 < w {
+            depth[i] = depth[i].min(depth[i + 1] + 1);
+        }
+    }
+
+    // Work outwards. A strip of misplaced ink cannot validate itself.
+    // Clearing a ratio preserves the approved flat field already in the layer.
+    for d in (1..=BAND).rev() {
+        for i in 0..n {
+            if depth[i] != d {
+                continue;
+            }
+            let Some(center) = raw[i] else { continue };
+            let consistent = |other: [f32; 3]| {
+                center
+                    .into_iter()
+                    .zip(other)
+                    .all(|(a, b)| (a - b).abs() <= config.max_ratio_jump)
+            };
+            let mut inward = neighbors(i, w, n)
+                .into_iter()
+                .flatten()
+                .filter(|&j| depth[j] > d && masks.r[i] == masks.r[j])
+                .peekable();
+            // Very thin materials have no deep interior. At their local
+            // distance maximum use the approved swatch as the reference.
+            // Bound relative darkening too, since a small absolute ratio
+            // change can still erase most of a fine highlight against ink.
+            let supported = if inward.peek().is_none() {
+                consistent(approved[i])
+                    && relative_luminance(center)
+                        >= relative_luminance(approved[i]) * (1.0 - config.source_edge_threshold)
+            } else {
+                inward.any(|j| raw[j].is_some_and(consistent))
+            };
+            if !supported {
+                raw[i] = None;
+            }
+        }
+    }
 }
 
 fn restore_local_shading(

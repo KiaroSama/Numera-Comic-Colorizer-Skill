@@ -484,3 +484,121 @@ fn shifted_ink_and_wrong_region_colors_fail() {
         }
     }
 }
+
+#[test]
+fn shifted_host_ink_cannot_darken_an_editable_strip_next_to_protection() {
+    for reverse in [false, true] {
+        for (p, u) in [(1, 0), (0, 1), (0, 0)] {
+            for thickness in 1..=3 {
+                let mut source_gray = [200; 12];
+                source_gray[0] = 0;
+                let mut host_gray = [240; 12];
+                host_gray[..=thickness].fill(12);
+                if reverse {
+                    source_gray.reverse();
+                    host_gray.reverse();
+                }
+                let (source, mut masks, plan) = fixture(&source_gray);
+                let (candidate, _, _) = fixture(&host_gray);
+                let edge = if reverse { 11 } else { 0 };
+                masks.a[edge] = 0;
+                masks.e[edge] = 0;
+                masks.p[edge] = p;
+                masks.u[edge] = u;
+                masks.r[edge] = 0;
+                let actual = compose_smooth(&source, &candidate, &masks, &plan);
+                let expected = compose_page(
+                    &source,
+                    &masks,
+                    &build_region_flat_field(&masks, &plan).unwrap(),
+                    &ComposeOptions::default(),
+                    &CpuComputeKernel,
+                )
+                .unwrap();
+                assert_eq!(actual.bytes(), expected.image.bytes());
+            }
+        }
+    }
+}
+
+#[test]
+fn supported_host_color_reaches_the_boundary_only_through_its_own_material() {
+    let (source, mut masks, mut plan) = fixture(&[0, 200, 200, 200, 200, 200, 200, 200]);
+    let (host, _, _) = fixture(&[0, 164, 165, 166, 167, 168, 169, 170]);
+    masks.p[0] = 1;
+    masks.e[0] = 0;
+    masks.a[0] = 0;
+    masks.r[0] = 0;
+    let supported = compose_smooth(&source, &host, &masks, &plan);
+    assert!(supported.pixel_bytes(1)[0].abs_diff(164) <= 1);
+    masks.r[4..].fill(2);
+    plan.regions
+        .insert(2, RegionColor::from_srgb([120, 240, 150]));
+    let split = compose_smooth(&source, &host, &masks, &plan);
+    assert_ne!(split.pixel_bytes(1), supported.pixel_bytes(1));
+    assert_eq!(split.pixel_bytes(7), supported.pixel_bytes(7));
+}
+
+#[test]
+fn a_narrow_vertical_strip_keeps_smooth_color_close_to_its_swatch() {
+    for width in 1..=6 {
+        let h = width + 2;
+        let mut tones = vec![200; h];
+        tones[0] = 0;
+        tones[h - 1] = 0;
+        let (_, mut masks, mut plan) = fixture(&tones);
+        let column = |v: &[u8]| {
+            CanonicalImage::new(
+                1,
+                h as u32,
+                BitDepth::Rgba8,
+                v.iter().flat_map(|&x| [x, x, x, 255]).collect(),
+            )
+            .unwrap()
+        };
+        let source = column(&tones);
+        masks.width = 1;
+        masks.height = h as u32;
+        for i in [0, h - 1] {
+            masks.p[i] = 1;
+            masks.e[i] = 0;
+            masks.a[i] = 0;
+            masks.r[i] = 0;
+        }
+        plan.regions.insert(1, RegionColor::from_srgb([208; 3]));
+        for (i, pixel) in tones.iter_mut().enumerate().take(h - 1).skip(1) {
+            *pixel = 165 + i as u8;
+        }
+        let output = compose_smooth(&source, &column(&tones), &masks, &plan);
+        for (i, &tone) in tones.iter().enumerate() {
+            assert!(
+                output.pixel_bytes(i)[0].abs_diff(tone) <= 1,
+                "width {width}, row {i}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_moderately_darker_host_sample_cannot_consume_a_one_pixel_highlight() {
+    let (source, mut masks, mut plan) = fixture(&[0, 200, 0]);
+    let (candidate, _, _) = fixture(&[0, 150, 0]);
+    plan.regions.insert(1, RegionColor::from_srgb([208; 3]));
+    for i in [0, 2] {
+        masks.p[i] = 1;
+        masks.e[i] = 0;
+        masks.a[i] = 0;
+        masks.r[i] = 0;
+    }
+    let output = compose_smooth(&source, &candidate, &masks, &plan);
+    let expected = build_region_flat_field(&masks, &plan).unwrap();
+    let baseline = compose_page(
+        &source,
+        &masks,
+        &expected,
+        &ComposeOptions::default(),
+        &CpuComputeKernel,
+    )
+    .unwrap();
+    assert_eq!(output.bytes(), baseline.image.bytes());
+}
