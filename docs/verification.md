@@ -277,3 +277,11 @@ The signed `bin/numera-comic-colorizer.exe` binary then ran end to end on a two-
 - Misspelled `--quality loseless` failed with exit code `2` (`error: invalid value 'loseless' for '--quality <QUALITY>'`).
 - `cargo run --locked -p xtask -- evaluate --live-results <bundle>` passed with `counts: {"pass": 39}` (`A22` `pass` and `live.status: "pass"`).
 - Structured UTC logs (`work/logs/run.log` and `work/logs/run.jsonl`, 29 lines each) recorded `[YYYY-MM-DD HH:mm:ss UTC]` entries with zero secret leakage.
+
+## Lockfile and projection verifier follow-up
+
+The lockfile moves [indexmap](https://docs.rs/indexmap/2.15.0/indexmap/) to 2.15.0 and [wide](https://docs.rs/wide/1.8.0/wide/) to 1.8.0. The resolved graph drops safe_arch. Check all four native dependency trees and rerun audit and deny whenever this graph changes.
+
+The projection check now pins the [5.2.0 Linux archive](https://github.com/erkamyaman/rust-anything/releases/tag/v5.2.0) and its SHA-256. Running `bash .github/scripts/check-guide-projection-port.sh` passed 608 exact cases, all 6 reference lines, 4 assertions and 42 fresh plus 50 perturbed inputs (seed 478929820). The number of fresh cases varies by seed.
+
+Versions [5.3.0](https://github.com/erkamyaman/rust-anything/releases/tag/v5.3.0), [5.3.1](https://github.com/erkamyaman/rust-anything/releases/tag/v5.3.1) and [6.0.0](https://github.com/erkamyaman/rust-anything/releases/tag/v6.0.0) matched the recorded outputs but failed the size gate. They counted 11 files in the local colorcore-rs dependency alongside the bridge, totaling 1,486 Rust lines for a 6-line reference. Keep the full gate intact and repeat the complete check before changing the pin.
