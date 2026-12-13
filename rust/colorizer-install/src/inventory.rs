@@ -230,52 +230,46 @@ fn skill_asset(path: &str) -> bool {
 
 // Parse actual links so titles and reference definitions resolve correctly,
 // and Markdown examples inside code blocks do not become required files.
-fn check_skill_links(root: &Path, paths: &[String]) -> InstallResult<()> {
-    let files: BTreeSet<_> = paths.iter().map(String::as_str).collect();
-    for file in paths
-        .iter()
-        .filter(|p| skill_asset(p) && p.ends_with(".md"))
-    {
-        let source =
-            checked(root, file, false)?.ok_or_else(|| InstallError::Changed(root.join(file)))?;
-        let text = String::from_utf8(read_metadata(&source)?)
-            .map_err(|_| InstallError::Invalid("bundled skill documents must be UTF-8"))?;
-        for event in Parser::new(&text) {
-            let Event::Start(Tag::Link { dest_url, .. }) = event else {
-                continue;
-            };
-            let dest = dest_url.split(['#', '?']).next().unwrap_or_default();
-            if dest.is_empty() || dest.starts_with("//") || dest.contains(':') {
-                continue;
-            }
-            let link = percent_decode_str(dest)
-                .decode_utf8()
-                .map_err(|_| InstallError::Invalid("skill link must be valid UTF-8"))?;
-            if !link.ends_with(".md") {
-                continue;
-            }
-            let mut parts: Vec<_> = file.split('/').collect();
-            parts.pop();
-            for part in link.split('/') {
-                match part {
-                    "." => (),
-                    ".." => {
-                        parts
-                            .pop()
-                            .ok_or(InstallError::Invalid("invalid skill link"))?;
-                    }
-                    name => parts.push(name),
+fn skill_digest(file: &str, bytes: &[u8], files: &BTreeSet<&str>) -> InstallResult<String> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| InstallError::Invalid("bundled skill documents must be UTF-8"))?;
+    for event in Parser::new(text) {
+        let Event::Start(Tag::Link { dest_url, .. }) = event else {
+            continue;
+        };
+        let dest = dest_url.split(['#', '?']).next().unwrap_or_default();
+        if dest.is_empty() || dest.starts_with("//") || dest.contains(':') {
+            continue;
+        }
+        let link = percent_decode_str(dest)
+            .decode_utf8()
+            .map_err(|_| InstallError::Invalid("skill link must be valid UTF-8"))?;
+        if !link.ends_with(".md") {
+            continue;
+        }
+        let mut parts: Vec<_> = file.split('/').collect();
+        parts.pop();
+        for part in link.split('/') {
+            match part {
+                "." => (),
+                ".." => {
+                    parts
+                        .pop()
+                        .ok_or(InstallError::Invalid("invalid skill link"))?;
                 }
-            }
-            let target = parts.join("/");
-            if !skill_asset(&target) || !files.contains(target.as_str()) {
-                return Err(InstallError::Invalid(
-                    "the asset list is missing a linked skill document",
-                ));
+                name => parts.push(name),
             }
         }
+        let target = parts.join("/");
+        if !skill_asset(&target) || !files.contains(target.as_str()) {
+            return Err(InstallError::Invalid(
+                "the asset list is missing a linked skill document",
+            ));
+        }
     }
-    Ok(())
+    // Staging verifies this digest before publishing any changes. Hash the
+    // exact bytes parsed above, even if the bundle changes during planning.
+    Ok(digest(bytes))
 }
 
 fn validate_bundle(root: &Path, format: PluginFormat, paths: &[String]) -> InstallResult<()> {
@@ -294,13 +288,10 @@ fn validate_bundle(root: &Path, format: PluginFormat, paths: &[String]) -> Insta
         || paths.iter().any(|p| skill_asset(p))
         || checked(root, SKILL_FILES[0], false)?.is_some()
         || checked(root, SKILL_FILES[1], false)?.is_some();
-    if modern {
-        if SKILL_FILES.iter().any(|name| !has(name)) {
-            return Err(InstallError::Invalid(
-                "the asset list is missing a required host file or skill",
-            ));
-        }
-        check_skill_links(root, paths)?;
+    if modern && SKILL_FILES.iter().any(|name| !has(name)) {
+        return Err(InstallError::Invalid(
+            "the asset list is missing a required host file or skill",
+        ));
     }
     Ok(())
 }
@@ -310,7 +301,7 @@ pub(crate) fn inventory(
     format: PluginFormat,
     explicit: Option<&[String]>,
 ) -> InstallResult<Vec<OwnedFileRecord>> {
-    let mut paths = if let Some(paths) = explicit {
+    let paths = if let Some(paths) = explicit {
         paths.to_vec()
     } else if format == PluginFormat::PortableBinary {
         vec![format.entry_points()[0].to_owned()]
@@ -339,20 +330,25 @@ pub(crate) fn inventory(
     if paths.is_empty() {
         return Err(InstallError::Invalid("no files to install"));
     }
-    paths.sort_unstable();
-    paths
-        .into_iter()
-        .map(|relpath| {
-            let path = checked(root, &relpath, false)?
-                .ok_or_else(|| InstallError::Changed(root.join(&relpath)))?;
-            let relpath = if explicit.is_none() {
-                format.destination(&relpath).to_owned()
+    let files: BTreeSet<_> = paths.iter().map(String::as_str).collect();
+    files
+        .iter()
+        .map(|&relpath| {
+            let path = checked(root, relpath, false)?
+                .ok_or_else(|| InstallError::Changed(root.join(relpath)))?;
+            let sha256 = if explicit.is_none() && skill_asset(relpath) && relpath.ends_with(".md") {
+                skill_digest(relpath, &read_metadata(&path)?, &files)?
+            } else {
+                digest_file(&path)?
+            };
+            let destination = if explicit.is_none() {
+                format.destination(relpath)
             } else {
                 relpath
             };
             Ok(OwnedFileRecord {
-                relpath,
-                sha256: digest_file(&path)?,
+                relpath: destination.to_owned(),
+                sha256,
                 ownership: OWNERSHIP_MARKER.to_owned(),
             })
         })

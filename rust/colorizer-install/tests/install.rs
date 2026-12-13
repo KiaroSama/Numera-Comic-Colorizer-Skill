@@ -481,3 +481,53 @@ fn markdown_destinations_are_checked_independently_of_titles_and_formatting() {
         apply_uninstall(&plan(InstallMode::Uninstall).unwrap()).unwrap();
     }
 }
+
+#[test]
+fn changing_a_validated_document_cannot_retire_its_guide_during_update() {
+    let f = Fixture::new();
+    let guide = "skills/numera-comic-colorizer/references/recovery.md";
+    let list = "install/skill-files.txt";
+    let pair = format!("{COLOR}\n{SHEETS}\n");
+    let plan = |mode| {
+        plan_install(
+            &f.source,
+            &f.target,
+            PluginFormat::SkillsOnly,
+            mode,
+            None,
+            false,
+        )
+        .unwrap()
+    };
+    write(&f.source, COLOR, b"[Original](references/recovery.md)");
+    write(&f.source, SHEETS, b"Sheets");
+    write(&f.source, guide, b"Recovery");
+    write(&f.source, list, format!("{pair}{guide}\n").as_bytes());
+    apply_install(&plan(InstallMode::Install)).unwrap();
+    let manifest = fs::read(f.target.join(OWNERSHIP_MANIFEST)).unwrap();
+
+    // A genuine retirement is allowed only with the exact document that dropped the link.
+    let replacement = "New instructions for 章\r\n".as_bytes();
+    write(&f.source, COLOR, replacement);
+    write(&f.source, list, pair.as_bytes());
+    let update = plan(InstallMode::Update);
+    write(&f.source, COLOR, b"[Replacement](references/recovery.md)");
+    assert!(matches!(
+        apply_update(&update),
+        Err(InstallError::Changed(_))
+    ));
+    assert_eq!(
+        fs::read(f.target.join(OWNERSHIP_MANIFEST)).unwrap(),
+        manifest
+    );
+    assert_eq!(
+        fs::read(f.target.join(COLOR)).unwrap(),
+        b"[Original](references/recovery.md)"
+    );
+    assert_eq!(fs::read(f.target.join(guide)).unwrap(), b"Recovery");
+
+    write(&f.source, COLOR, replacement);
+    apply_update(&update).unwrap();
+    assert_eq!(fs::read(f.target.join(COLOR)).unwrap(), replacement);
+    assert!(!f.target.join(guide).exists());
+}
