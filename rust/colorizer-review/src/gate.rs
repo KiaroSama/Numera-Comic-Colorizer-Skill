@@ -84,7 +84,7 @@ fn assess(
         blockers.push(format!("human cast approval is not current: {error}"));
     }
     for page in &project.pages {
-        match qa::inspect_page(project, root, page, &policy) {
+        match qa::inspect_for_publication(project, root, page, &policy) {
             Err(error) => blockers.push(format!(
                 "{}: QA could not be verified: {error}",
                 page.page_id

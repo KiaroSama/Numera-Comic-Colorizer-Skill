@@ -369,3 +369,122 @@ fn repair_requires_current_qa_and_keeps_custom_policy_across_rechecks() {
     let plan = f.ok(["qa", "repair", "--project", project]);
     assert!(!plan["plans"][0]["items"].as_array().unwrap().is_empty());
 }
+
+fn strict_repair_fixture() -> Flow {
+    let f = Flow::new(1);
+    f.lock_palette(1);
+    f.build_masks(1);
+    f.compose();
+    let mut policy: Value =
+        serde_json::from_str(include_str!("../../../config/qa-policy.json")).unwrap();
+    policy["thresholds"]["max_palette_oklab_distance"]["value"] = json!(0.0);
+    write(f.temp.path().join("strict.json"), &policy);
+    let qa = f.ok([
+        "qa",
+        "check",
+        "--project",
+        f.project_arg(),
+        "--policy",
+        "strict.json",
+    ]);
+    assert_eq!(qa[0]["passed"], false, "{qa}");
+    f
+}
+
+#[test]
+fn identical_recomposition_requires_fresh_qa_before_planning() {
+    let f = strict_repair_fixture();
+    let project = f.project_arg();
+    let plan = ["repair", "plan", "--project", project];
+    assert_eq!(f.ok(plan)["plans"][0]["items"][0]["round"], 1);
+    let page = f.project().pages[0].clone();
+    let rendered = f.work.join(format!("rendered/{}.png", page.page_id));
+    let before = fs::read(&rendered).unwrap();
+    let review = f.work.join("review");
+    let report = review.join(format!("{}.qa.json", page.page_id));
+    let rounds = review.join(format!("{}.repair-rounds.json", page.page_id));
+    let pending = fs::read(&rounds).unwrap();
+    let prior_plan = fs::read(review.join("repair-plan.json")).unwrap();
+    f.compose();
+    assert_ne!(f.project().pages[0].rendered_rev, page.rendered_rev);
+    assert_eq!(fs::read(rendered).unwrap(), before);
+    for args in [plan, ["qa", "repair", "--project", project]] {
+        let result = run(f.temp.path(), args);
+        let diagnostic: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert!(!result.status.success(), "{diagnostic}");
+        assert!(
+            diagnostic["message"]
+                .as_str()
+                .unwrap()
+                .contains("run qa check")
+        );
+        assert_eq!(fs::read(&rounds).unwrap(), pending);
+        assert_eq!(
+            fs::read(review.join("repair-plan.json")).unwrap(),
+            prior_plan
+        );
+    }
+    // Older reports have pixel hashes but cannot prove which render revision was checked.
+    let mut legacy: Value = read(&report);
+    legacy.as_object_mut().unwrap().remove("rendered_rev");
+    write(&report, &legacy);
+    assert!(!run(f.temp.path(), plan).status.success());
+    f.ok([
+        "qa",
+        "check",
+        "--project",
+        project,
+        "--policy",
+        "strict.json",
+    ]);
+    assert_eq!(f.ok(plan)["plans"][0]["items"][0]["round"], 2);
+    let current: Value = read(report);
+    assert_eq!(
+        current["rendered_rev"],
+        f.project().pages[0].rendered_rev.unwrap()
+    );
+}
+
+#[test]
+fn review_pack_recheck_honors_the_persistent_repair_limit() {
+    let f = strict_repair_fixture();
+    let project = f.project_arg();
+    let plan = ["repair", "plan", "--project", project];
+    let refresh = ["qa", "review-pack", "--project", project];
+    for round in 1..=3 {
+        let planned = f.ok(plan);
+        assert_eq!(planned["plans"][0]["items"][0]["round"], round, "{planned}");
+        f.compose();
+        f.ok(refresh);
+        f.ok(refresh);
+        f.ok(["resume", "--project", project]);
+    }
+    assert_eq!(f.ok(plan)["blocked"], true);
+}
+
+#[test]
+fn a_visual_pass_cannot_waive_the_current_custom_qa_failure() {
+    let f = strict_repair_fixture();
+    let project = f.project_arg();
+    f.review_current_qa();
+    let output = run(
+        f.temp.path(),
+        ["export", "--project", project, "--out", "strict.cbz"],
+    );
+    assert!(
+        !output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let diagnostic: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .contains("PALETTE_DRIFT"),
+        "{diagnostic}"
+    );
+    assert!(!f.temp.path().join("strict.cbz").exists());
+    f.review();
+    f.ok(["export", "--project", project, "--out", "checked.cbz"]);
+}

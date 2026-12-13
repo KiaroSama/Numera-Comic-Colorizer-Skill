@@ -20,6 +20,8 @@ struct SavedQa {
     #[serde(flatten)]
     report: QaReport,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    rendered_rev: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     repair_policy: Option<QaPolicy>,
 }
 
@@ -52,9 +54,11 @@ fn measure_and_save(
     page_id: &PageId,
     policy: &QaPolicy,
 ) -> ColorizerResult<QaReport> {
-    let report = inspect_page(project, root, files::page(project, page_id)?, policy)?;
+    let page = files::page(project, page_id)?;
+    let report = inspect_page(project, root, page, policy)?;
     let saved = SavedQa {
         report,
+        rendered_rev: page.rendered_rev,
         repair_policy: (policy != &QaPolicy::builtin()?).then(|| policy.clone()),
     };
     files::write_bounded_json(&path(root, format!("review/{page_id}.qa.json"))?, &saved)?;
@@ -79,7 +83,9 @@ pub fn current_repair_report(
         Some(policy) => policy,
         None => QaPolicy::builtin()?,
     };
-    if inspect_page(project, root, page, &policy)? != saved.report {
+    if saved.rendered_rev != page.rendered_rev
+        || inspect_page(project, root, page, &policy)? != saved.report
+    {
         return Err(colorizer_ir::ColorizerError::Conflict(format!(
             "QA report for {} is stale; run qa check for this page using the original policy",
             page.page_id
@@ -98,6 +104,23 @@ fn saved_qa(root: &WorkRoot, page_id: &PageId) -> ColorizerResult<Option<SavedQa
         }
         Err(error) => Err(error),
     }
+}
+
+/// Always enforce the built-in quality floor, then any additional checks the
+/// operator selected for this page. A visual pass cannot waive either policy.
+pub(crate) fn inspect_for_publication(
+    project: &Project,
+    root: &WorkRoot,
+    page: &Page,
+    builtin: &QaPolicy,
+) -> ColorizerResult<QaReport> {
+    let report = inspect_page(project, root, page, builtin)?;
+    if report.clears_hard_gates()
+        && let Some(policy) = saved_qa(root, &page.page_id)?.and_then(|qa| qa.repair_policy)
+    {
+        return inspect_page(project, root, page, &policy);
+    }
+    Ok(report)
 }
 
 pub(crate) fn inspect_page(

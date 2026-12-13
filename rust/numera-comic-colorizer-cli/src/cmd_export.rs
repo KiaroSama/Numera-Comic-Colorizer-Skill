@@ -138,6 +138,7 @@ pub(crate) fn qa(action: Qa) -> ColorizerResult<Value> {
             let mut packs = Vec::new();
             for page in pages(&p, page.as_deref())? {
                 let report = colorizer_review::check_page_for_review(&p, &root, &page.page_id)?;
+                complete_repair_round(&root, &p, page, &report)?;
                 packs.push(build_review_pack(&p, &root, &page.page_id, &report)?);
             }
             value(packs)
