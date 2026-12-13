@@ -12,7 +12,7 @@ use crate::{
 };
 
 const INVENTORY: &str = "install/skill-files.txt";
-const SKILL_FILES: [&str; 2] = [
+pub(crate) const SKILL_FILES: [&str; 2] = [
     "skills/numera-comic-colorizer/SKILL.md",
     "skills/numera-comic-colorizer-character-sheets/SKILL.md",
 ];
@@ -220,6 +220,83 @@ pub(crate) fn current_digest(root: &Path, rel: &str) -> InstallResult<Option<Str
         .transpose()
 }
 
+fn skill_asset(path: &str) -> bool {
+    SKILL_FILES
+        .iter()
+        .any(|skill| path.starts_with(skill.trim_end_matches("SKILL.md")))
+}
+
+// Bundled skill documents use inline, relative Markdown links. Resolve these
+// against the selected inventory, including links between the two skills.
+fn check_skill_links(root: &Path, paths: &[String]) -> InstallResult<()> {
+    let files: BTreeSet<_> = paths.iter().map(String::as_str).collect();
+    for file in paths
+        .iter()
+        .filter(|p| skill_asset(p) && p.ends_with(".md"))
+    {
+        let source =
+            checked(root, file, false)?.ok_or_else(|| InstallError::Changed(root.join(file)))?;
+        let text = String::from_utf8(read_metadata(&source)?)
+            .map_err(|_| InstallError::Invalid("bundled skill documents must be UTF-8"))?;
+        for tail in text.split("](").skip(1) {
+            let Some((link, _)) = tail.split_once(')') else {
+                continue;
+            };
+            let link = link.split(['#', '?']).next().unwrap_or_default();
+            if !link.ends_with(".md") || link.contains("://") {
+                continue;
+            }
+            let mut parts: Vec<_> = file.split('/').collect();
+            parts.pop();
+            for part in link.split('/') {
+                match part {
+                    "." => (),
+                    ".." => {
+                        parts
+                            .pop()
+                            .ok_or(InstallError::Invalid("invalid skill link"))?;
+                    }
+                    name => parts.push(name),
+                }
+            }
+            let target = parts.join("/");
+            if !skill_asset(&target) || !files.contains(target.as_str()) {
+                return Err(InstallError::Invalid(
+                    "the asset list is missing a linked skill document",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_bundle(root: &Path, format: PluginFormat, paths: &[String]) -> InstallResult<()> {
+    let has = |name: &str| paths.iter().any(|p| p == name);
+    let legacy = format.includes_commands();
+    let entries = format.entry_points();
+    // Legacy layouts may lack a marketplace index. Do not omit a shipped one.
+    for (index, entry) in entries.iter().enumerate() {
+        if !has(entry) && (!legacy || index == 0 || checked(root, entry, false)?.is_some()) {
+            return Err(InstallError::Invalid(
+                "the asset list is missing a required host file or skill",
+            ));
+        }
+    }
+    let modern = !legacy
+        || paths.iter().any(|p| skill_asset(p))
+        || checked(root, SKILL_FILES[0], false)?.is_some()
+        || checked(root, SKILL_FILES[1], false)?.is_some();
+    if modern {
+        if SKILL_FILES.iter().any(|name| !has(name)) {
+            return Err(InstallError::Invalid(
+                "the asset list is missing a required host file or skill",
+            ));
+        }
+        check_skill_links(root, paths)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn inventory(
     root: &Path,
     format: PluginFormat,
@@ -241,28 +318,12 @@ pub(crate) fn inventory(
             .collect();
         unique_paths(paths.iter().map(String::as_str))?;
         let entries = format.entry_points();
-        // Older packages may omit marketplace indexes and use a different skill name.
-        let legacy = format.includes_commands();
-        let required = if legacy { &entries[..1] } else { entries };
-        if required
-            .iter()
-            .any(|entry| !paths.iter().any(|p| p == entry))
-            || (!legacy
-                && SKILL_FILES
-                    .iter()
-                    .any(|skill| !paths.iter().any(|p| p == skill)))
-        {
-            return Err(InstallError::Invalid(
-                "the asset list is missing a required host file or skill",
-            ));
-        }
+        validate_bundle(root, format, &paths)?;
         paths.retain(|path| {
             entries.contains(&path.as_str())
                 || (format.includes_commands() && path.starts_with("commands/"))
-                || (legacy && path.starts_with("skills/"))
-                || SKILL_FILES
-                    .iter()
-                    .any(|skill| path.starts_with(skill.trim_end_matches("SKILL.md")))
+                || (format.includes_commands() && path.starts_with("skills/"))
+                || skill_asset(path)
         });
         paths
     };

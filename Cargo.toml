@@ -14,7 +14,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.2.2"
+version = "1.2.3"
 edition = "2024"
 rust-version = "1.100.1"
 license = "GPL-3.0-or-later"
@@ -31,7 +31,7 @@ lopdf = { version = "0.48", default-features = false }
 pdf-writer = "0.15"
 pollster = "1.0"
 proptest = "1.12"
-# 0.13.2 requires unmaintained chrono on Windows (RUSTSEC-2026-0543).
+# 0.13.2 through 0.13.4 require unmaintained chrono on Windows (RUSTSEC-2026-0543).
 # Keep the last policy-compatible release until upstream removes that dependency.
 rars = { version = "=0.13.1", default-features = false }
 same-file = "1.0.6"

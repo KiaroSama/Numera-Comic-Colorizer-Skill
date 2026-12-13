@@ -352,3 +352,65 @@ fn native_host_rejects_an_incomplete_bundle_and_rechecks_mapped_sources() {
     assert_eq!(fs::read(target.join("__init__.py")).unwrap(), b"restored");
     assert!(!target.join(".hermes-plugin").exists());
 }
+
+#[test]
+fn a_broken_inventory_cannot_remove_modern_skills_or_linked_guides() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let list = "install/skill-files.txt";
+    let guide = "skills/numera-comic-colorizer/references/recovery.md";
+    let inventory = fs::read_to_string(root.join(list)).unwrap();
+    let bundle = Fixture::new();
+    for name in inventory.lines() {
+        write(&bundle.source, name, &fs::read(root.join(name)).unwrap());
+    }
+    for format in PluginFormat::SKILL_FORMATS {
+        let target = bundle.target.join(format!("{format:?}"));
+        let plan = |mode| plan_install(&bundle.source, &target, format, mode, None, false);
+        write(&bundle.source, list, inventory.as_bytes());
+        apply_install(&plan(InstallMode::Install).unwrap()).unwrap();
+        write(&target, "personal.txt", b"untouched");
+        let manifest = fs::read(target.join(OWNERSHIP_MANIFEST)).unwrap();
+        for missing in [vec![COLOR], vec![SHEETS], vec![COLOR, SHEETS], vec![guide]] {
+            let broken = inventory
+                .lines()
+                .filter(|row| !missing.contains(row))
+                .collect::<Vec<_>>()
+                .join("\n");
+            write(&bundle.source, list, broken.as_bytes());
+            assert!(plan(InstallMode::Update).is_err(), "{format:?} {missing:?}");
+            assert_eq!(fs::read(target.join(OWNERSHIP_MANIFEST)).unwrap(), manifest);
+            for name in [COLOR, SHEETS, guide] {
+                assert_eq!(
+                    fs::read(target.join(name)).unwrap(),
+                    fs::read(root.join(name)).unwrap()
+                );
+            }
+        }
+        write(&bundle.source, list, inventory.as_bytes());
+        apply_update(&plan(InstallMode::Update).unwrap()).unwrap();
+        apply_uninstall(&plan(InstallMode::Uninstall).unwrap()).unwrap();
+        assert_eq!(fs::read(target.join("personal.txt")).unwrap(), b"untouched");
+    }
+}
+
+#[test]
+fn a_legacy_manifest_cannot_downgrade_a_modern_target() {
+    let f = Fixture::new();
+    let list = "install/skill-files.txt";
+    let loader = ".codex-plugin/plugin.json";
+    let guide = "skills/numera-comic-colorizer/references/recovery.md";
+    write(&f.source, loader, b"{}");
+    write(&f.source, COLOR, b"[Resume](references/recovery.md#review)");
+    write(&f.source, SHEETS, b"Character sheets");
+    let plan = |mode| plan_install(&f.source, &f.target, PluginFormat::Codex, mode, None, false);
+    let modern = format!("{loader}\n{COLOR}\n{SHEETS}\n");
+    write(&f.source, list, modern.as_bytes());
+    assert!(plan(InstallMode::Install).is_err());
+    write(&f.source, guide, b"Recovery");
+    write(&f.source, list, format!("{modern}{guide}\n").as_bytes());
+    apply_install(&plan(InstallMode::Install).unwrap()).unwrap();
+    fs::remove_dir_all(f.source.join("skills")).unwrap();
+    write(&f.source, list, loader.as_bytes());
+    assert!(plan(InstallMode::Update).is_err());
+    assert_eq!(fs::read(f.target.join(guide)).unwrap(), b"Recovery");
+}

@@ -1,9 +1,8 @@
 use crate::{
-    cli::{Batch, Jobs, Mode},
+    cli::{Jobs, Mode},
     files::*,
 };
 use colorizer_ir::*;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
@@ -110,80 +109,4 @@ pub(crate) fn recovery(project_path: &Path) -> ColorizerResult<Value> {
     Ok(
         json!({"project":p,"recovery":colorizer_host::jobs::recover_host_jobs(&root,&p,&jobs,&attempts)?}),
     )
-}
-
-#[derive(Serialize, Deserialize)]
-struct Receipt {
-    plan_sha256: Sha256Digest,
-    assignment: AssignmentReceipt,
-}
-#[derive(Serialize, Deserialize)]
-struct BoundPlan {
-    revision: u64,
-    plan: BatchPlan,
-    page_digests: Vec<Sha256Digest>,
-}
-pub(crate) fn batch(action: Batch) -> ColorizerResult<Value> {
-    let name = "parallel/plan.json";
-    match action {
-        Batch::Plan { project: p, shards } => {
-            let (root, p) = project(&p)?;
-            let plan = BoundPlan {
-                revision: p.revision,
-                plan: BatchPlan::for_pages(p.pages.len(), shards)?,
-                page_digests: p.pages.iter().map(|p| p.canonical_sha256.clone()).collect(),
-            };
-            crate::files::json(&root, name, &plan)?;
-            value(plan)
-        }
-        Batch::Status { project: p } => {
-            let (root, _) = project(&p)?;
-            value(optional::<BoundPlan>(&path(&root, name)?)?)
-        }
-        Batch::Merge { project: p, shards } => {
-            let (root, p) = project(&p)?;
-            let _lock = root.lock()?;
-            let plan_path = path(&root, name)?;
-            let plan: BoundPlan = read(&plan_path)?;
-            if p.revision != plan.revision
-                || !p
-                    .pages
-                    .iter()
-                    .map(|p| &p.canonical_sha256)
-                    .eq(&plan.page_digests)
-                || shards.is_some_and(|n| n.min(p.pages.len()) != plan.plan.shards.len())
-            {
-                return Err(invalid("batch plan is stale"));
-            }
-            let plan_sha256 = Sha256Digest::from_file(&plan_path)?;
-            let mut assignments = Vec::new();
-            for shard in &plan.plan.shards {
-                let receipt: Receipt = read(&path(
-                    &root,
-                    format!("parallel/shard-{}.receipt.json", shard.index),
-                )?)?;
-                let end = shard
-                    .first_page
-                    .checked_add(shard.page_count)
-                    .ok_or_else(|| invalid("shard range overflow"))?;
-                let expected = p
-                    .pages
-                    .get(shard.first_page..end)
-                    .ok_or_else(|| invalid("shard range outside project"))?;
-                if receipt.plan_sha256 != plan_sha256
-                    || !receipt
-                        .assignment
-                        .page_ids
-                        .iter()
-                        .eq(expected.iter().map(|p| &p.page_id))
-                {
-                    return Err(invalid("shard receipt does not bind to its assigned pages"));
-                }
-                assignments.push(receipt.assignment);
-            }
-            validate_assignments(&p, &assignments, plan.revision, "coordinator")?;
-            crate::files::json(&root, "parallel/merged.json", &assignments)?;
-            value(assignments)
-        }
-    }
 }

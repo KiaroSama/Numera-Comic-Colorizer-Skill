@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 mod character_import;
 pub mod cli;
+mod cmd_batch;
 mod cmd_cast;
 mod cmd_compose;
 mod cmd_core;
@@ -165,7 +166,7 @@ fn execute(command: Command) -> ColorizerResult<Value> {
             format,
             quality,
         } => cmd_export::export(&project, out, format, false, quality.into()),
-        Command::Batch { action } => cmd_workflow::batch(action),
+        Command::Batch { action } => cmd_batch::batch(action),
         Command::Resume { project } | Command::Status { project } => {
             cmd_workflow::recovery(&project)
         }

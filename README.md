@@ -134,7 +134,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Status failed.' }
 | `recolor` | Update only the work affected by a character-state palette revision. |
 | `preview` | Save an explicitly unfinished PNG preview folder. |
 | `export` | Write a page folder, CBZ, or raster PDF after QA passes. Select compression with `--quality`. |
-| `batch plan`, `batch merge`, `batch status` | Coordinate and reconcile batch shards. |
+| `batch plan`, `batch merge`, `batch status` | Coordinate and reconcile batch shards. See the [receipt format](skills/numera-comic-colorizer/references/parallel-workflow.md#batch-receipts). |
 | `resume` | Recover committed state and reconcile pending work. |
 | `status` | Inspect current project state. |
 | `install` | Install portable CLI or skill assets. |
@@ -225,14 +225,19 @@ Before tagging a backend change, run the [GPU workstation check](docs/verificati
 
 For `v1.0.6` and later, dispatch the release workflow from the selected version tag after a successful Gitleaks run on the tag push. The tag must point to a commit on `main`. Release uses the latest manual CI run on `main` for that exact commit. If no such run exists, dispatch CI from the version tag. Release reuses the four CI binaries, Authenticode-signs both Windows binaries in the protected `numera-signing` environment, and publishes provenance attestations for the finished ZIPs. The signed `SHA256SUMS` covers the ZIPs and `PROVENANCE.json`. Replacing assets on an existing release requires `allow_overwrite`. [Version tags](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags) · [Release workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/release.yml)
 
-Use the trusted source copy of [`docs/signing/publisher.json`](docs/signing/publisher.json) to obtain the public key. Do not trust a replacement key solely because it came with the ZIP. In PowerShell 7, change to the download directory. The following commands require OpenSSL on `PATH` and a trusted source checkout at the example path. Replace the ZIP name with the asset you downloaded. Verify the signatures and checksum before extracting the ZIP.
+Use the trusted source copy of [`docs/signing/publisher.json`](docs/signing/publisher.json) to obtain the public key. Do not trust a replacement key solely because it came with the ZIP. In PowerShell 7, change to the download directory. The following commands require OpenSSL on `PATH` and a trusted source checkout at the example path. Set the platform to match your download. The signed checksum file supplies the archive version. Verify the signatures and checksum before extracting the ZIP.
 
 ```powershell
 $ColorizerPublisher = Get-Content -Raw -Encoding utf8 'G:\Program Files\Numera Comic Colorizer Skill\docs\signing\publisher.json' | ConvertFrom-Json
 Set-Content -Encoding ascii -NoNewline -LiteralPath 'publisher-key.pem' -Value $ColorizerPublisher.public_key_pem
 openssl dgst -sha256 -verify publisher-key.pem -signature SHA256SUMS.sig SHA256SUMS
 if ($LASTEXITCODE -ne 0) { throw 'Checksum signature verification failed.' }
-$ColorizerArchive = 'numera-comic-colorizer-1.2.2-windows-x64.zip'
+$ColorizerPlatform = 'windows-x64'
+$ColorizerNames = @(Get-Content -Encoding utf8 -LiteralPath 'SHA256SUMS' |
+    ForEach-Object { ($_ -split '  ', 2)[1] } |
+    Where-Object { $_ -clike "numera-comic-colorizer-*-$ColorizerPlatform.zip" })
+if ($ColorizerNames.Count -ne 1) { throw 'Expected one archive for this platform.' }
+$ColorizerArchive = $ColorizerNames[0]
 openssl dgst -sha256 -verify publisher-key.pem -signature "$ColorizerArchive.sig" $ColorizerArchive
 if ($LASTEXITCODE -ne 0) { throw 'Archive signature verification failed.' }
 $ColorizerExpected = @(Get-Content -Encoding utf8 -LiteralPath 'SHA256SUMS' | Where-Object { ($_ -split '  ', 2)[1] -ceq $ColorizerArchive })

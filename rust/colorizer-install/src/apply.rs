@@ -4,8 +4,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::inventory::{
-    asset_path, checked, current_digest, digest, digest_file, inventory, metadata, normalize_root,
-    read_metadata, unique_paths, valid_digest,
+    SKILL_FILES, asset_path, checked, current_digest, digest, digest_file, inventory, metadata,
+    normalize_root, read_metadata, unique_paths, valid_digest,
 };
 use crate::transaction::{Journal, Swap, Transaction, lock, recover};
 use crate::{
@@ -296,6 +296,16 @@ fn inspect(plan: &InstallPlan, previous: Option<&OwnershipManifest>) -> InstallR
         .iter()
         .map(|item| (item.relpath.as_str(), item))
         .collect();
+    if plan.bundled
+        && plan.mode == InstallMode::Update
+        && SKILL_FILES
+            .iter()
+            .any(|name| old_files.contains_key(name) && !new_files.contains_key(name))
+    {
+        return Err(InstallError::Invalid(
+            "the update would remove an installed skill",
+        ));
+    }
     let paths: BTreeSet<_> = old_files.keys().chain(new_files.keys()).copied().collect();
     unique_paths(paths.iter().copied())?;
     let mut swaps = Vec::new();

@@ -37,9 +37,12 @@ for host in agent-plugins claude-code codex cursor antigravity copilot devin her
     printf 'untouched' > "$dest/skills/other/SKILL.md"
     "$cli" --json install --source portable --target "$dest" --format "$host" >/dev/null
     "$cli" --json update --source portable --target "$dest" --format "$host" >/dev/null
-    for skill in numera-comic-colorizer numera-comic-colorizer-character-sheets; do
-        cmp "portable/skills/$skill/SKILL.md" "$dest/skills/$skill/SKILL.md"
-    done
+    while IFS= read -r asset || [[ -n "$asset" ]]; do
+        asset=${asset%$'\r'}
+        case "$asset" in
+            skills/*) cmp "portable/$asset" "$dest/$asset" ;;
+        esac
+    done < portable/install/skill-files.txt
     case "$host" in
         hermes) cmp portable/.hermes-plugin/__init__.py "$dest/__init__.py" ;;
         copilot) cmp portable/.copilot-plugin/plugin.json "$dest/plugin.json" ;;
