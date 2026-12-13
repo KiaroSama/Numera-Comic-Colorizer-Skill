@@ -3,6 +3,8 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
+use percent_encoding::percent_decode_str;
+use pulldown_cmark::{Event, Parser, Tag};
 use sha2::{Digest, Sha256};
 
 use crate::types::TRANSACTION_DIR;
@@ -226,8 +228,8 @@ fn skill_asset(path: &str) -> bool {
         .any(|skill| path.starts_with(skill.trim_end_matches("SKILL.md")))
 }
 
-// Bundled skill documents use inline, relative Markdown links. Resolve these
-// against the selected inventory, including links between the two skills.
+// Parse actual links so titles and reference definitions resolve correctly,
+// and Markdown examples inside code blocks do not become required files.
 fn check_skill_links(root: &Path, paths: &[String]) -> InstallResult<()> {
     let files: BTreeSet<_> = paths.iter().map(String::as_str).collect();
     for file in paths
@@ -238,12 +240,18 @@ fn check_skill_links(root: &Path, paths: &[String]) -> InstallResult<()> {
             checked(root, file, false)?.ok_or_else(|| InstallError::Changed(root.join(file)))?;
         let text = String::from_utf8(read_metadata(&source)?)
             .map_err(|_| InstallError::Invalid("bundled skill documents must be UTF-8"))?;
-        for tail in text.split("](").skip(1) {
-            let Some((link, _)) = tail.split_once(')') else {
+        for event in Parser::new(&text) {
+            let Event::Start(Tag::Link { dest_url, .. }) = event else {
                 continue;
             };
-            let link = link.split(['#', '?']).next().unwrap_or_default();
-            if !link.ends_with(".md") || link.contains("://") {
+            let dest = dest_url.split(['#', '?']).next().unwrap_or_default();
+            if dest.is_empty() || dest.starts_with("//") || dest.contains(':') {
+                continue;
+            }
+            let link = percent_decode_str(dest)
+                .decode_utf8()
+                .map_err(|_| InstallError::Invalid("skill link must be valid UTF-8"))?;
+            if !link.ends_with(".md") {
                 continue;
             }
             let mut parts: Vec<_> = file.split('/').collect();

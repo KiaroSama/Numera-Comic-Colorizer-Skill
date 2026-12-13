@@ -7,6 +7,8 @@
 | A coordinator reissues a batch, changes a page input, or receives an incomplete partition | Old receipts fail even when the project revision stays the same. The previous successful merge survives. A fresh complete batch can merge. |
 | An update drops a skill or a linked document from the file list | Each of the fourteen skill layouts rejects the update before replacing files. The portable archive test compares every bundled skill file after installation and update. |
 
+Installer validation reads CommonMark link events using [pulldown-cmark](https://docs.rs/pulldown-cmark/0.13.6/pulldown_cmark/) with default features disabled. Keep positive controls for complete bundles and reject omissions for titled, bracketed, reference-style and percent-encoded paths. Code examples and external URLs do not add local files to the inventory.
+
 ## Host packages and dependency checks in 1.2.2
 
 Each native job reopens the portable ZIP, installs both skills for every [host layout](plugin-installation.md), updates the installation and removes it while retaining an unrelated skill. Installer tests cover an incomplete skill pair, missing Hermes entry files and source tampering between planning and staging. Download `colorizer-offline-acceptance` from the CI run for individual A01–A39 results.

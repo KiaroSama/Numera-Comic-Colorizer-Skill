@@ -414,3 +414,70 @@ fn a_legacy_manifest_cannot_downgrade_a_modern_target() {
     assert!(plan(InstallMode::Update).is_err());
     assert_eq!(fs::read(f.target.join(guide)).unwrap(), b"Recovery");
 }
+
+#[test]
+fn markdown_destinations_are_checked_independently_of_titles_and_formatting() {
+    let f = Fixture::new();
+    let list = "install/skill-files.txt";
+    let target = &f.target;
+    let plan = |mode| {
+        plan_install(
+            &f.source,
+            target,
+            PluginFormat::SkillsOnly,
+            mode,
+            None,
+            false,
+        )
+    };
+    write(
+        &f.source,
+        SHEETS,
+        b"[Main](../numera-comic-colorizer/SKILL.md)",
+    );
+    for (name, link) in [
+        (
+            "recovery.md",
+            r#"[Resume](references/recovery.md "Recovery")"#,
+        ),
+        ("recovery.md", "[Resume](<references/recovery.md>)"),
+        (
+            "recovery.md",
+            r#"[Resume](  <references/recovery.md#again> "Recovery" )"#,
+        ),
+        (
+            "recovery.md",
+            "[Resume][how]\n\n[how]: references/recovery.md 'Recovery'",
+        ),
+        ("recovery.md", "[Resume](references/recovery.md\n  'Title')"),
+        (
+            "guide with spaces.md",
+            "[Read](<references/guide with spaces.md> 'Title')",
+        ),
+        (
+            "guide with spaces.md",
+            "[Read](references/guide%20with%20spaces.md)",
+        ),
+        ("page(2).md", "[Page](references/page(2).md 'Next')"),
+        (
+            "recovery.md",
+            "[Resume](./references/recovery.md?view=1#retry)",
+        ),
+    ] {
+        let guide = format!("skills/numera-comic-colorizer/references/{name}");
+        let skill =
+            format!("{link}\n\n[Remote](https://example.org/read.md)\n\n`[Example](example.md)`");
+        write(&f.source, COLOR, skill.as_bytes());
+        write(&f.source, &guide, b"Restore");
+        let pair = format!("{COLOR}\n{SHEETS}\n");
+        write(&f.source, list, format!("{pair}{guide}\n").as_bytes());
+        apply_install(&plan(InstallMode::Install).unwrap()).unwrap();
+        apply_update(&plan(InstallMode::Update).unwrap()).unwrap();
+        let before = fs::read(target.join(OWNERSHIP_MANIFEST)).unwrap();
+        write(&f.source, list, pair.as_bytes());
+        assert!(plan(InstallMode::Update).is_err(), "{link}");
+        assert_eq!(fs::read(target.join(&guide)).unwrap(), b"Restore");
+        assert_eq!(fs::read(target.join(OWNERSHIP_MANIFEST)).unwrap(), before);
+        apply_uninstall(&plan(InstallMode::Uninstall).unwrap()).unwrap();
+    }
+}
