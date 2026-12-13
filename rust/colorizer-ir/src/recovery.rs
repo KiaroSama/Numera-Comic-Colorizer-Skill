@@ -84,14 +84,15 @@ pub fn reconcile_recovery_with(
     }
     for request in requests {
         let history = &jobs[&request.render_job_id];
-        if accepted.contains(&request.page_id)
-            || history.iter().any(|p| p.state == JobState::Accepted)
-        {
+        let page_reviewed = accepted.contains(&request.page_id);
+        if history.iter().any(|p| p.state == JobState::Accepted) {
             continue;
         }
         let mut resumable = false;
         for attempt in history {
-            if !attempt.state.is_closed_unaccepted() {
+            if !attempt.state.is_closed_unaccepted()
+                && (!page_reviewed || attempt.state.awaits_host_result())
+            {
                 plan.reconcile_attempt_ids.push(attempt.attempt_id.clone());
                 plan.reconcile_attempts.push(AttemptRef {
                     render_job_id: attempt.render_job_id.clone(),
@@ -100,7 +101,7 @@ pub fn reconcile_recovery_with(
                 resumable = true;
             }
         }
-        if resumable {
+        if page_reviewed || resumable {
             continue;
         }
         let used = u32::try_from(history.len())

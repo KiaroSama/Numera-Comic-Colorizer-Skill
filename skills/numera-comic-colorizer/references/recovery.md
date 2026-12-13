@@ -14,6 +14,8 @@ Run `status --project <path>` and `resume --project <path>` on the existing proj
 | Merge interrupted | Reconcile the project journal and receipts. Reject stale generations, refresh changed inputs, and let only the coordinator commit the merge. |
 | Review evidence changed | Rebuild affected reports and packs. Obtain fresh Stage 5a receipts, then run `qa verify-review` before export. |
 
+A reviewed page can still have an outstanding host request when the accepted render came from a different source. Reconcile that submission by its existing IDs, including partial and unknown outcomes. The page keeps its approved render and review while you record the terminal result. After the attempt settles, `resume` omits it and does not schedule a retry for the accepted page.
+
 ```powershell
 $colorizerRoot = 'G:\Program Files\Numera Comic Colorizer Skill'
 $colorizerExe = Join-Path $colorizerRoot 'bin\numera-comic-colorizer.exe'

@@ -25,11 +25,13 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
         return Ok(quarantine("result does not match the active attempt"));
     };
     let attempt = &history[last];
+    // A pending or partial submission cannot have supplied the approved render.
     let finalized = attempt.state == JobState::Accepted
-        || project
-            .pages
-            .iter()
-            .any(|p| p.page_id == job.page_id && p.layer_rev.is_some() && p.review_rev.is_some());
+        || !attempt.state.awaits_host_result()
+            && !attempt.state.is_closed_unaccepted()
+            && project.pages.iter().any(|p| {
+                p.page_id == job.page_id && p.layer_rev.is_some() && p.review_rev.is_some()
+            });
     let stale_reason = match validate_job_inputs(root, &project, &job) {
         Ok(()) => stale_job_context(&project, &job).map(|(reason, _)| reason.to_owned()),
         Err(error @ ColorizerError::StaleCastApproval) => Some(error.to_string()),
