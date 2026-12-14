@@ -68,6 +68,23 @@ Run the commands from the extracted archive or a clean checkout when a command u
 | Pi | Run `pi install /absolute/path/to/plugin` on the portable directory. Pi reads `pi.skills` in the private `package.json`. |
 | Qwen Code | Run `qwen extensions install https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill` and check `qwen extensions list`. Qwen can load the full bundle as Agent Plugins. To use `qwen-extension.json` alone, run `qwen extensions link /absolute/path/to/qwen-target` on a `--format qwen` installation. |
 
+### Cline, Mistral Vibe and Nanobot
+
+Choose **one** of these commands for your host. Run it from the extracted platform package. Each installs the same `plugin.json` and both skills. Add `--preview --json` first to inspect the file list. To upgrade later, replace `install` with `update` and keep the target path.
+
+```sh
+cli=./bin/numera-comic-colorizer
+"$cli" install --source . --format cline --target "$HOME/.agents/plugins/numera-comic-colorizer"
+"$cli" install --source . --format mistral-vibe --target "${VIBE_HOME:-$HOME/.vibe}/plugins/numera-comic-colorizer"
+"$cli" install --source . --format nanobot --target "$HOME/.nanobot/workspace/plugins/numera-comic-colorizer"
+```
+
+- **Cline** discovers the directory on hosts with Agent Plugins support. Start a new session. The separate `cline plugin install` command expects a JavaScript entry point. For a project that reads only skills, use `--client cline --project .` from the project with `--source` set to the extracted package.
+- **Mistral Vibe** lists each skill under the `numera-comic-colorizer:` namespace. The suggested prompt asks to see the cast sheets. You decide when to send it.
+- **Nanobot** reads the `plugins` folder of its active workspace. Adjust the example if you use a custom workspace. Review and enable the local package in the web interface. Check the two skills again after updating. A change to the package can require fresh approval.
+
+If your client lacks plugin discovery, use its [standalone skills directory](#clients-that-read-skillmd).
+
 ### Muse Code
 
 For a local marketplace, use the CLI from the platform archive to prepare a dedicated directory. Muse reads the native `.muse-plugin/plugin.json` and discovers the local catalog at `.claude-plugin/marketplace.json`. The full bundle also has a Codex catalog for Git installs, which Muse reads first if you register the entire bundle.
@@ -122,7 +139,7 @@ Use a separate target outside the source for each plugin. The CLI checks both sk
 | `--format` | Installed layout |
 | --- | --- |
 | `agent-plugins` | Portable manifest, catalog, commands and skills |
-| `agent-bundle` | Root manifest and skills. `grok-build` and `openclaw` select this layout. |
+| `agent-bundle` | Root manifest and skills. `cline`, `grok-build`, `mistral-vibe`, `nanobot` and `openclaw` select this layout. |
 | `claude-code` | Claude manifest, catalog, commands and skills. `factory-droid` selects this layout. |
 | `codex`, `cursor`, `antigravity` | Host descriptor, commands and skills. Cursor also gets its catalog. |
 | `copilot`, `hermes` | Host entry files next to `skills/` |

@@ -1,6 +1,6 @@
 ---
 name: numera-comic-colorizer-character-sheets
-description: Use when a comic chapter needs era-specific character colors, six-view turnarounds, reuse of supplied character images, or human approval of cast references before coloring.
+description: Use when a comic chapter needs six-view character sheets, colors for a specific era or costume, matching to supplied character images, or human approval of cast references before coloring.
 license: GPL-3.0-or-later
 metadata:
   version: "1.2.3"

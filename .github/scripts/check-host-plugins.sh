@@ -83,6 +83,18 @@ const codex = JSON.parse(readFileSync(".codex-plugin/plugin.json", "utf8"));
 assert.equal(market.name, "numera-comic-colorizer-skill");
 assert.deepEqual(market.plugins.map(entry => entry.name), [codex.name]);
 assert.equal(codex.name, pkg.name);
+const bundle = JSON.parse(readFileSync("plugin.json", "utf8"));
+const { displayName, defaultPrompt, category, brandColor } = codex.interface;
+assert.equal(market.plugins[0].description, bundle.description);
+assert.equal(bundle.extensions["com.openai"].skills, codex.skills);
+assert.deepEqual(bundle.extensions["ai.mistral.vibe"], {
+  schemaVersion: 1,
+  displayName,
+  starterPrompt: { prompt: { en: defaultPrompt[1] }, submit: false }
+});
+assert.deepEqual(bundle.extensions["dev.nanobot"], {
+  displayName, category, accentColor: brandColor
+});
 const { installation, authentication } = market.plugins[0].policy;
 assert.equal(installation, "AVAILABLE");
 assert.ok(["ON_INSTALL", "ON_USE"].includes(authentication), "Unsupported Codex authentication policy");

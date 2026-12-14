@@ -57,6 +57,7 @@ Already have the matching CLI? The release also includes two signed plugin downl
 | Muse | [`.muse-plugin/plugin.json`](.muse-plugin/plugin.json) |
 | Gemini CLI | [`gemini-extension.json`](gemini-extension.json) |
 | Qwen Code | [`qwen-extension.json`](qwen-extension.json) |
+| Cline, Mistral Vibe and Nanobot | [Agent Plugins setup](docs/plugin-installation.md#cline-mistral-vibe-and-nanobot) |
 | Grok Build, Kiro and OpenClaw | [`plugin.json`](plugin.json) and [Kiro instructions](dev.kiro/INSTRUCTIONS.md) |
 | Pi | [`package.json`](package.json) |
 | OpenCode | [workspace settings](.opencode/opencode.json) or [plugin entry point](index.js) |

@@ -125,7 +125,8 @@ pub enum Command {
         source: PathBuf,
         #[command(flatten)]
         destination: InstallDestination,
-        /// Layout for --target. Aliases include factory-droid, grok-build, openclaw and qwen-code.
+        /// Layout for --target. Aliases include cline, factory-droid, grok-build,
+        /// mistral-vibe, nanobot, openclaw and qwen-code.
         #[arg(long, value_enum, requires = "target")]
         format: Option<InstallFormat>,
         #[arg(long)]
@@ -136,6 +137,8 @@ pub enum Command {
         source: PathBuf,
         #[command(flatten)]
         destination: InstallDestination,
+        /// Layout for --target. Aliases include cline, factory-droid, grok-build,
+        /// mistral-vibe, nanobot, openclaw and qwen-code.
         #[arg(long, value_enum, requires = "target")]
         format: Option<InstallFormat>,
         #[arg(long)]
@@ -586,7 +589,7 @@ pub enum SkillClient {
 #[derive(Clone, Copy, ValueEnum)]
 pub enum InstallFormat {
     AgentPlugins,
-    #[value(aliases=["grok-build","openclaw"])]
+    #[value(aliases = ["cline", "grok-build", "mistral-vibe", "nanobot", "openclaw"])]
     AgentBundle,
     #[value(alias = "factory-droid")]
     ClaudeCode,

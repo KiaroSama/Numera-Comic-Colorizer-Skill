@@ -232,7 +232,10 @@ fn aliases_share_only_compatible_formats() {
     let dir = temp.path();
     let src = source();
     for (client, canonical, entry) in [
+        ("cline", "agent-bundle", "plugin.json"),
         ("grok-build", "agent-bundle", "plugin.json"),
+        ("mistral-vibe", "agent-bundle", "plugin.json"),
+        ("nanobot", "agent-bundle", "plugin.json"),
         ("openclaw", "agent-bundle", "plugin.json"),
         (
             "factory-droid",
@@ -241,13 +244,43 @@ fn aliases_share_only_compatible_formats() {
         ),
         ("qwen-code", "qwen", "qwen-extension.json"),
     ] {
+        let root = dir.join("host");
+        let preview = ok(
+            dir,
+            [
+                "install",
+                "--source",
+                &src,
+                "--format",
+                client,
+                "--target",
+                "host",
+                "--preview",
+            ],
+        );
+        let writes = preview["write"].as_array().unwrap();
+        assert!(writes.iter().any(|path| path == entry), "{client}");
+        assert!(!root.join(entry).exists());
+        assert!(!root.join(OWNERSHIP_MANIFEST).exists());
         ok(
             dir,
             [
                 "install", "--source", &src, "--format", client, "--target", "host",
             ],
         );
-        assert!(dir.join("host").join(entry).is_file());
+        assert!(root.join(entry).is_file());
+        for item in [SKILL, SHEETS, GUIDE] {
+            let path = Path::new("skills").join(item);
+            assert_eq!(
+                fs::read(root.join(&path)).unwrap(),
+                fs::read(Path::new(&src).join(path)).unwrap(),
+                "{client}"
+            );
+        }
+        if canonical == "agent-bundle" {
+            assert_eq!(preview["format"], "agent_bundle");
+            assert!(!root.join("commands").exists());
+        }
         ok(
             dir,
             [
@@ -255,6 +288,8 @@ fn aliases_share_only_compatible_formats() {
             ],
         );
         ok(dir, ["uninstall", "--target", "host"]);
+        assert!(!root.join(entry).exists());
+        assert!(!root.join("skills").join(SHEETS).exists());
     }
 }
 
