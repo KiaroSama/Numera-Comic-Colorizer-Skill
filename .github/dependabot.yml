@@ -9,11 +9,11 @@ updates:
       timezone: "UTC"
     cooldown:
       default-days: 7
-    # This release introduced the excluded chrono dependency on Windows (RUSTSEC-2026-0543).
+    # These releases require the excluded chrono dependency on Windows (RUSTSEC-2026-0543).
     # Keep later rars releases eligible for reviewed updates.
     ignore:
       - dependency-name: "rars"
-        versions: ["=0.13.2"]
+        versions: ["=0.13.2", "=0.13.3", "=0.13.4"]
     rebase-strategy: "auto"
     versioning-strategy: "auto"
     open-pull-requests-limit: 5
