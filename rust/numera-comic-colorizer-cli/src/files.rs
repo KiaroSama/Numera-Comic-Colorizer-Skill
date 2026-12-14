@@ -1,11 +1,12 @@
+pub(crate) use colorizer_ir::journal::atomic_write as bytes;
 use colorizer_ir::{
     ColorizerError, ColorizerResult, Page, Project, RelativeWorkPath, Sha256Digest, WorkRoot,
     load_project,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
-    fs::{self, File},
-    io::{Read, Write},
+    fs::File,
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -83,17 +84,6 @@ pub(crate) fn json<T: Serialize>(
 ) -> ColorizerResult<()> {
     bytes(&path(root, name)?, &bounded_json_bytes(value)?)
 }
-pub(crate) fn bytes(dest: &Path, data: &[u8]) -> ColorizerResult<()> {
-    let temp = dest.with_extension(format!("{}.tmp", std::process::id()));
-    let mut file = File::options().write(true).create_new(true).open(&temp)?;
-    let result = file.write_all(data).and_then(|()| file.sync_all());
-    drop(file);
-    if let Err(e) = result.and_then(|()| fs::rename(&temp, dest)) {
-        let _ = fs::remove_file(temp);
-        return Err(e.into());
-    }
-    Ok(())
-}
 pub(crate) fn value<T: Serialize>(t: T) -> ColorizerResult<serde_json::Value> {
     Ok(serde_json::to_value(t)?)
 }
@@ -153,4 +143,43 @@ pub(crate) fn pages<'a>(p: &'a Project, id: Option<&str>) -> ColorizerResult<Vec
         return Err(invalid("unknown page ID"));
     }
     Ok(items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bytes;
+    use colorizer_ir::ColorizerResult;
+    use std::fs;
+
+    #[test]
+    fn a_reused_process_id_cannot_block_or_overwrite_an_earlier_file() -> ColorizerResult<()> {
+        let dir = tempfile::tempdir()?;
+        let plan = dir.path().join("plan.json");
+        let earlier = plan.with_extension(format!("{}.tmp", std::process::id()));
+        fs::write(&earlier, b"keep me")?;
+
+        for data in [b"first plan", b"next round"] {
+            bytes(&plan, data)?;
+            assert_eq!(fs::read(&plan)?, data);
+            assert_eq!(fs::read(&earlier)?, b"keep me");
+        }
+        assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_publication_removes_only_its_own_staging_file() -> ColorizerResult<()> {
+        let dir = tempfile::tempdir()?;
+        let occupied = dir.path().join("merged.json");
+        fs::create_dir(&occupied)?;
+        let note = occupied.join("note");
+        fs::write(&note, b"independent")?;
+
+        assert!(bytes(&occupied, b"result").is_err());
+        assert_eq!(fs::read(&note)?, b"independent");
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+        bytes(&dir.path().join("valid.json"), b"result")?;
+        assert_eq!(fs::read(dir.path().join("valid.json"))?, b"result");
+        Ok(())
+    }
 }

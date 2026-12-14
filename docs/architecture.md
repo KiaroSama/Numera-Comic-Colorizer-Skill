@@ -61,6 +61,8 @@ The coordinator issues `parallel/plan.json` and `batch-generation.json` in one t
 
 ## Artifact transactions
 
+The CLI writes each new batch plan, merge result and generation record to a unique temporary file in the destination directory. It flushes the file before replacing the destination. A retry can proceed even if the operating system reuses a process ID and an old temporary file still exists.
+
 Batch planning and changes to masks, palettes, renders, QA reports, review packs, reviews and repair counters hold one workspace lock from load to commit. `artifacts.intent.json` references streamed rollback copies of the project journal and every mutable destination. A returned error restores that state; the next project load recovers an interrupted transaction before it processes `project.intent.json`. Every backup is verified before restoration starts. Completed writes are flushed before the intent is removed, with directory synchronization where supported.
 
 The lock guard explicitly unlocks on drop, including errors while writing its ownership metadata. A duplicated or temporarily inherited file handle cannot extend the guard's lock ownership. The lock file stays in place so future holders coordinate on the same filesystem object; live competing holders still receive `LockHeld`.
@@ -80,6 +82,8 @@ If a previously reviewed page fails provenance checks, target it with `repair re
 Scoped palette validation runs before host validation. An unrelated palette edit may advance the global revision while leaving the page's scoped palette digest and layer unchanged; the host check uses that already-validated layer revision. Changes to a bound reference still block publication. Restoring the exact reference bytes restores eligibility without recomposition or rewriting the accepted render evidence. These checks establish persisted host attestation, not authenticated provider identity.
 
 ## Installer recovery
+
+The installer prepares a private directory before it publishes the transaction. If the process stops before that first rename, a `.numera-install-*` directory may remain with a draft journal. No installed file has moved at that point. A retry uses a new directory and leaves the unclaimed one alone.
 
 Installer recovery validates every present pending or terminal journal before removing files. Pending and terminal markers may coexist only when both names identify the same file. The terminal decision then controls recovery. Separate files with identical bytes are ambiguous. Conflicting journals or conflicting terminal decisions fail without deleting their evidence.
 
