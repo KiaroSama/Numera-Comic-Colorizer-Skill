@@ -359,8 +359,12 @@ pub(crate) fn inspect_page(
         qa.passed = true;
         return Ok(qa);
     }
-    let source = files::canonical(&root.resolve(&page.canonical_relpath)?, page)?;
-    let output = match files::canonical(&rendered_path, page) {
+    let source = files::canonical(
+        &root.resolve(&page.canonical_relpath)?,
+        page,
+        &page.canonical_sha256,
+    )?;
+    let output = match files::canonical(&rendered_path, page, &qa.rendered_sha256) {
         Ok(image) => image,
         Err(error) => {
             hard(

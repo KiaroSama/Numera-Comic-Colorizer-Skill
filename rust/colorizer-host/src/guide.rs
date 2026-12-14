@@ -147,6 +147,7 @@ fn verify(
     if Sha256Digest::from_bytes(&support) != receipt.support_sha256 {
         return Err(conflict("projected guide support digest mismatch"));
     }
+    colorizer_vision::still::inspect_still(&support, ImageFormat::Png)?;
     let decoder = ImageReader::with_format(Cursor::new(support), ImageFormat::Png)
         .into_decoder()
         .map_err(|e| conflict(&e.to_string()))?;

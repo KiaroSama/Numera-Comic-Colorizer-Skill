@@ -25,30 +25,7 @@ pub(crate) fn load(
     {
         return Err(invalid("stale mask identity"));
     }
-    let raster = |relative: &RelativeWorkPath| -> ColorizerResult<image::DynamicImage> {
-        let f = std::fs::File::open(root.resolve(relative)?)?;
-        let mut r =
-            image::ImageReader::with_format(std::io::BufReader::new(f), image::ImageFormat::Png);
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(page.width);
-        limits.max_image_height = Some(page.height);
-        r.limits(limits);
-        let v = r.decode().map_err(|e| invalid(e.to_string()))?;
-        if (v.width(), v.height()) != (page.width, page.height) {
-            return Err(invalid("mask raster geometry mismatch"));
-        }
-        Ok(v)
-    };
-    let b = MaskBuffers {
-        width: page.width,
-        height: page.height,
-        p: raster(&masks.p_relpath)?.into_luma8().into_raw(),
-        e: raster(&masks.e_relpath)?.into_luma8().into_raw(),
-        u: raster(&masks.u_relpath)?.into_luma8().into_raw(),
-        a: raster(&masks.a_relpath)?.into_luma8().into_raw(),
-        r: raster(&masks.r_relpath)?.into_luma16().into_raw(),
-    };
-    b.validate().map_err(|e| invalid(e.to_string()))?;
+    let b = colorizer_vision::masks::load_mask_buffers(root, &masks)?;
     let auto_p = colorizer_vision::load_auto_protection(page, &masks, root)?;
     masks.verify_digest(
         root,

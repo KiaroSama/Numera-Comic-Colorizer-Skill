@@ -155,6 +155,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Status failed.' }
 
 Use `--json` for structured output on stdout. Diagnostics go to stderr. `compose --device auto` prefers a supported hardware GPU and reports any CPU fallback. `--device gpu` requires a GPU. Use `--device cpu` to select the CPU path.
 
+Use a single still image for each page or host original. Split animated PNGs, animated WebPs and multipage TIFFs before submitting them. If a sequential JPEG stores its color components in separate scans, convert the **original** to PNG in a decoder that displays it correctly. [Why this matters](docs/compatibility.md#still-images-and-chapter-metadata)
+
+Save `ComicInfo.xml` as UTF-8. If you include an XML declaration, put it first and use XML 1.0. Fix a rejected sidecar and retry the same import.
+
 CBZ import and export support ten `ComicInfo.xml` fields: `Title`, `Series`, `Number`, `Volume`, `Summary`, `Writer`, `Penciller`, `Colorist`, `LanguageISO`, and `Manga`. When exporting `ComicInfo.xml`, the CLI sets `PageCount` to the delivered page count and sets `BlackAndWhite=No`. It drops unsupported fields such as `Publisher` and XML comments. CBZ, CBR, and folder imports use `<Manga>YesAndRightToLeft</Manga>` to select right-to-left unless you pass `--reading-direction`. CBZ export writes `Manga` to reflect the chosen direction.
 
 `references ingest` does not spend external search rounds on local cover crops or user-locked references. To count a completed external search, pass both `--record-search-round` and `--search-round-id`.

@@ -1,7 +1,6 @@
 pub(crate) use colorizer_ir::journal::atomic_write as bytes;
 use colorizer_ir::{
-    ColorizerError, ColorizerResult, Page, Project, RelativeWorkPath, Sha256Digest, WorkRoot,
-    load_project,
+    ColorizerError, ColorizerResult, Page, Project, RelativeWorkPath, WorkRoot, load_project,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
@@ -88,25 +87,12 @@ pub(crate) fn value<T: Serialize>(t: T) -> ColorizerResult<serde_json::Value> {
     Ok(serde_json::to_value(t)?)
 }
 pub(crate) fn source(root: &WorkRoot, p: &Page) -> ColorizerResult<image::DynamicImage> {
-    let path = root.resolve(&p.canonical_relpath)?;
-    if Sha256Digest::from_file(&path)? != p.canonical_sha256 {
-        return Err(ColorizerError::DigestMismatch(
-            p.canonical_relpath.to_string(),
-        ));
-    }
-    let mut reader = image::ImageReader::with_format(
-        std::io::BufReader::new(File::open(path)?),
-        image::ImageFormat::Png,
-    );
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(p.width);
-    limits.max_image_height = Some(p.height);
-    reader.limits(limits);
-    let src = reader.decode().map_err(|e| invalid(e.to_string()))?;
-    if (src.width(), src.height()) != (p.width, p.height) {
-        return Err(invalid("canonical image dimensions changed"));
-    }
-    Ok(src)
+    colorizer_vision::still::verified_png(
+        &root.resolve(&p.canonical_relpath)?,
+        (p.width, p.height),
+        &p.canonical_sha256,
+        512 << 20,
+    )
 }
 pub(crate) fn canonical(
     img: image::DynamicImage,

@@ -363,8 +363,9 @@ pub(crate) fn run(
         Ok(report) => json!(report),
         Err(error) => json!({"status":"fail","local_export":"fail","evidence":error.to_string()}),
     });
+    let physical_gpu = raster.as_ref().is_ok_and(|(_, physical)| *physical);
     emit(
-        &json!({"counts":counts,"cases":evidence,"live":live_status}),
+        &json!({"counts":counts,"cases":evidence,"live":live_status,"physical_gpu":physical_gpu}),
         out,
     )?;
     require(

@@ -486,3 +486,85 @@ fn oversized_next_receipt_preserves_snapshot_and_attempt_history() {
         prior
     );
 }
+
+#[test]
+fn multi_image_originals_are_quarantined_without_consuming_the_attempt() {
+    let mut ex = Exchange::new();
+    let dir = ex.root.path().join("candidates");
+    let initial = ex.result.artifacts[0].clone();
+    for (name, bytes) in [
+        (
+            "motion.png",
+            include_bytes!("../../../tests/fixtures/rasters/animated.png").as_slice(),
+        ),
+        (
+            "motion.webp",
+            include_bytes!("../../../tests/fixtures/rasters/animated.webp").as_slice(),
+        ),
+        (
+            "pages.tiff",
+            include_bytes!("../../../tests/fixtures/rasters/pages.tiff").as_slice(),
+        ),
+    ] {
+        let digest = Sha256Digest::from_bytes(bytes);
+        std::fs::write(dir.join(name), bytes).unwrap();
+        ex.result.artifacts[0] = ResultArtifact {
+            relpath: RelativeWorkPath::new(format!("candidates/{name}")).unwrap(),
+            format: None,
+            sha256: Some(digest),
+            ..initial.clone()
+        };
+        let IngestOutcome::Quarantined { reasons } = ex.ingest() else {
+            panic!("accepted multiple frames in {name}");
+        };
+        assert!(
+            reasons
+                .iter()
+                .any(|r| r.contains("animated or multi-image")),
+            "{name}: {reasons:?}"
+        );
+        assert_eq!(ex.state(), JobState::AwaitingHostRender);
+        assert!(
+            load_eligible_candidate(&ex.root, &ex.job.render_job_id)
+                .unwrap()
+                .is_none()
+        );
+    }
+    ex.result.artifacts[0] = initial;
+    assert!(matches!(ex.ingest(), IngestOutcome::CandidateReady(_)));
+}
+
+#[test]
+fn eligibility_rechecks_stored_pixels_and_rejects_disagreeing_receipts() {
+    let ex = Exchange::new();
+    let IngestOutcome::CandidateReady(candidate) = ex.ingest() else {
+        panic!("missing original");
+    };
+    let path = ex.root.resolve(&candidate.artifact.relpath).unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let load = || load_eligible_candidate(&ex.root, &ex.job.render_job_id);
+    image::RgbImage::from_pixel(4, 4, image::Rgb([1, 2, 3]))
+        .save(&path)
+        .unwrap();
+    assert!(load().is_err());
+    std::fs::write(&path, &original).unwrap();
+    let receipt = ex.root.path().join(format!(
+        "jobs/{}.{}.candidate.json",
+        ex.job.render_job_id, candidate.attempt_id
+    ));
+    let saved = std::fs::read(&receipt).unwrap();
+    let mut changed = candidate.clone();
+    changed.artifact.width = Some(5);
+    std::fs::write(&receipt, serde_json::to_vec(&changed).unwrap()).unwrap();
+    assert!(load().is_err());
+    std::fs::write(&receipt, b"{").unwrap();
+    assert!(load().is_err());
+    std::fs::write(&receipt, saved).unwrap();
+    assert_eq!(load().unwrap(), Some(candidate.clone()));
+    let (verified, image) = load_eligible_image(&ex.root, &ex.job.render_job_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(verified, candidate);
+    assert_eq!(image, image::load_from_memory(&original).unwrap());
+    assert_eq!(ex.state(), JobState::Validated);
+}

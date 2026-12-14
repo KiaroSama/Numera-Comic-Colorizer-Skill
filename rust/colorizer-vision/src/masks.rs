@@ -272,9 +272,7 @@ pub fn has_confirmed_or_manual_protection(
     if protection_reviewed(page, masks, root)? {
         return Ok(true);
     }
-    let current_p = load_mask_raster(page, root, &masks.p_relpath)?
-        .into_luma8()
-        .into_raw();
+    let current_p = gray8(root, &masks.p_relpath, (page.width, page.height))?;
     let Some(auto_p) = load_auto_protection(page, masks, root)? else {
         return Ok(!is_legacy_automatic_proposal(root, masks)?);
     };
@@ -422,26 +420,37 @@ fn validate_paths(page: &Page, masks: &MaskSet) -> ColorizerResult<()> {
     Ok(())
 }
 
-fn load_mask_raster(
-    page: &Page,
+fn gray8(
     root: &WorkRoot,
     relative: &RelativeWorkPath,
-) -> ColorizerResult<DynamicImage> {
-    decode_page_raster(page, fs::File::open(root.resolve(relative)?)?)
+    size: (u32, u32),
+) -> ColorizerResult<Vec<u8>> {
+    match crate::still::mask_png(&root.resolve(relative)?, size, 8)? {
+        DynamicImage::ImageLuma8(img) => Ok(img.into_raw()),
+        _ => Err(invalid("protection masks must be grayscale PNG8")),
+    }
 }
 
-pub(crate) fn decode_page_raster(page: &Page, file: fs::File) -> ColorizerResult<DynamicImage> {
-    let mut decoder =
-        image::ImageReader::with_format(std::io::BufReader::new(file), ImageFormat::Png);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(page.width);
-    limits.max_image_height = Some(page.height);
-    decoder.limits(limits);
-    let image = decoder.decode().map_err(|e| invalid(e.to_string()))?;
-    if image.dimensions() != (page.width, page.height) {
-        return Err(invalid("mask artifact dimensions"));
-    }
-    Ok(image)
+/// Read the native planes without converting color channels or label depths.
+/// Callers must also check the manifest identity and the complete mask digest.
+pub fn load_mask_buffers(root: &WorkRoot, masks: &MaskSet) -> ColorizerResult<MaskBuffers> {
+    let (width, height) = (masks.width, masks.height);
+    let read_plane = |p: &RelativeWorkPath| gray8(root, p, (width, height));
+    let r = match crate::still::mask_png(&root.resolve(&masks.r_relpath)?, (width, height), 16)? {
+        DynamicImage::ImageLuma16(img) => img.into_raw(),
+        _ => return Err(invalid("region IDs must be grayscale PNG16")),
+    };
+    let out = MaskBuffers {
+        width,
+        height,
+        p: read_plane(&masks.p_relpath)?,
+        e: read_plane(&masks.e_relpath)?,
+        u: read_plane(&masks.u_relpath)?,
+        a: read_plane(&masks.a_relpath)?,
+        r,
+    };
+    out.validate().map_err(|error| invalid(error.to_string()))?;
+    Ok(out)
 }
 
 /// Loads the optional revision-bound, 8-bit automatic protection plane.
@@ -456,12 +465,7 @@ pub fn load_auto_protection(
     if path != &mask_path(page, masks.revision, &masks.mask_sha256, "auto-p")? {
         return Err(invalid("invalid automatic protection artifact binding"));
     }
-    let DynamicImage::ImageLuma8(image) = load_mask_raster(page, root, path)? else {
-        return Err(invalid(
-            "automatic protection must be an 8-bit grayscale PNG",
-        ));
-    };
-    Ok(Some(image.into_raw()))
+    gray8(root, path, (page.width, page.height)).map(Some)
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -542,17 +546,8 @@ fn revise(
         return Err(invalid("mask revision source identity"));
     }
     validate_paths(page, current)?;
-    let load = |relative| load_mask_raster(page, root, relative);
-    let prior = MaskBuffers {
-        width: page.width,
-        height: page.height,
-        p: load(&current.p_relpath)?.into_luma8().into_raw(),
-        e: load(&current.e_relpath)?.into_luma8().into_raw(),
-        u: load(&current.u_relpath)?.into_luma8().into_raw(),
-        a: load(&current.a_relpath)?.into_luma8().into_raw(),
-        r: load(&current.r_relpath)?.into_luma16().into_raw(),
-    };
-    let n = prior.validate().map_err(|e| invalid(e.to_string()))?;
+    let prior = load_mask_buffers(root, current)?;
+    let n = prior.p.len();
     let auto_p = load_auto_protection(page, current, root)?;
     current.verify_digest(
         root,

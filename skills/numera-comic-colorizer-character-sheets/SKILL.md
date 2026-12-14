@@ -3,7 +3,7 @@ name: numera-comic-colorizer-character-sheets
 description: Use when a comic chapter needs six-view character sheets, colors for a specific era or costume, matching to supplied character images, or human approval of cast references before coloring.
 license: GPL-3.0-or-later
 metadata:
-  version: "1.2.3"
+  version: "1.2.4"
 compatibility: Requires the portable numera-comic-colorizer binary on Windows or Linux (x64 or arm64). An artist, supplied artwork, or a host image tool can provide the views.
 ---
 
@@ -22,6 +22,8 @@ Start with authorized, era-matched artwork supplied by the user. Check the chapt
 Give `cast scope` a roster with `schema_version: 1` and an `appearances` array of `{character_id, state_id}` entries. Use an empty array only after inspecting a chapter with no visible cast. That roster still needs a human decision.
 
 ## Reuse the angles you have
+
+Use a single still image for each reference. If a JPEG has separate component scans, check its colors in a reliable decoder and save the intended image as PNG. Recalculate the file hash and check the view rectangles before planning the sheet.
 
 For `cast plan`, write a JSON manifest with `schema_version: 1`, `character_id`, `state_id` and `sources`. For each original source, record `path`, the file's `sha256`, a verifiable `locator` (edition and physical page or original URL), `rights_basis`, `rights` and `views`. Use `user_authorized`, `original_creation`, `licensed` or `public_domain` as the rights basis and record the actual permission or license in `rights`. Each `views` entry has a `view` name and a measured `rect` containing integer pixel `[x, y, width, height]` from the upper left after image orientation. Measure only angles the source actually shows.
 

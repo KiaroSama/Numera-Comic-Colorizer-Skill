@@ -1,16 +1,16 @@
 use std::{
     fs::{self, File},
-    io::{self, Cursor, Read, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use colorcore_rs::{BitDepth, CanonicalImage, MaskBuffers};
+use colorcore_rs::{BitDepth, CanonicalImage};
 use colorizer_ir::{
     ColorizerError, ColorizerResult, MaskSet, Page, PageId, RelativeWorkPath, Sha256Digest,
     WorkRoot,
 };
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
+use image::DynamicImage;
 use serde::{Serialize, de::DeserializeOwned};
 
 pub(crate) const METADATA_LIMIT: u64 = 16 * 1024 * 1024;
@@ -131,26 +131,21 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> ColorizerResult<()> {
     result
 }
 
-pub(crate) fn png(path: &Path, size: (u32, u32)) -> ColorizerResult<DynamicImage> {
-    let bytes = read(path, PNG_LIMIT)?;
-    let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(size.0);
-    limits.max_image_height = Some(size.1);
-    limits.max_alloc = Some(8 * PIXEL_LIMIT);
-    reader.limits(limits);
-    let decoder = reader
-        .into_decoder()
-        .map_err(|error| invalid(format!("review PNG: {error}")))?;
-    if decoder.dimensions() != size || u64::from(size.0) * u64::from(size.1) > PIXEL_LIMIT {
-        return Err(invalid("review PNG dimensions do not match the page"));
-    }
-    DynamicImage::from_decoder(decoder).map_err(|error| invalid(format!("review PNG: {error}")))
+fn checked_png(
+    path: &Path,
+    size: (u32, u32),
+    expected: &Sha256Digest,
+) -> ColorizerResult<DynamicImage> {
+    colorizer_vision::still::verified_png(path, size, expected, PNG_LIMIT)
 }
 
-pub(crate) fn canonical(path: &Path, page: &Page) -> ColorizerResult<CanonicalImage> {
+pub(crate) fn canonical(
+    path: &Path,
+    page: &Page,
+    expected: &Sha256Digest,
+) -> ColorizerResult<CanonicalImage> {
     let size = (page.width, page.height);
-    let img = png(path, size)?;
+    let img = checked_png(path, size, expected)?;
     let native_depth =
         if img.color().bits_per_pixel() / u16::from(img.color().channel_count()) == 16 {
             16
@@ -177,48 +172,12 @@ pub(crate) fn canonical(path: &Path, page: &Page) -> ColorizerResult<CanonicalIm
     CanonicalImage::new(size.0, size.1, depth, bytes).map_err(|e| invalid(e.to_string()))
 }
 
-pub(crate) fn mask_buffers(root: &WorkRoot, masks: &MaskSet) -> ColorizerResult<MaskBuffers> {
-    let (width, height) = (masks.width, masks.height);
-    let read_plane = |p: &RelativeWorkPath| match png(&root.resolve(p)?, (width, height))? {
-        DynamicImage::ImageLuma8(img) => Ok(img.into_raw()),
-        _ => Err(invalid("protection masks must be grayscale PNG8")),
-    };
-    let r = match png(&root.resolve(&masks.r_relpath)?, (width, height))? {
-        DynamicImage::ImageLuma16(img) => img.into_raw(),
-        _ => return Err(invalid("region IDs must be grayscale PNG16")),
-    };
-    let out = MaskBuffers {
-        width,
-        height,
-        p: read_plane(&masks.p_relpath)?,
-        e: read_plane(&masks.e_relpath)?,
-        u: read_plane(&masks.u_relpath)?,
-        a: read_plane(&masks.a_relpath)?,
-        r,
-    };
-    out.validate().map_err(|error| invalid(error.to_string()))?;
-    Ok(out)
-}
-
 pub(crate) fn auto_protection(
     root: &WorkRoot,
     page: &Page,
     masks: &MaskSet,
 ) -> ColorizerResult<Option<Vec<u8>>> {
-    let Some(relative) = &masks.auto_p_relpath else {
-        return Ok(None);
-    };
-    let expected = RelativeWorkPath::new(format!(
-        "masks/{}-{}-{}-auto-p.png",
-        page.page_id, masks.revision, masks.mask_sha256
-    ))?;
-    if relative != &expected {
-        return Err(invalid("mask automatic protection path is stale"));
-    }
-    match png(&root.resolve(relative)?, (masks.width, masks.height))? {
-        DynamicImage::ImageLuma8(img) => Ok(Some(img.into_raw())),
-        _ => Err(invalid("automatic protection mask must be grayscale PNG8")),
-    }
+    colorizer_vision::load_auto_protection(page, masks, root)
 }
 
 pub(crate) fn ordered_digest(values: &[Sha256Digest]) -> ColorizerResult<Sha256Digest> {
@@ -241,4 +200,31 @@ pub(crate) fn timestamp(value: &str) -> ColorizerResult<time::OffsetDateTime> {
                 Err(invalid("review timestamp must be UTC"))
             }
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn review_checks_the_bytes_it_decodes_and_rejects_animation() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("page.png");
+        image::GrayImage::new(4, 4).save(&file).unwrap();
+        let digest = Sha256Digest::from_file(&file).unwrap();
+        assert!(checked_png(&file, (4, 4), &digest).is_ok());
+        image::GrayImage::from_pixel(4, 4, image::Luma([100]))
+            .save(&file)
+            .unwrap();
+        assert!(matches!(
+            checked_png(&file, (4, 4), &digest),
+            Err(ColorizerError::DigestMismatch(_))
+        ));
+        let animation = include_bytes!("../../../tests/fixtures/rasters/animated.png");
+        fs::write(&file, animation).unwrap();
+        assert!(matches!(
+            checked_png(&file, (4, 4), &Sha256Digest::from_bytes(animation)),
+            Err(ColorizerError::UnsupportedInput(_))
+        ));
+    }
 }

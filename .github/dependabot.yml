@@ -19,7 +19,6 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "build(deps)"
-      include: "scope"
     labels:
       - "dependencies"
       - "rust"
@@ -45,7 +44,6 @@ updates:
     open-pull-requests-limit: 3
     commit-message:
       prefix: "build(ci)"
-      include: "scope"
     labels:
       - "dependencies"
       - "github-actions"

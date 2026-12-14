@@ -12,6 +12,7 @@ pub mod flatting;
 pub mod masks;
 pub mod references;
 pub mod regions;
+pub mod still;
 
 pub use {
     classify::*,

@@ -11,8 +11,8 @@ Numera Comic Colorizer Skill splits deterministic image processing for manga, ma
 | `colorizer-io` | `colorizer-ir`, `colorizer-review`, `colorizer-vision` |
 | `colorizer-vision` | `colorizer-ir`, `colorcore-rs` |
 | `colorizer-gpu` | `colorcore-rs` |
-| `colorizer-host` | `colorizer-ir` |
-| `colorizer-review` | `colorizer-ir`, `colorcore-rs`, `colorizer-host` |
+| `colorizer-host` | `colorizer-ir`, `colorizer-vision` |
+| `colorizer-review` | `colorizer-ir`, `colorcore-rs`, `colorizer-host`, `colorizer-vision` |
 | `colorizer-install` | None |
 | `numera-comic-colorizer-cli` | All eight library crates |
 | `xtask` | All eight library crates and the `numera-comic-colorizer-cli` library for the A29 replay |
@@ -22,6 +22,8 @@ Run maintenance commands with `cargo run --locked -p xtask -- <command>`. The wo
 `colorizer-ir` defines shared contracts such as `Project`, `MaskSet`, `RenderJobRequest`, `RenderJobResult`, `QaReport`, and `ReviewLedger`. Keeping `QaReport` there lets the repair planner use it without depending on `colorizer-review`.
 
 `colorcore-rs` defines the `ComputeKernel` trait and CPU reference implementation. `colorizer-gpu` implements that trait with WGSL compute shaders on DX12 or Vulkan. `colorcore-rs` does not depend on `colorizer-gpu`.
+
+The source reader and host exchange share still-image checks in `colorizer-vision`. Composition reads a bounded candidate once and uses the pixels from the same bytes it hashed. If an attempt receipt is present, it must match the active receipt. A projected guide still requires both. Source review and composition also share the native grayscale mask reader.
 
 ## Workspace directory layout
 

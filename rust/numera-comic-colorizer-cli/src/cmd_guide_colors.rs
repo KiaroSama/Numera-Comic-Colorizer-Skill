@@ -216,6 +216,7 @@ fn read_projection(
         let n = u64::from(page.width) * u64::from(page.height);
         let limit = n * (u64::from(color.bytes_per_pixel()) + 1) + 1024 * 1024;
         let bytes = verified_bytes(&root.resolve(relative)?, hash, limit, "projected guide PNG")?;
+        colorizer_vision::still::inspect_still(&bytes, image::ImageFormat::Png)?;
         let mut reader =
             image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
         let mut limits = image::Limits::default();

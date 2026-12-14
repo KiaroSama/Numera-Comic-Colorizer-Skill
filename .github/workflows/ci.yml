@@ -164,12 +164,23 @@ jobs:
           REPORT="$(XDG_STATE_HOME="$caller_state" "$evaluator" evaluate --offline --workspace-root "$GITHUB_WORKSPACE")"
           test "$(cat "$caller_state")" = 'caller-owned'
           printf '%s\n' "$REPORT" | jq '.counts'
-          printf '%s\n' "$REPORT" | jq -e -f .github/scripts/check-acceptance.jq >/dev/null
+          gate() {
+            jq -se --slurpfile manifest tests/fixtures/manifest.json -f .github/scripts/check-acceptance.jq
+          }
+          gate <<< "$REPORT" >/dev/null
           printf '%s\n' "$REPORT" > "$RUNNER_TEMP/offline-acceptance.json"
           for change in '.counts.fail = 7' \
-            '.cases[9].status = "not_exercised" | .cases[21].status = "pass" | .counts = (reduce .cases[] as $c ({}; .[$c.status] += 1))'; do
-            invalid_report="$(jq "$change" <<< "$REPORT")"
-            if jq -e -f .github/scripts/check-acceptance.jq <<< "$invalid_report" >/dev/null; then
+            '.cases[9].status = "not_exercised" | recount' \
+            '.cases[21].status = "pass" | recount' \
+            '.physical_gpu = false | .cases[26].status = "pass" | recount' \
+            '.cases[3].evidence = " \t\n "' \
+            'del(.cases[2].expected)' \
+            '.cases[2].scenario = .cases[1].scenario' \
+            '.cases[1].id = "A01"' \
+            '.live = {"status":"pass"}' \
+            '., .'; do
+            invalid_report="$(jq "def recount: .counts = (reduce .cases[] as \$c ({}; .[\$c.status] += 1)); $change" <<< "$REPORT")"
+            if gate <<< "$invalid_report" >/dev/null; then
               echo "The acceptance gate accepted an inconsistent report: $change" >&2
               exit 1
             fi
@@ -213,6 +224,24 @@ jobs:
           jq -r '.certificate_pem' docs/signing/publisher.json > "$WORK/cert.pem"
           openssl pkey -pubin -in "$WORK/pub.pem" -pubcheck -noout
           openssl x509 -in "$WORK/cert.pem" -noout -subject -dates
+      - name: Validate the Claude plugin and its marketplace with the official CLI
+        shell: bash
+        env:
+          DISABLE_AUTOUPDATER: "1"
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          export HOME="$work"
+          archive=claude-code-linux-x64-2.1.346.tgz
+          curl -fsSL --retry 3 "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/$archive" -o "$work/$archive"
+          expected=43aac5c418512f8b27175884b005640d719841b4840e38246c39a6b4206114762dd4ddefd24ec007447a31915baa4501bd17255f9443f650cd7d832aacfaccf3
+          printf '%s  %s\n' "$expected" "$work/$archive" | sha512sum --check --strict
+          tar -xzf "$work/$archive" -C "$work" --strip-components=1 package/claude
+          chmod +x "$work/claude"
+          "$work/claude" plugin validate .
+          "$work/claude" plugin validate .claude-plugin/marketplace.json
 
   workspace:
     name: Rust workspace (${{ matrix.platform }})

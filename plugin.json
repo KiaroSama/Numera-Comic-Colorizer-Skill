@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "numera-comic-colorizer",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "description": "Color manga, manhwa, manhua, and comics with approved six-view character sheets. Preserve ink, text, and screentones, resume interrupted work, and verify PNG, CBZ, or PDF exports.",
   "author": {
     "name": "KiaroSama",

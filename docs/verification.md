@@ -23,6 +23,18 @@ The Linux x64 job runs both optional CPU timing entry points separately from the
 
 Installer validation reads CommonMark link events using [pulldown-cmark](https://docs.rs/pulldown-cmark/0.13.6/pulldown_cmark/) with default features disabled. Keep positive controls for complete bundles and reject omissions for titled, bracketed, reference-style and percent-encoded paths. Code examples and external URLs do not add local files to the inventory.
 
+## Input checks in 1.2.4
+
+| Exercise | What to verify |
+| --- | --- |
+| Try a conflicting encoding, then a corrected XML declaration in a folder, CBZ or CBR | The failed import publishes no project. Retry in the same workspace preserves the Unicode title and direction. Changing only the declaration in an exported CBZ must fail package review. |
+| Submit an animation or a multipage scan | The attempt stays open for a valid still image. Replacing stored pixels or changing an attempt receipt blocks composition until the verified original and receipt agree again. |
+| Load the [solid green JPEG](../tests/fixtures/rasters/README.md) | The decoder must never silently import a darker page. References, page imports and delivery checks explain how to convert the original. |
+| Store a protection plane as RGB or a label map as PNG8 | Reject the file even when implicit conversion would produce the same mask values. Restoring the original planes restores the operation. |
+| Inspect the offline CI artifact | Each of the 39 rows must match its fixture and explain the outcome. A22 stays pending without a live exchange. A27 can only pass when the evaluator reports physical GPU use for both sample depths. |
+
+CI also runs the official Claude plugin and marketplace validators. The four portable ZIP checks exercise the same metadata failure and retry through the extracted executable.
+
 ## Host packages and dependency checks in 1.2.2
 
 Each native job reopens the portable ZIP, installs both skills for every [host layout](plugin-installation.md), updates the installation and removes it while retaining an unrelated skill. Installer tests cover an incomplete skill pair, missing Hermes entry files and source tampering between planning and staging. Download `colorizer-offline-acceptance` from the CI run for individual A01–A39 results.

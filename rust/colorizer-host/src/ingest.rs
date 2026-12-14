@@ -6,7 +6,7 @@ use crate::{
     store::*,
 };
 use colorizer_ir::*;
-use image::{GenericImageView, ImageReader, Limits};
+use image::{DynamicImage, GenericImageView, ImageReader, Limits};
 use std::{fs, io::Cursor, path::PathBuf};
 
 pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResult<IngestOutcome> {
@@ -93,7 +93,12 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
             transform,
             result.declared_transform.is_some(),
         ) {
-            Ok((checked, digest, bytes)) => {
+            Ok(VerifiedArtifact {
+                artifact: checked,
+                digest,
+                bytes,
+                ..
+            }) => {
                 let origin = match crate::guide::origin(root, &checked, &digest, &job, transform) {
                     Ok(proof) => proof,
                     Err(error) => return Ok(quarantine(&error.to_string())),
@@ -246,6 +251,15 @@ pub fn load_eligible_candidate(
     root: &WorkRoot,
     render_job_id: &str,
 ) -> ColorizerResult<Option<ValidatedCandidate>> {
+    Ok(load_eligible_image(root, render_job_id)?.map(|(candidate, _)| candidate))
+}
+
+/// Decode the exact original whose bytes and receipts were verified for this attempt.
+/// Hold the workspace lock while selecting and composing a candidate.
+pub fn load_eligible_image(
+    root: &WorkRoot,
+    render_job_id: &str,
+) -> ColorizerResult<Option<(ValidatedCandidate, DynamicImage)>> {
     let job = read_request(root, render_job_id)?;
     let candidate: Option<ValidatedCandidate> =
         optional_json(&candidate_path(root, render_job_id)?)?;
@@ -261,27 +275,19 @@ pub fn load_eligible_candidate(
     {
         return Ok(None);
     }
-    let transform = effective_transform(&job, candidate.declared_transform.as_ref())?;
     let archive_path = attempt_candidate_path(root, render_job_id, &candidate.attempt_id)?;
-    let archived: Option<ValidatedCandidate> = match optional_json(&archive_path) {
-        Ok(value) => value,
-        Err(error) if candidate.guide_provenance.is_some() => return Err(error),
-        // Ordinary active candidates do not require a separate historical guide artifact.
-        Err(_) => None,
-    };
-    if (candidate.guide_provenance.is_some()
-        || archived
-            .as_ref()
-            .is_some_and(|p| p.guide_provenance.is_some()))
-        && archived.as_ref() != Some(&candidate)
+    let archived: Option<ValidatedCandidate> = optional_json(&archive_path)?;
+    if archived.as_ref().is_some_and(|saved| saved != &candidate)
+        || candidate.guide_provenance.is_some() && archived.is_none()
     {
         return Err(ColorizerError::Conflict(
-            "projected guide attempt receipts disagree".into(),
+            "host candidate receipts disagree".into(),
         ));
     }
-    crate::guide::verify_stored(root, &candidate, &candidate.sha256, &job, transform)?;
-    Ok(Some(candidate))
+    let image = verified_pixels(root, &job, &candidate)?;
+    Ok(Some((candidate, image)))
 }
+
 /// Verify the successful original used by a current render against its attempt's capabilities.
 /// Hold the workspace lock.
 pub fn verify_render_ingestion(
@@ -352,16 +358,34 @@ pub fn verify_render_ingestion(
     let candidate = active.or(archived).ok_or_else(|| {
         ColorizerError::MissingArtifact("successful host original receipt".into())
     })?;
+    if candidate.attempt_id != attempt.attempt_id {
+        return Err(ColorizerError::DigestMismatch(
+            "validated host original receipt".into(),
+        ));
+    }
+    verified_pixels(root, job, &candidate)?;
+    Ok(candidate)
+}
+
+fn verified_pixels(
+    root: &WorkRoot,
+    job: &RenderJobRequest,
+    candidate: &ValidatedCandidate,
+) -> ColorizerResult<DynamicImage> {
     let transform = effective_transform(job, candidate.declared_transform.as_ref())?;
-    let (artifact, digest, _) = verify_artifact(
+    let VerifiedArtifact {
+        artifact,
+        digest,
+        image,
+        ..
+    } = verify_artifact(
         root,
         &candidate.artifact,
         transform,
         candidate.declared_transform.is_some(),
     )?;
-    crate::guide::verify_stored(root, &candidate, &digest, job, transform)?;
-    if &candidate.render_job_id != job_id
-        || candidate.attempt_id != attempt.attempt_id
+    crate::guide::verify_stored(root, candidate, &digest, job, transform)?;
+    if candidate.render_job_id != job.render_job_id
         || candidate.artifact.role != job.expected_role
         || candidate.artifact != artifact
         || candidate.sha256 != digest
@@ -374,7 +398,7 @@ pub fn verify_render_ingestion(
             "validated host original receipt".into(),
         ));
     }
-    Ok(candidate)
+    Ok(image)
 }
 
 fn quarantine(reason: &str) -> IngestOutcome {
@@ -399,12 +423,19 @@ fn effective_transform<'a>(
     Ok(transform)
 }
 
+struct VerifiedArtifact {
+    artifact: ResultArtifact,
+    digest: Sha256Digest,
+    bytes: Vec<u8>,
+    image: DynamicImage,
+}
+
 fn verify_artifact(
     root: &WorkRoot,
     artifact: &ResultArtifact,
     transform: &CoordinateTransform,
     has_declared_transform: bool,
-) -> ColorizerResult<(ResultArtifact, Sha256Digest, Vec<u8>)> {
+) -> ColorizerResult<VerifiedArtifact> {
     if !artifact.is_original {
         return Err(ColorizerError::Validation(
             "preview and thumbnail artifacts are not allowed".into(),
@@ -434,6 +465,7 @@ fn verify_artifact(
             "image dimensions do not match the declared transform".into(),
         ));
     }
+    colorizer_vision::still::inspect_still(&bytes, format)?;
     reader.limits(limits);
     let image = reader.decode().map_err(image_error)?;
     if image.dimensions() != (w, h)
@@ -463,7 +495,12 @@ fn verify_artifact(
     artifact.width = Some(w);
     artifact.height = Some(h);
     artifact.format = format.extensions_str().first().map(|s| (*s).into());
-    Ok((artifact, digest, bytes))
+    Ok(VerifiedArtifact {
+        artifact,
+        digest,
+        bytes,
+        image,
+    })
 }
 fn image_error(error: image::ImageError) -> ColorizerError {
     ColorizerError::Validation(format!("invalid original image: {error}"))

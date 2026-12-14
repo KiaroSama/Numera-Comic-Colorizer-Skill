@@ -195,7 +195,11 @@ pub(crate) fn passthrough(page: &Page) -> bool {
 impl Current {
     pub(crate) fn load(project: &Project, root: &WorkRoot, page: &Page) -> ColorizerResult<Self> {
         source_digests(root, page)?;
-        let source = files::canonical(&root.resolve(&page.canonical_relpath)?, page)?;
+        let source = files::canonical(
+            &root.resolve(&page.canonical_relpath)?,
+            page,
+            &page.canonical_sha256,
+        )?;
         if passthrough(page) {
             return Ok(Self {
                 output: source.clone(),
@@ -206,7 +210,11 @@ impl Current {
         }
         let edit = EditInputs::load(project, root, page)?;
         let author = edit.author(project, root, page)?;
-        let output = files::canonical(&rendered_path(root, &page.page_id)?, page)?;
+        let output = files::canonical(
+            &rendered_path(root, &page.page_id)?,
+            page,
+            &author.rendered_sha256,
+        )?;
         Ok(Self {
             source,
             output,
@@ -245,7 +253,7 @@ pub(crate) fn load_masks(root: &WorkRoot, page: &Page) -> ColorizerResult<(MaskS
     {
         return Err(invalid("mask geometry, source, or revision is stale"));
     }
-    let rasters = files::mask_buffers(root, &masks)?;
+    let rasters = colorizer_vision::masks::load_mask_buffers(root, &masks)?;
     let auto_p = files::auto_protection(root, page, &masks)?;
     masks.verify_digest(
         root,

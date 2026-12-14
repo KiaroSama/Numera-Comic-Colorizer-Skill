@@ -35,6 +35,14 @@ Password-protected and split RAR `.cbr` archives are unsupported. Deterministic 
 
 For an unchanged colored raster page, PDF export carries a compatible embedded RGB ICC profile from its verified original to the PDF image. This works in the lossless and JPEG presets. Untagged pages, edited pages, and pages imported from PDF use `DeviceRGB`. The lossless preset keeps alpha in a separate grayscale mask. PDF export stops if the unchanged raster's explicit profile is incompatible, and package verification checks the original profile bytes alongside the raster and geometry. The ICC embedding follows the approach used by Numera Comic Builder. [Builder PDF export](https://github.com/KiaroSama/Numera-Comic-Builder/blob/7fd01562e6e60054e4f363cf83277f49b77faf5a/rust/builder-export/src/pdf.rs)
 
+### Still images and chapter metadata
+
+The page reader, character reference reader and host exchange require one still image per file. For an animated PNG, animated WebP or multipage TIFF, choose the intended image and save it separately. Use native grayscale PNG8 for protection, editable, uncertainty and alpha masks. The region map needs native grayscale PNG16 so each label keeps its value.
+
+The current decoder can change the colors of a [sequential JPEG with separate component scans](https://github.com/etemesi254/zune-image/issues/496) without reporting an error. Numera stops before it uses those pixels. Convert the original JPEG to PNG with a decoder that displays the right colors. Check a known swatch and import the PNG. If an earlier version already imported the affected image, keep the existing work and reimport from the original into a fresh workspace. Re-encoding the old canonical page would keep the wrong color. Ordinary interleaved JPEGs, grayscale JPEGs and progressive JPEGs remain supported.
+
+A chapter sidecar can omit the XML declaration. If present, it must begin with `version="1.0"` after `<?xml`, followed by optional `encoding` and then optional `standalone="yes"` or `standalone="no"`. Use UTF-8 with or without a byte order mark. The reader also accepts the UTF8 spelling and US-ASCII for an entirely ASCII file. Empty or XML-whitespace-only sidecars count as absent. Correct an invalid declaration at the source before retrying. Package verification applies the same rules to a delivered CBZ.
+
 CBZ, CBR, and folder imports read `ComicInfo.xml` when present. The ten fields supported through CBZ export are `Title`, `Series`, `Number`, `Volume`, `Summary`, `Writer`, `Penciller`, `Colorist`, `LanguageISO`, and `Manga`. Export regenerates `PageCount` from the delivery and writes `BlackAndWhite=No` when it emits `ComicInfo.xml`. It drops unsupported fields such as `Publisher` and XML comments.
 
 `<Manga>YesAndRightToLeft</Manga>` sets right-to-left unless you pass `--reading-direction ltr` or `--reading-direction rtl`. Export updates `Manga` to reflect that choice.

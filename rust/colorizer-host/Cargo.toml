@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 colorizer-ir.workspace = true
+colorizer-vision.workspace = true
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true

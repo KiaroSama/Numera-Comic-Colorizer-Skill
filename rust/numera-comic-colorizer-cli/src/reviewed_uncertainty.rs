@@ -85,13 +85,12 @@ impl UncertaintyReview {
                 "reviewed uncertainty plane dimensions do not match the page",
             ));
         }
-        let mut reader = image::ImageReader::with_format(
-            Cursor::new(
-                self.guide
-                    .bytes("registered color guide", base, 128 << 20)?,
-            ),
-            image::ImageFormat::Png,
-        );
+        let bytes = self
+            .guide
+            .bytes("registered color guide", base, 128 << 20)?;
+        colorizer_vision::still::inspect_still(&bytes, image::ImageFormat::Png)?;
+        let mut reader =
+            image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
         let mut limits = image::Limits::default();
         limits.max_image_width = Some(current.width);
         limits.max_image_height = Some(current.height);

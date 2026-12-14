@@ -158,8 +158,7 @@ fn host_input(
     });
     let mut matched = None;
     for request in selected {
-        if let Some(candidate) =
-            colorizer_host::load_eligible_candidate(root, &request.render_job_id)?
+        if let Some(candidate) = colorizer_host::load_eligible_image(root, &request.render_job_id)?
             && matched.replace((request, candidate)).is_some()
         {
             return Err(invalid(
@@ -167,27 +166,13 @@ fn host_input(
             ));
         }
     }
-    let (request, candidate) = matched.ok_or_else(|| {
+    let (request, (candidate, img)) = matched.ok_or_else(|| {
         ColorizerError::MissingArtifact("verified full-page smooth-field candidate".into())
     })?;
-    let path = root.resolve(&candidate.artifact.relpath)?;
-    if candidate.render_job_id != request.render_job_id
-        || candidate.artifact.role != request.expected_role
-        || !candidate.artifact.is_original
-        || Sha256Digest::from_file(&path)? != candidate.sha256
-    {
-        return Err(ColorizerError::DigestMismatch("host candidate".into()));
-    }
     let t = candidate
         .declared_transform
         .as_ref()
         .unwrap_or(&request.transform);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(t.dst_width);
-    limits.max_image_height = Some(t.dst_height);
-    let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
-    reader.limits(limits);
-    let img = reader.decode().map_err(|e| invalid(e.to_string()))?;
     let img = canonical(img, page.bit_depth)?;
     let transform = match t.kind {
         TransformKind::Identity => DeclaredTransform::Identity,

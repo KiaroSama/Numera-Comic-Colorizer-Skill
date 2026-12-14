@@ -69,6 +69,7 @@ fn asset(dir: &Path, input: &FileBinding) -> ColorizerResult<DynamicImage> {
     if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 32 << 20 {
         return Err(invalid("guide image exceeds the pixel budget"));
     }
+    colorizer_vision::still::inspect_still(&bytes, ImageFormat::Png)?;
     let mut reader = read();
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(w);

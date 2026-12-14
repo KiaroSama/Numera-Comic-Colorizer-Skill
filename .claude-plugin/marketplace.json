@@ -15,7 +15,7 @@
       "name": "numera-comic-colorizer",
       "source": "./",
       "description": "Color manga, manhwa, manhua, and comics with approved six-view character sheets. Preserve ink, text, and screentones, resume interrupted work, and verify PNG, CBZ, or PDF exports.",
-      "version": "1.2.3",
+      "version": "1.2.4",
       "author": {
         "name": "Kiaro Sama",
         "email": "Kiaro.Sama.Dev@gmail.com",
