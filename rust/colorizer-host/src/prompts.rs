@@ -75,6 +75,10 @@ fn prompt(
         if matches!(route, SourceEditNativeMask | SourceConditionedLocalMask) {
             text.push_str(" Select pixels equal to target.label in the verified 16-bit labels PNG in source coordinates. The bounds and interior pixel locate the assigned region. Apply the declared transform to the selection together with the source. Keep source tone, geometry, ink and protected samples. Do not transfer high-frequency patterns from the patch.");
         }
+    } else if job.region_mappings.iter().any(|m| m.target.is_some())
+        && matches!(route, SourceEditNativeMask | SourceConditionedLocalMask)
+    {
+        text.push_str(" Select pixels equal to target.label in the verified 16-bit labels PNG in source coordinates. The bounds and interior pixel locate the assigned region. Apply the declared transform to the selection together with the source. Keep source tone, geometry, ink and protected samples.");
     }
     let forbidden_changes: Vec<_> = FORBIDDEN_CHANGES.iter().map(|s| (*s).to_owned()).collect();
     text.push_str(&format!(

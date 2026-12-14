@@ -66,7 +66,7 @@ fn input_bindings(
     page: &Page,
     cache: &mut EvidenceCache,
 ) -> ColorizerResult<(Vec<JobReferenceInput>, Vec<RegionColorMapping>)> {
-    let current = crate::current_regions::CurrentRegions::load(root, page, bible)?;
+    let current = crate::current_regions::CurrentRegions::load(root, page)?;
     let mut required = BTreeMap::<_, BTreeSet<_>>::new();
     let mut mappings = BTreeMap::new();
     let mut masks = None;
@@ -223,6 +223,9 @@ fn input_bindings(
             });
         }
         refs.sort_by_key(|r| r.priority);
+    }
+    if let Some(current) = current {
+        current.add_reviewed_colors(root, page, bible, &mut mappings)?;
     }
     Ok((refs, mappings.into_values().collect()))
 }
@@ -465,7 +468,6 @@ fn validate_submission_bindings(
     project: &Project,
     job: &RenderJobRequest,
 ) -> ColorizerResult<()> {
-    let has_bound_inputs = !job.references.is_empty() || !job.region_mappings.is_empty();
     let Some(bible) = optional_json::<ColorBible>(&path(root, "color-bible.json")?)? else {
         // The crate API also accepts a legacy in-memory palette with no persisted archive.
         let needs_palette = job
@@ -488,26 +490,18 @@ fn validate_submission_bindings(
         };
     };
     bible.validate_locked_revision(project.color_bible_rev)?;
-    if !has_bound_inputs
-        && !bible
-            .characters
-            .iter()
-            .flat_map(|state| &state.anchors)
-            .any(|anchor| {
-                anchor
-                    .scope
-                    .as_ref()
-                    .is_none_or(|scope| scope.page_id == job.page_id)
-            })
-    {
-        return Ok(());
-    }
     let page = project
         .pages
         .iter()
         .find(|page| page.page_id == job.page_id)
         .ok_or_else(|| ColorizerError::Conflict("job page no longer exists".into()))?;
-    let (references, current) = input_bindings(root, &bible, page, &mut EvidenceCache::default())?;
+    let (references, mut current) =
+        input_bindings(root, &bible, page, &mut EvidenceCache::default())?;
+    if job.expected_role == ArtifactRole::PaletteSheet {
+        for mapping in &mut current {
+            mapping.target = None;
+        }
+    }
     let mut required: BTreeMap<_, _> = current
         .iter()
         .map(|mapping| (&mapping.region_id, mapping))
@@ -523,8 +517,13 @@ fn validate_submission_bindings(
             continue;
         }
         if mapping.materials.is_empty() {
+            let reason = if approved.materials.is_empty() {
+                "job differs from the approved color or target for region"
+            } else {
+                "job is missing the approved material for region"
+            };
             return Err(ColorizerError::Conflict(format!(
-                "job is missing the approved material for region {}; prepare a new job",
+                "{reason} {}; prepare a new job",
                 mapping.region_id
             )));
         }
@@ -559,9 +558,14 @@ fn validate_submission_bindings(
             )));
         }
     }
-    if let Some((region, _)) = required.first_key_value() {
+    if let Some((region, mapping)) = required.first_key_value() {
+        let missing = if mapping.materials.is_empty() {
+            "region"
+        } else {
+            "material for region"
+        };
         return Err(ColorizerError::Conflict(format!(
-            "job is missing the approved material for region {region}; prepare a new job"
+            "job is missing the approved {missing} {region}; prepare a new job"
         )));
     }
     let actual_refs: BTreeMap<_, _> = job
