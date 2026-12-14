@@ -246,7 +246,8 @@ jobs:
   workspace:
     name: Rust workspace (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    # ARM64 Windows needs headroom after serialized CLI tests and portable replay.
+    timeout-minutes: ${{ matrix.platform == 'windows-arm64' && 60 || 40 }}
     strategy:
       fail-fast: false
       matrix:
