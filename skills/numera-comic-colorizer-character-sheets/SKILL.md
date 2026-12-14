@@ -9,7 +9,7 @@ compatibility: Requires the portable numera-comic-colorizer binary on Windows or
 
 Prepare one physical color PNG for each appearance in the chapter. Show the complete set of registered sheets to the human and wait for their explicit acceptance before coloring any page.
 
-After approval, return the registered sheet IDs and the accepted packet digest to `numera-comic-colorizer`. Use the host's registered skill name if it adds a plugin prefix.
+After approval, return the registered sheet IDs and the accepted packet digest to [the chapter skill](../numera-comic-colorizer/SKILL.md). If the host adds a plugin prefix, use its registered name for `numera-comic-colorizer`. Check that both skills use the same release and that the chapter still matches the approved packet before handing it off.
 
 ## Identify the cast and sources
 

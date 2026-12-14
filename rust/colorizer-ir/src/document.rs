@@ -147,6 +147,11 @@ pub struct Page {
 }
 
 impl Page {
+    /// Whether this page has a review for its current rendered revision.
+    pub fn has_current_review(&self) -> bool {
+        self.rendered_rev.is_some() && self.review_rev == self.rendered_rev
+    }
+
     pub fn invalidate_color(&mut self) {
         self.layer_rev = None;
         self.rendered_rev = None;

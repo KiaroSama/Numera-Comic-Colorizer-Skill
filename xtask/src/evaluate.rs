@@ -1,18 +1,11 @@
 use crate::{Result, emit, local, read_json, verify};
-use colorcore_rs::{
-    BitDepth, CanonicalImage, ComposeOptions, CpuComputeKernel, MaskBuffers, RegionColor,
-    RegionColorPlan, build_region_flat_field, compose_page,
-};
-use colorizer_gpu::{
-    AdapterKind, DevicePreference, MemoryBudget, compute_tile_plan, select_backend,
-};
 use colorizer_io::{
     ExportFormat, ExportSpec, ImportOptions, InputSpec, export_project, import_project,
     verify_package,
 };
 use colorizer_ir::{
     ColorLayer, ColorMode, IngestOutcome, JobState, Project, RenderJobRequest, RenderJobResult,
-    Sha256Digest, WorkRoot, load_project, load_project_unlocked,
+    Sha256Digest, WorkRoot,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -53,6 +46,7 @@ fn require(condition: bool, message: &str) -> Result<()> {
 
 mod fixture;
 mod installer;
+mod parity;
 
 fn io_case() -> Result<String> {
     let temp = tempfile::tempdir()?;
@@ -163,80 +157,6 @@ fn exchange_case(root: &Path) -> Result<String> {
     Ok("Provider-free fixture resolved the same unknown attempt with local original bytes, then ingested the identical result again.".into())
 }
 
-fn raster_case(device: Device) -> Result<(String, bool)> {
-    let source = CanonicalImage::new(
-        4,
-        1,
-        BitDepth::Rgba8,
-        vec![
-            0, 0, 0, 255, 128, 128, 128, 255, 255, 255, 255, 255, 220, 220, 220, 255,
-        ],
-    )?;
-    let masks = MaskBuffers {
-        width: 4,
-        height: 1,
-        p: vec![1, 1, 0, 0],
-        e: vec![0, 0, 1, 0],
-        u: vec![0, 0, 0, 1],
-        a: vec![0, 0, 255, 0],
-        r: vec![0, 0, 1, 0],
-    };
-    let mut plan = RegionColorPlan::default();
-    plan.regions
-        .insert(1, RegionColor::from_srgb([200, 35, 60]));
-    let field = build_region_flat_field(&masks, &plan)?;
-    let cpu = compose_page(
-        &source,
-        &masks,
-        &field,
-        &ComposeOptions::default(),
-        &CpuComputeKernel,
-    )?;
-    let preference = match device {
-        Device::Auto => DevicePreference::Auto,
-        Device::Gpu => DevicePreference::Gpu,
-        Device::Cpu => DevicePreference::Cpu,
-    };
-    let (backend, info) = select_backend(preference, MemoryBudget::default())?;
-    let other = compose_page(
-        &source,
-        &masks,
-        &field,
-        &ComposeOptions::default(),
-        &backend,
-    )?;
-    require(
-        cpu.image.bytes()[..8] == source.bytes()[..8]
-            && other.image.bytes()[..8] == source.bytes()[..8]
-            && cpu.image.bytes()[12..] == source.bytes()[12..]
-            && other.image.bytes()[12..] == source.bytes()[12..]
-            && cpu.image.bytes()[8..12] != source.bytes()[8..12],
-        "protected samples changed or white interior was not colored",
-    )?;
-    require(
-        cpu.image.bytes()[8..12]
-            .iter()
-            .zip(&other.image.bytes()[8..12])
-            .all(|(&a, &b)| a.abs_diff(b) <= 2),
-        "editable output differs by more than two channel values",
-    )?;
-    require(
-        compute_tile_plan(4, 1, 8, MemoryBudget { bytes: 7 }).is_err(),
-        "tile budget accepted less than one pixel",
-    )?;
-    Ok((
-        format!(
-            "Source samples and editable color verified; backend {} ({:?}); {}.",
-            info.backend,
-            info.kind,
-            info.fallback_reason
-                .as_deref()
-                .unwrap_or("hardware parity checked")
-        ),
-        info.kind == AdapterKind::Hardware,
-    ))
-}
-
 #[derive(Deserialize)]
 struct LiveBundle {
     project_dir: String,
@@ -264,11 +184,11 @@ struct LiveEvidence {
     evidence: String,
 }
 
-fn host_ingestion(root: &WorkRoot, project: &Project) -> Result<()> {
-    let _lock = root.lock()?;
-    if load_project_unlocked(root)? != *project {
-        return Err("project changed during evaluation".into());
-    }
+fn host_ingestion(
+    root: &WorkRoot,
+    approval: &colorizer_review::PublicationApproval<'_>,
+) -> Result<()> {
+    let project = approval.project();
     for entry in fs::read_dir(local(root.path(), "jobs")?)? {
         let name = entry?.file_name();
         if let Some(name) = name.to_str().filter(|name| name.ends_with(".json"))
@@ -327,7 +247,8 @@ fn live(path: &Path) -> Result<LiveEvidence> {
     let bundle: LiveBundle = read_json(&path)?;
     let base = path.parent().ok_or("live bundle has no parent")?;
     let root = WorkRoot::open(local(base, &bundle.project_dir)?)?;
-    let project = load_project(&root)?;
+    let approval = colorizer_review::PublicationApproval::acquire(&root, None)?;
+    let project = approval.project();
     let rendered: std::collections::BTreeSet<_> = project
         .pages
         .iter()
@@ -351,17 +272,9 @@ fn live(path: &Path) -> Result<LiveEvidence> {
             "live artifact digest or dimensions differ",
         )?;
     }
-    let gate = colorizer_review::publication_gate(&project, &root)?;
-    require(
-        gate.allowed,
-        &format!(
-            "live QA or review blocked publication: {}",
-            gate.blockers.join("; ")
-        ),
-    )?;
-    verify_package(&project, &root, &local(base, &bundle.package)?)?;
+    verify_package(project, &root, &local(base, &bundle.package)?)?;
     let (status, host_ingestion, provider_attribution, detail) =
-        match host_ingestion(&root, &project) {
+        match host_ingestion(&root, &approval) {
             Ok(()) => (
                 "pass",
                 "host_attested_ingestion",
@@ -375,6 +288,7 @@ fn live(path: &Path) -> Result<LiveEvidence> {
                 format!("Host ingestion evidence is insufficient: {error}"),
             ),
         };
+    approval.check_current()?;
     Ok(LiveEvidence {
         status,
         local_export: "pass",
@@ -403,7 +317,7 @@ pub(crate) fn run(
     let io = io_case();
     let exchange = exchange_case(root);
     let install = installer::verify_in_isolation(root);
-    let raster = raster_case(device);
+    let raster = parity::raster_case(device);
     let live = live_path.map(live);
     let mut evidence = Vec::new();
     let mut counts = BTreeMap::<&str, usize>::new();
@@ -542,7 +456,7 @@ mod tests {
         } else {
             WorkRoot::create(base.join("offline"))?
         };
-        let mut project = load_project(&fixture)?;
+        let mut project = colorizer_ir::load_project(&fixture)?;
         let before_review = project.clone();
         let job = read_json(&staging.join("request.json"))?;
         let candidate = if host {

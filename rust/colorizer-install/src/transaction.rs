@@ -30,6 +30,8 @@ pub(crate) struct Swap {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Journal {
     pub ownership: String,
+    #[serde(default)]
+    pub linked_staging: bool,
     pub swaps: Vec<Swap>,
     pub create_dirs: Vec<String>,
     pub retire_dirs: Vec<String>,
@@ -144,8 +146,22 @@ pub(crate) struct Transaction<'a> {
     pub journal: Journal,
 }
 
+#[derive(Default)]
+struct RollbackStep {
+    remove_published: bool,
+    restore_backup: bool,
+}
+
 impl<'a> Transaction<'a> {
     pub(crate) fn begin(root: &'a Path, journal: Journal) -> InstallResult<Self> {
+        Self::begin_with_link(root, journal, |from, to| fs::hard_link(from, to))
+    }
+
+    fn begin_with_link(
+        root: &'a Path,
+        journal: Journal,
+        link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    ) -> InstallResult<Self> {
         journal.validate()?;
         let dir = tempfile::Builder::new()
             .prefix(".numera-install-")
@@ -153,8 +169,15 @@ impl<'a> Transaction<'a> {
         let path = dir.path().join(PENDING);
         let file = File::create_new(&path)?;
         serde_json::to_writer(&file, &journal)?;
+        crate::inventory::check_metadata_size(file.metadata()?.len())?;
         file.sync_all()?;
         drop(file);
+        // On Unix even uninstall uses hard links for backups and journal transitions.
+        if cfg!(not(windows)) || journal.swaps.iter().any(|swap| swap.after.is_some()) {
+            let probe = dir.path().join("link-probe");
+            link(&path, &probe).map_err(InstallError::HardLink)?;
+            fs::remove_file(probe)?;
+        }
         sync_dir(dir.path())?;
         let path = root.join(TRANSACTION_DIR);
         if metadata(&path)?.is_some() {
@@ -198,7 +221,9 @@ impl<'a> Transaction<'a> {
         if item.after.is_some() {
             let stage = self.stage(i);
             verify(local_digest(&stage)?, &item.after, &stage)?;
-            move_file(&stage, &target)?;
+            // Keep an identity witness until the terminal decision is durable.
+            fs::hard_link(&stage, &target)?;
+            sync_parent(&target)?;
         }
         verify(
             current_digest(self.root, &item.relpath)?,
@@ -209,6 +234,7 @@ impl<'a> Transaction<'a> {
 
     pub(crate) fn publish(self) -> InstallResult<()> {
         let result = (|| {
+            sync_dir(&self.dir())?;
             for dir in &self.journal.create_dirs {
                 let path = self.root.join(dir);
                 fs::create_dir(&path)?;
@@ -236,34 +262,139 @@ impl<'a> Transaction<'a> {
         }
     }
 
-    fn rollback(&self) -> InstallResult<()> {
-        for (i, item) in self.journal.swaps.iter().enumerate().rev() {
-            let target = self.root.join(&item.relpath);
-            let current = current_digest(self.root, &item.relpath)?;
-            let backup = self.backup(i);
-            let saved = local_digest(&backup)?;
-            if current == item.before && (saved.is_none() || saved == item.before) {
-                continue;
+    fn rollback_step(&self, i: usize, item: &Swap) -> InstallResult<RollbackStep> {
+        let target = self.root.join(&item.relpath);
+        let current = current_digest(self.root, &item.relpath)?;
+        let backup = self.backup(i);
+        let saved = local_digest(&backup)?;
+        if current == item.before {
+            // Both names can survive a crash during backup or restoration.
+            if saved.is_some() {
+                verify(saved, &item.before, &backup)?;
+                if !same_file::is_same_file(&target, &backup)? {
+                    return Err(InstallError::Changed(target));
+                }
             }
-            if saved != item.before || (current.is_some() && current != item.after) {
+            return Ok(RollbackStep::default());
+        }
+        let restore_backup = saved.is_some();
+        let remove_published = current.is_some();
+        verify(saved, &item.before, &backup)?;
+        if remove_published {
+            verify(current, &item.after, &target)?;
+            let stage = self.stage(i);
+            // Older updates moved the stage away, leaving only the owned backup.
+            // A legacy fresh install with no surviving link is ambiguous.
+            let owned = match metadata(&stage)? {
+                Some(meta) => meta.is_file() && same_file::is_same_file(&stage, &target)?,
+                None => !self.journal.linked_staging && restore_backup,
+            };
+            if !owned {
                 return Err(InstallError::Changed(target));
             }
-            if current.is_some() {
+        }
+        Ok(RollbackStep {
+            remove_published,
+            restore_backup,
+        })
+    }
+
+    fn rollback(&self) -> InstallResult<()> {
+        // Check every file before undoing any of them. Recheck each just before changing it.
+        for (i, item) in self.journal.swaps.iter().enumerate() {
+            self.rollback_step(i, item)?;
+        }
+        for (i, item) in self.journal.swaps.iter().enumerate().rev() {
+            let step = self.rollback_step(i, item)?;
+            let target = self.root.join(&item.relpath);
+            if step.remove_published {
                 fs::remove_file(&target)?;
                 sync_parent(&target)?;
             }
-            if saved.is_some() {
-                move_file(&backup, &target)?;
+            if step.restore_backup {
+                move_file(&self.backup(i), &target)?;
             }
         }
         move_file(&self.dir().join(PENDING), &self.dir().join(ROLLED_BACK))?;
         self.clean(ROLLED_BACK)
     }
 
+    fn verify_alias(&self, item: &Swap, local: &Path) -> InstallResult<()> {
+        if let Some(target) = checked(self.root, &item.relpath, false)?
+            && same_file::is_same_file(target, local)?
+        {
+            return Ok(());
+        }
+        Err(InstallError::Changed(local.into()))
+    }
+
+    fn cleanup_files(&self, marker: &str) -> InstallResult<BTreeSet<PathBuf>> {
+        let mut files = BTreeSet::new();
+        for (i, item) in self.journal.swaps.iter().enumerate() {
+            if item.after == item.before {
+                continue;
+            }
+            let backup = self.backup(i);
+            let saved = if item.before.is_some() {
+                local_digest(&backup)?
+            } else {
+                None
+            };
+            let has_backup = saved.is_some();
+            if has_backup {
+                verify(saved, &item.before, &backup)?;
+                if marker == ROLLED_BACK {
+                    self.verify_alias(item, &backup)?;
+                }
+                files.insert(backup);
+            }
+            let stage = self.stage(i);
+            if item.after.is_some()
+                && let Some(meta) = metadata(&stage)?
+            {
+                if !meta.is_file() {
+                    return Err(InstallError::UnsafePath(stage));
+                }
+                // Staging may have stopped mid-copy before rollback. A committed stage
+                // must still be a link to the published file with its planned contents.
+                if marker == COMMITTED {
+                    verify(Some(digest_file(&stage)?), &item.after, &stage)?;
+                    self.verify_alias(item, &stage)?;
+                }
+                files.insert(stage);
+            } else if marker == COMMITTED && has_backup {
+                // Older installers may already have removed the staged name.
+                verify(
+                    current_digest(self.root, &item.relpath)?,
+                    &item.after,
+                    &self.root.join(&item.relpath),
+                )?;
+            }
+        }
+        Ok(files)
+    }
+
     fn clean(&self, marker: &str) -> InstallResult<()> {
-        for (i, _) in self.journal.swaps.iter().enumerate() {
-            remove_local_file(&self.stage(i))?;
-            remove_local_file(&self.backup(i))?;
+        let directory = self.dir();
+        let pending = directory.join(PENDING);
+        let alias = metadata(&pending)?.is_some();
+        if alias && !same_file::is_same_file(&pending, directory.join(marker))? {
+            return Err(InstallError::Invalid(
+                "installer journals are independent files. All copies were kept",
+            ));
+        }
+        let mut files = self.cleanup_files(marker)?;
+        if alias {
+            files.insert(pending.clone());
+        }
+        check_entries(&directory, marker, &files)?;
+        if files.remove(&pending) {
+            // Persist the terminal decision before discarding any rollback copies.
+            remove_local_file(&pending)?;
+            sync_dir(&directory)?;
+        }
+        for file in files {
+            remove_local_file(&file)?;
         }
         let dirs = if marker == COMMITTED {
             &self.journal.retire_dirs
@@ -275,21 +406,26 @@ impl<'a> Transaction<'a> {
                 remove_empty_dir(&path)?;
             }
         }
-        let directory = self.dir();
-        for entry in fs::read_dir(&directory)? {
-            if entry?.file_name() != marker {
-                return Err(InstallError::Cleanup(io::Error::new(
-                    io::ErrorKind::DirectoryNotEmpty,
-                    "unrecognized transaction files remain; final marker was retained",
-                )));
-            }
-        }
+        check_entries(&directory, marker, &BTreeSet::new())?;
         // Keep a durable terminal decision until all preceding removals are durable.
         sync_dir(&directory)?;
         remove_local_file(&directory.join(marker))?;
         fs::remove_dir(&directory).map_err(InstallError::Cleanup)?;
         sync_dir(self.root)
     }
+}
+
+fn check_entries(dir: &Path, marker: &str, known: &BTreeSet<PathBuf>) -> InstallResult<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name() != marker && !known.contains(&entry.path()) {
+            return Err(InstallError::Cleanup(io::Error::new(
+                io::ErrorKind::DirectoryNotEmpty,
+                "unrecognized transaction files remain; final marker was retained",
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn verify(current: Option<String>, expected: &Option<String>, path: &Path) -> InstallResult<()> {
@@ -395,16 +531,12 @@ pub(crate) fn recover(root: &Path) -> InstallResult<()> {
             "unrecognized transaction directory; files were left untouched",
         ));
     }
-    if journals.len() > 1 {
-        if journals.len() != 2 || journals[1].0 != PENDING || journals[0].1 != journals[1].1 {
-            return Err(InstallError::Invalid(
-                "conflicting installer journals; files were left untouched",
-            ));
-        }
-        // A completed link/unlink transition may leave both names for the same journal.
-        // Persist the terminal decision before discarding any rollback copies.
-        remove_local_file(&dir.join(PENDING))?;
-        sync_dir(&dir)?;
+    if journals.len() > 1
+        && (journals.len() != 2 || journals[1].0 != PENDING || journals[0].1 != journals[1].1)
+    {
+        return Err(InstallError::Invalid(
+            "conflicting installer journals; files were left untouched",
+        ));
     }
     let (marker, journal) = journals.remove(0);
     let transaction = Transaction { root, journal };
@@ -416,239 +548,4 @@ pub(crate) fn recover(root: &Path) -> InstallResult<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn interrupted_fixture(root: &Path) -> Transaction<'_> {
-        fs::write(root.join("a.txt"), b"v1").unwrap();
-        fs::write(root.join("b.txt"), b"original").unwrap();
-        fs::write(root.join(OWNERSHIP_MANIFEST), b"manifest v1").unwrap();
-        let journal = Journal {
-            ownership: OWNERSHIP_MARKER.into(),
-            swaps: [
-                ("a.txt", b"v1".as_slice(), b"v2".as_slice()),
-                ("b.txt", b"original".as_slice(), b"new".as_slice()),
-                (
-                    OWNERSHIP_MANIFEST,
-                    b"manifest v1".as_slice(),
-                    b"manifest v2".as_slice(),
-                ),
-            ]
-            .into_iter()
-            .map(|(relpath, before, after)| Swap {
-                relpath: relpath.into(),
-                before: Some(digest(before)),
-                after: Some(digest(after)),
-            })
-            .collect(),
-            create_dirs: vec![],
-            retire_dirs: vec![],
-        };
-        let tx = Transaction::begin(root, journal).unwrap();
-        fs::write(tx.stage(0), b"v2").unwrap();
-        fs::write(tx.stage(1), b"corrupted").unwrap();
-        fs::write(tx.stage(2), b"manifest v2").unwrap();
-        tx
-    }
-
-    fn assert_restored(root: &Path) {
-        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"v1");
-        assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"original");
-        assert_eq!(
-            fs::read(root.join(OWNERSHIP_MANIFEST)).unwrap(),
-            b"manifest v1"
-        );
-        assert!(!root.join(TRANSACTION_DIR).exists());
-    }
-
-    #[test]
-    fn mid_update_digest_failure_restores_both_swapped_and_backed_up_files() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
-        let tx = interrupted_fixture(&root);
-        assert!(matches!(tx.publish(), Err(InstallError::Changed(_))));
-        assert_restored(&root);
-    }
-
-    #[test]
-    fn recovery_reverses_an_abandoned_update() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
-        {
-            let tx = interrupted_fixture(&root);
-            tx.publish_one(0, &tx.journal.swaps[0]).unwrap();
-        }
-        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"v2");
-        recover(&root).unwrap();
-        assert_restored(&root);
-    }
-
-    fn terminal_marker_with_pending_alias(marker: &str) {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
-        let tx = interrupted_fixture(&root);
-        fs::write(root.join("user-notes.md"), b"preserve these notes").unwrap();
-        let expected: [&[u8]; 3] = if marker == COMMITTED {
-            fs::write(tx.stage(1), b"new").unwrap();
-            for (index, swap) in tx.journal.swaps.iter().enumerate() {
-                tx.publish_one(index, swap).unwrap();
-            }
-            [b"v2", b"new", b"manifest v2"]
-        } else {
-            [b"v1", b"original", b"manifest v1"]
-        };
-        // Reproduce interruption between the link and unlink in persist_noclobber.
-        fs::hard_link(tx.dir().join(PENDING), tx.dir().join(marker)).unwrap();
-        for _ in 0..2 {
-            recover(&root).unwrap();
-            for (name, bytes) in ["a.txt", "b.txt", OWNERSHIP_MANIFEST]
-                .into_iter()
-                .zip(expected)
-            {
-                assert_eq!(fs::read(root.join(name)).unwrap(), bytes);
-            }
-            assert!(!root.join(TRANSACTION_DIR).exists());
-            assert_eq!(
-                fs::read(root.join("user-notes.md")).unwrap(),
-                b"preserve these notes"
-            );
-        }
-
-        let retry = Transaction::begin(
-            &root,
-            Journal {
-                ownership: OWNERSHIP_MARKER.into(),
-                swaps: vec![
-                    Swap {
-                        relpath: "a.txt".into(),
-                        before: Some(digest(expected[0])),
-                        after: Some(digest(b"retry succeeded")),
-                    },
-                    Swap {
-                        relpath: OWNERSHIP_MANIFEST.into(),
-                        before: Some(digest(expected[2])),
-                        after: Some(digest(b"retry manifest")),
-                    },
-                ],
-                create_dirs: vec![],
-                retire_dirs: vec![],
-            },
-        )
-        .unwrap();
-        fs::write(retry.stage(0), b"retry succeeded").unwrap();
-        fs::write(retry.stage(1), b"retry manifest").unwrap();
-        retry.publish().unwrap();
-        recover(&root).unwrap();
-        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"retry succeeded");
-        assert_eq!(
-            fs::read(root.join(OWNERSHIP_MANIFEST)).unwrap(),
-            b"retry manifest"
-        );
-        assert_eq!(fs::read(root.join("b.txt")).unwrap(), expected[1]);
-        assert!(!root.join(TRANSACTION_DIR).exists());
-    }
-
-    #[test]
-    fn recovery_finishes_a_commit_with_both_terminal_and_pending_markers() {
-        terminal_marker_with_pending_alias(COMMITTED);
-    }
-
-    #[test]
-    fn recovery_finishes_a_rollback_with_both_terminal_and_pending_markers() {
-        terminal_marker_with_pending_alias(ROLLED_BACK);
-    }
-
-    #[test]
-    fn recovery_finishes_cleanup_after_the_last_marker_was_removed() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
-        let tx = interrupted_fixture(&root);
-        fs::write(tx.stage(1), b"new").unwrap();
-        tx.publish().unwrap();
-        // clean removes its last marker immediately before removing this directory.
-        fs::create_dir(root.join(TRANSACTION_DIR)).unwrap();
-        for _ in 0..2 {
-            recover(&root).unwrap();
-            assert!(!root.join(TRANSACTION_DIR).exists());
-            assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"v2");
-            assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"new");
-            assert_eq!(
-                fs::read(root.join(OWNERSHIP_MANIFEST)).unwrap(),
-                b"manifest v2"
-            );
-        }
-    }
-
-    #[test]
-    fn recovery_preserves_conflicting_terminal_and_pending_journals() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
-        let tx = interrupted_fixture(&root);
-        let mut conflicting = serde_json::to_value(&tx.journal).unwrap();
-        conflicting["swaps"][0]["after"] = serde_json::json!(digest(b"another update"));
-        let conflicting = serde_json::to_vec(&conflicting).unwrap();
-        fs::write(tx.dir().join(COMMITTED), &conflicting).unwrap();
-        let pending = fs::read(tx.dir().join(PENDING)).unwrap();
-        assert!(recover(&root).is_err());
-        assert_eq!(fs::read(tx.dir().join(COMMITTED)).unwrap(), conflicting);
-        assert_eq!(fs::read(tx.dir().join(PENDING)).unwrap(), pending);
-        assert_eq!(fs::read(tx.stage(0)).unwrap(), b"v2");
-        assert_eq!(fs::read(tx.stage(1)).unwrap(), b"corrupted");
-        assert_eq!(fs::read(tx.stage(2)).unwrap(), b"manifest v2");
-        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"v1");
-    }
-
-    #[test]
-    fn recovery_preserves_unrecognized_files_without_a_journal() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
-        let directory = root.join(TRANSACTION_DIR);
-        fs::create_dir(&directory).unwrap();
-        fs::write(directory.join("user-notes.md"), b"preserve these notes").unwrap();
-        assert!(recover(&root).is_err());
-        assert_eq!(
-            fs::read(directory.join("user-notes.md")).unwrap(),
-            b"preserve these notes"
-        );
-    }
-
-    #[test]
-    fn cleanup_keeps_its_terminal_marker_until_unrecognized_files_are_resolved() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
-        let tx = interrupted_fixture(&root);
-        fs::write(tx.stage(1), b"new").unwrap();
-        let directory = tx.dir();
-        fs::write(directory.join("user-notes.md"), b"preserve these notes").unwrap();
-        assert!(tx.publish().is_err());
-        assert!(directory.join(COMMITTED).is_file());
-        assert_eq!(
-            fs::read(directory.join("user-notes.md")).unwrap(),
-            b"preserve these notes"
-        );
-        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"v2");
-        assert!(recover(&root).is_err());
-        assert!(directory.join(COMMITTED).is_file());
-        fs::remove_file(directory.join("user-notes.md")).unwrap();
-        recover(&root).unwrap();
-        assert!(!directory.exists());
-        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"v2");
-    }
-
-    #[test]
-    fn recovery_rejects_conflicting_terminal_decisions_with_identical_journals() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
-        let tx = interrupted_fixture(&root);
-        fs::rename(tx.dir().join(PENDING), tx.dir().join(COMMITTED)).unwrap();
-        fs::hard_link(tx.dir().join(COMMITTED), tx.dir().join(ROLLED_BACK)).unwrap();
-        for _ in 0..2 {
-            assert!(recover(&root).is_err());
-            assert!(tx.dir().join(COMMITTED).is_file());
-            assert!(tx.dir().join(ROLLED_BACK).is_file());
-            assert_eq!(fs::read(tx.stage(0)).unwrap(), b"v2");
-            assert_eq!(fs::read(tx.stage(1)).unwrap(), b"corrupted");
-            assert_eq!(fs::read(tx.stage(2)).unwrap(), b"manifest v2");
-        }
-    }
-}
+mod tests;

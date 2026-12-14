@@ -10,10 +10,19 @@ pub enum InstallError {
     UnsafePath(PathBuf),
     #[error("invalid installation state: {0}")]
     Invalid(&'static str),
+    #[error("missing required installation asset: {0}")]
+    MissingAsset(String),
+    #[error("{document} refers to a missing bundled document: {destination}")]
+    MissingGuide {
+        document: String,
+        destination: String,
+    },
     #[error("installation conflicts: {0:?}")]
     Conflicts(Vec<InstallConflict>),
     #[error("another installer is using this directory")]
     Busy,
+    #[error("cannot create a hard link on the installation target: {0}")]
+    HardLink(#[source] std::io::Error),
     #[error("file changed while processing the installation: {0}")]
     Changed(PathBuf),
     #[error(

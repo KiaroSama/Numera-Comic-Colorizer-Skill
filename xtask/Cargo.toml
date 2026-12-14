@@ -17,6 +17,7 @@ colorizer-gpu.workspace = true
 colorizer-host.workspace = true
 colorizer-review.workspace = true
 colorizer-install = { workspace = true, features = ["verification"] }
+numera-comic-colorizer-cli = { path = "../rust/numera-comic-colorizer-cli" }
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true

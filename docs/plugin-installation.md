@@ -2,6 +2,16 @@
 
 Use one installation method per host. The main skill runs the chapter workflow. The character-sheets skill prepares references for approval. Both use the same [signed CLI](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/releases/latest). Verify the archive, extract it and make its `bin` directory available to your host. The plugin never downloads a runtime or submits artwork on startup.
 
+## Pick a package
+
+| Signed ZIP suffix | What to do after extraction |
+| --- | --- |
+| `windows-x64`, `windows-arm64`, `linux-x64`, `linux-arm64` | Run the CLI from `bin/`. The same package contains the full plugin source. |
+| `plugin-portable` | Use the directory with `plugin.json` for native import or as `--source` with the matching platform CLI. Keep hidden directories when copying the package. |
+| `plugin-antigravity` | Run `agy plugin install .` at its root. This archive contains the dedicated manifest, both skills, their guides, the license, a readme and provenance. It has no other loaders. |
+
+The CLI never picks a user profile for you. To put just the two skills in a specific project, skip to [standalone skills](#clients-that-read-skillmd). To avoid duplicate discovery, use a single route for each workspace. Different hosts may share the same directory.
+
 ## GitHub Copilot CLI
 
 ```sh
@@ -35,7 +45,7 @@ codex plugin add numera-comic-colorizer@numera-comic-colorizer-skill
 codex plugin list --marketplace numera-comic-colorizer-skill --json
 ```
 
-Check that the plugin is installed and enabled. Start a new session and look for both skills. For an offline installation, use the [skills directory](#clients-that-read-skillmd) instead.
+Check that the plugin is installed and enabled. Start a new session and look for both skills. The portable `--format codex` target is a plugin directory for an existing catalog, so use the extracted archive or repository root for `marketplace add`. For an offline installation, use the [skills directory](#clients-that-read-skillmd) instead.
 
 ## Native loaders
 
@@ -45,20 +55,24 @@ Run the commands from the extracted archive or a clean checkout when a command u
 | --- | --- |
 | Claude Code | Use [the Claude marketplace commands](../README.md#install). |
 | Codex app | Add this repository as a marketplace. Its `.agents/plugins/marketplace.json` lists `numera-comic-colorizer`. |
-| Cursor | Open the plugin directory containing `.cursor-plugin/plugin.json` in the local plugin workflow. |
-| Antigravity | `agy plugin install https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill` |
+| Cursor | Import the repository marketplace in `.cursor-plugin/marketplace.json` or open the directory containing `.cursor-plugin/plugin.json`. |
+| Antigravity | Use the dedicated ZIP above. The `antigravity` installer format retains the hidden manifest for clients that read it. |
 | Devin CLI | `devin plugins install KiaroSama/Numera-Comic-Colorizer-Skill` |
 | Factory Droid | `droid plugin marketplace add https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill` then `droid plugin install numera-comic-colorizer@numera-comic-colorizer-skill` |
 | Gemini CLI | `gemini extensions install https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill` |
 | Grok Build | Use the local plugin directory with the root `plugin.json` or add the Claude-compatible marketplace in clients supporting it. |
+| Kiro | Open the portable directory as a Power. Read `dev.kiro/INSTRUCTIONS.md` and confirm that both skills are available. |
+| OpenClaw | Load the root `plugin.json` in versions that accept Agent Plugins, or install the skills into the workspace with `--client openclaw`. |
 | Kimi Code | Load the directory containing `.kimi-plugin/plugin.json` or use the skills directory below. |
 | Muse | `muse plugins install ./` then `muse plugins approve numera-comic-colorizer` |
-| Pi | `pi install git:github.com/KiaroSama/Numera-Comic-Colorizer-Skill`. Pi reads `pi.skills` in `package.json`. |
-| Qwen Code | `qwen extensions install KiaroSama/Numera-Comic-Colorizer-Skill` then select `numera-comic-colorizer`. |
+| Pi | Run `pi install /absolute/path/to/plugin` on the portable directory. Pi reads `pi.skills` in the private `package.json`. |
+| Qwen Code | Run `qwen extensions install https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill` and check `qwen extensions list`. Qwen reads `qwen-extension.json`. |
 
 ### OpenCode
 
-Merge one entry into your existing `opencode.json`. For V1, point directly at the callable entry point. Older loaders invoke every export, so they need this file.
+OpenCode V2 can discover the skills directly when you open the portable root as a workspace. The bundled `.opencode/opencode.json` points at `./skills`. The `opencode-config` format prepares an isolated directory with this configuration and the skills. For an existing project with its own settings, use `--client opencode --project <path>` to avoid editing those settings.
+
+To use a JavaScript loader instead, merge one entry into your existing `opencode.json`. For V1, point directly at the callable entry point. Older loaders invoke every export, so they need this file.
 
 ```json
 {
@@ -82,6 +96,7 @@ The signed CLI can prepare a directory for any loader. For example, from the ext
 
 ```sh
 target="$HOME/.local/share/numera-copilot"
+./bin/numera-comic-colorizer install --source . --target "$target" --format copilot --preview --json
 ./bin/numera-comic-colorizer install --source . --target "$target" --format copilot
 # On upgrade
 # ./bin/numera-comic-colorizer update --source . --target "$target" --format copilot
@@ -89,28 +104,71 @@ target="$HOME/.local/share/numera-copilot"
 # ./bin/numera-comic-colorizer uninstall --target "$target"
 ```
 
-Choose `agent-plugins`, `claude-code`, `codex`, `cursor`, `antigravity`, `copilot`, `devin`, `hermes`, `kimi`, `muse`, `gemini`, `pi` or `opencode`. Point your host at the resulting directory. The CLI tracks owned files in the target and refuses to overwrite unrelated files. Use a separate target for `portable-binary`. Keep the source and destination separate.
+Use a separate target outside the source for each plugin. The CLI checks both skills, required entry points and linked documents before it replaces any files.
+
+| `--format` | Installed layout |
+| --- | --- |
+| `agent-plugins` | Portable manifest, catalog, commands and skills |
+| `agent-bundle` | Root manifest and skills. `grok-build` and `openclaw` select this layout. |
+| `claude-code` | Claude manifest, catalog, commands and skills. `factory-droid` selects this layout. |
+| `codex`, `cursor`, `antigravity` | Host descriptor, commands and skills. Cursor also gets its catalog. |
+| `copilot`, `hermes` | Host entry files next to `skills/` |
+| `devin`, `kimi`, `muse` | Native descriptors and skills, plus the marketplace for Muse |
+| `kiro` | Portable manifest, Power instructions and skills |
+| `gemini`, `qwen` | Extension manifest and skills. `qwen-code` selects `qwen`. |
+| `pi`, `opencode` | Package and entry point. OpenCode also gets the V1 adapter. |
+| `opencode-config` | V2 workspace settings and skills |
+| `skills-only` | Both skill folders under `<target>/skills/` |
+
+Use `portable-binary` only with a platform source and its own target. It installs the CLI under `bin/`.
+
+Add `--preview --json` to install, update or uninstall to see relative paths in `write` and `remove`. Preview refuses a pending transaction and leaves it alone. A regular operation checks the target again and handles recovery under its lock. Back up edits before using `--overwrite-modified`. Unowned files at a required path block installation.
+
+Choose a target that supports hard links, such as NTFS on Windows. Install, update and removal check link support before moving any existing files. The installer retains a staged link until it commits or rolls back. If interrupted recovery reports a changed file, move the conflicting file to a separate location and retry with the same target. Leave the transaction directory and backups in place.
+
+Older installers moved staged files into place. A legacy update can restore a matching backup when the destination has the recorded new digest and the stage is absent. An interrupted first install lacks that backup, so if no link remains, preserve the file separately before retrying.
 
 ### Clients that read SKILL.md
 
-Use `--format skills-only` with one of these targets. The installer creates the two folders under `skills/` and copies their references. It adds no plugin loader or slash command. If a host already reads a shared skills directory, install the pair only once.
-
-| Client | Target directory |
-| --- | --- |
-| Codex, Devin, Gemini CLI, OpenCode, Pi | `$HOME/.agents` |
-| VS Code with Copilot | `$HOME/.copilot` |
-| Antigravity | `$HOME/.gemini/antigravity` |
-| Cline | `$HOME/.cline` |
-| Hermes | `$HOME/.hermes` |
-| Kimi CLI | `$HOME/.kimi-code` |
-| Kiro CLI and IDE | `$HOME/.kiro` |
-| Mistral Vibe | `$HOME/.vibe` |
-| Nanobot | `$HOME/.nanobot/workspace` |
-| OpenClaw | `$HOME/.openclaw` |
-| Trae | `$HOME/.trae` |
+Use `--project` and `--client` together, or give the exact discovery directory with `--skills-dir`. These commands copy the two skill folders and their references directly into that directory. They omit commands and loaders. Keep using the same destination for updates and removal. If you previously used `--format skills-only`, keep using its original `--target` so the ownership record stays in the right place.
 
 ```sh
-./bin/numera-comic-colorizer install --source . --target "$HOME/.copilot" --format skills-only
+cli=./bin/numera-comic-colorizer
+project=/path/to/chapter-workspace
+"$cli" install --source . --project "$project" --client codex --preview
+"$cli" install --source . --project "$project" --client codex
+# From the next extracted release
+# "$cli" update --source . --project "$project" --client codex
+# "$cli" uninstall --project "$project" --client codex
+```
+
+| `--client` | Directory relative to `--project` |
+| --- | --- |
+| `claude` | `.claude/skills` |
+| `codex`, `antigravity`, `pi`, `gemini` | `.agents/skills` |
+| `cursor` | `.cursor/skills` |
+| `kiro` | `.kiro/skills` |
+| `cline` | `.cline/skills` |
+| `hermes` | `.hermes/skills` |
+| `opencode` | `.opencode/skills` |
+| `copilot`, `vscode` | `.github/skills` |
+| `openclaw` | `skills` |
+| `qwen` | `.qwen/skills` |
+| `grok-build` | `.grok/skills` |
+
+For clients with a user-selected directory, check the active profile first. These are common locations.
+
+| Client | Example `--skills-dir` |
+| --- | --- |
+| Devin | `$HOME/.agents/skills` |
+| Kimi Code | `$HOME/.kimi-code/skills` |
+| Mistral Vibe | `$HOME/.vibe/skills` |
+| Nanobot | `$HOME/.nanobot/workspace/skills` |
+| Trae | `$HOME/.trae/skills` |
+| VS Code with Copilot | `$HOME/.copilot/skills` |
+
+```sh
+./bin/numera-comic-colorizer install --source . --skills-dir "$HOME/.vibe/skills"
 ```
 
 Reload the host. Check that it lists `numera-comic-colorizer` and `numera-comic-colorizer-character-sheets`. Run `numera-comic-colorizer doctor --json` in the same environment to check the CLI and device. Skill discovery alone cannot verify a live image tool or a physical GPU.

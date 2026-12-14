@@ -75,6 +75,52 @@ pub(crate) fn load(
     Ok((masks, b, regions))
 }
 
+#[derive(Deserialize)]
+struct SavedRegions {
+    schema_version: u32,
+    mask_rev: u64,
+    mask_sha256: Sha256Digest,
+    #[serde(flatten)]
+    map: RegionMap,
+}
+
+fn verify_region_map(
+    root: &WorkRoot,
+    page: &Page,
+    digest: &Sha256Digest,
+    buffers: &MaskBuffers,
+    evidence: &RegionEvidence,
+) -> ColorizerResult<()> {
+    let saved: SavedRegions = read(&path(root, format!("regions/{}.json", page.page_id))?)?;
+    if saved.schema_version != SCHEMA_VERSION
+        || saved.map.page_id != page.page_id
+        || (saved.map.width, saved.map.height) != (page.width, page.height)
+        || Some(saved.mask_rev) != page.mask_rev
+        || &saved.mask_sha256 != digest
+        || saved.map.regions != colorizer_vision::region_census(buffers)?
+    {
+        return Err(invalid("region map does not match the current mask"));
+    }
+    crate::cmd_mask_tools::checked_regions(evidence, &saved.map.regions)?;
+    Ok(())
+}
+
+pub(crate) fn verify_workspace_masks(root: &WorkRoot, page: &Page) -> ColorizerResult<()> {
+    let (masks, buffers, evidence) = load(root, page)?;
+    verify_region_map(root, page, &masks.mask_sha256, &buffers, &evidence)
+}
+
+pub(crate) fn verify_render_inputs(
+    project: &Project,
+    root: &WorkRoot,
+    page: &Page,
+) -> ColorizerResult<colorizer_review::RenderEvidence> {
+    let (author, buffers, evidence) =
+        colorizer_review::verify_render_evidence(project, root, page)?;
+    verify_region_map(root, page, &author.mask_sha256, &buffers, &evidence)?;
+    Ok(author)
+}
+
 pub(crate) fn write_region_map(
     root: &WorkRoot,
     masks: &MaskSet,

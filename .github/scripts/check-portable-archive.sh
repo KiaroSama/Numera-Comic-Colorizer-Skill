@@ -31,10 +31,12 @@ fi
 cli="./portable/bin/$binary"
 fixture=./portable/examples/character-correspondence
 log INFO "Installing and removing both skills through every host format."
-for host in agent-plugins claude-code codex cursor antigravity copilot devin hermes kimi muse gemini pi opencode skills-only; do
+for host in agent-plugins agent-bundle claude-code codex cursor antigravity copilot devin hermes kimi kiro muse gemini qwen pi opencode opencode-config skills-only; do
     dest="hosts/$host"
     mkdir -p "$dest/skills/other"
     printf 'untouched' > "$dest/skills/other/SKILL.md"
+    "$cli" --json install --source portable --target "$dest" --format "$host" --preview | jq -e '(.write|length) > 2 and .remove == []' >/dev/null
+    test "$(find "$dest" -type f | wc -l)" -eq 1
     "$cli" --json install --source portable --target "$dest" --format "$host" >/dev/null
     "$cli" --json update --source portable --target "$dest" --format "$host" >/dev/null
     while IFS= read -r asset || [[ -n "$asset" ]]; do
@@ -44,15 +46,31 @@ for host in agent-plugins claude-code codex cursor antigravity copilot devin her
         esac
     done < portable/install/skill-files.txt
     case "$host" in
+        agent-bundle) cmp portable/plugin.json "$dest/plugin.json"; test ! -e "$dest/commands" ;;
+        cursor) cmp portable/.cursor-plugin/marketplace.json "$dest/.cursor-plugin/marketplace.json" ;;
+        antigravity) test ! -e "$dest/plugin.json"; cmp portable/.antigravity-plugin/plugin.json "$dest/.antigravity-plugin/plugin.json" ;;
+        kiro) cmp portable/dev.kiro/INSTRUCTIONS.md "$dest/dev.kiro/INSTRUCTIONS.md" ;;
+        qwen) cmp portable/qwen-extension.json "$dest/qwen-extension.json" ;;
         hermes) cmp portable/.hermes-plugin/__init__.py "$dest/__init__.py" ;;
         copilot) cmp portable/.copilot-plugin/plugin.json "$dest/plugin.json" ;;
         opencode) cmp portable/.opencode/v1.js "$dest/.opencode/v1.js" ;;
+        opencode-config) cmp portable/.opencode/opencode.json "$dest/.opencode/opencode.json"; test ! -e "$dest/index.js" ;;
         skills-only) test ! -e "$dest/commands" ;;
     esac
     "$cli" --json uninstall --target "$dest" >/dev/null
     test "$(cat "$dest/skills/other/SKILL.md")" = untouched
     test "$(find "$dest" -type f | wc -l)" -eq 1
 done
+log DEBUG "Checking standalone skills in a workspace with an unrelated skill."
+mkdir -p "Project café/.agents/skills/other"
+printf 'untouched' > "Project café/.agents/skills/other/SKILL.md"
+"$cli" --json install --source portable --project "Project café" --client codex >/dev/null
+diff -r portable/skills/numera-comic-colorizer "Project café/.agents/skills/numera-comic-colorizer"
+diff -r portable/skills/numera-comic-colorizer-character-sheets "Project café/.agents/skills/numera-comic-colorizer-character-sheets"
+"$cli" --json update --source portable --skills-dir "Project café/.agents/skills" --preview | jq -e '.write == [] and .remove == []' >/dev/null
+"$cli" --json uninstall --client codex --project "Project café" >/dev/null
+test "$(cat "Project café/.agents/skills/other/SKILL.md")" = untouched
+test "$(find "Project café" -type f | wc -l)" -eq 1
 log INFO "Replaying the shipped host result in a clean copy of the bundled workspace."
 cp -R ./portable/examples/host-exchange HostExchange
 "$cli" --json jobs ingest --project HostExchange --result HostExchange/outcome_unknown.json | jq -e '.kind == "state_updated"' >/dev/null

@@ -1,5 +1,5 @@
 use crate::invalid;
-use colorizer_ir::{ColorizerError, ColorizerResult, PageClassification};
+use colorizer_ir::{ColorizerError, ColorizerResult};
 use image::{
     ColorType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, metadata::Orientation,
 };
@@ -249,33 +249,6 @@ pub(crate) fn write_png(image: &DynamicImage, path: &Path) -> ColorizerResult<()
         .map_err(|e| invalid(format!("PNG encode: {e}")))?;
     file.sync_all()?;
     Ok(())
-}
-
-pub(crate) fn classify(image: &DynamicImage) -> (PageClassification, f32) {
-    let rgb = image.to_rgba16();
-    let (mut colored, mut visible) = (0u32, 0u32);
-    for p in rgb.pixels() {
-        let [r, g, b, a] = p.0;
-        if a == 0 {
-            continue;
-        }
-        visible += 1;
-        if r.max(g).max(b) - r.min(g).min(b) > 1028 {
-            colored += 1;
-        }
-    }
-    let ratio = if visible == 0 {
-        0.0
-    } else {
-        colored as f32 / visible as f32
-    };
-    let class = match ratio {
-        0.0 => PageClassification::Monochrome,
-        x if x < 0.02 => PageClassification::SpotColor,
-        x if x < 0.20 => PageClassification::Mixed,
-        _ => PageClassification::Colored,
-    };
-    (class, ratio)
 }
 
 /// Decode a still reference from bytes with the same limits and orientation rules as pages.

@@ -11,7 +11,8 @@ mod qa;
 
 pub use evidence::{
     RegionEvidence, RenderEvidence, RequiredRegion, build_render_evidence, layer_digest,
-    mask_digest, scene_region_color, write_region_evidence, write_render_evidence,
+    mask_digest, scene_region_color, verify_render_evidence, write_region_evidence,
+    write_render_evidence,
 };
 pub use gate::{PublicationApproval, publication_gate, publication_gate_with_lock};
 pub use ledger::{
@@ -20,4 +21,4 @@ pub use ledger::{
 };
 pub use pack::{ReviewItem, ReviewPack, build_review_pack};
 pub use policy::{DefectPolicy, QaPolicy, QaThresholds, Threshold};
-pub use qa::{check_page, check_page_for_review, current_repair_report};
+pub use qa::{QaUpdate, check_page, check_page_for_review, current_repair_report};

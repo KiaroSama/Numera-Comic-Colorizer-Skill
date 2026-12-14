@@ -123,26 +123,27 @@ pub enum Command {
     Install {
         #[arg(long)]
         source: PathBuf,
-        #[arg(long)]
-        target: PathBuf,
-        #[arg(long, value_enum)]
-        format: InstallFormat,
+        #[command(flatten)]
+        destination: InstallDestination,
+        /// Layout for --target. Aliases include factory-droid, grok-build, openclaw and qwen-code.
+        #[arg(long, value_enum, requires = "target")]
+        format: Option<InstallFormat>,
         #[arg(long)]
         overwrite_modified: bool,
     },
     Update {
         #[arg(long)]
         source: PathBuf,
-        #[arg(long)]
-        target: PathBuf,
-        #[arg(long, value_enum)]
-        format: InstallFormat,
+        #[command(flatten)]
+        destination: InstallDestination,
+        #[arg(long, value_enum, requires = "target")]
+        format: Option<InstallFormat>,
         #[arg(long)]
         overwrite_modified: bool,
     },
     Uninstall {
-        #[arg(long)]
-        target: PathBuf,
+        #[command(flatten)]
+        destination: InstallDestination,
     },
 }
 #[derive(Clone, Copy, ValueEnum)]
@@ -451,6 +452,9 @@ pub enum Batch {
         project: PathBuf,
         #[arg(long)]
         shards: Option<usize>,
+        /// JSON array of role and authority settings, one per shard in source order.
+        #[arg(long)]
+        assignments: Option<PathBuf>,
     },
     Merge {
         #[arg(long)]
@@ -535,9 +539,56 @@ impl From<Quality> for colorizer_io::ExportQuality {
         }
     }
 }
+#[derive(clap::Args)]
+#[command(group(clap::ArgGroup::new("location").required(true).args(["target","project","skills_dir"])))]
+pub struct InstallDestination {
+    /// Plugin or binary root. Install and update require --format here.
+    #[arg(long)]
+    pub target: Option<PathBuf>,
+    /// Project that should discover the two standalone skills.
+    #[arg(long, requires = "client")]
+    pub project: Option<PathBuf>,
+    #[arg(long, value_enum, requires = "project")]
+    pub client: Option<SkillClient>,
+    /// Copy the two complete skill directories directly here.
+    #[arg(long)]
+    pub skills_dir: Option<PathBuf>,
+    /// List changes without recovering a pending transaction or writing files.
+    #[arg(long)]
+    pub preview: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum SkillClient {
+    #[value(alias = "claude-code")]
+    Claude,
+    Codex,
+    Cursor,
+    Kiro,
+    Cline,
+    Hermes,
+    #[value(name = "opencode")]
+    OpenCode,
+    Antigravity,
+    Copilot,
+    #[value(name = "vscode")]
+    VsCode,
+    Pi,
+    Gemini,
+    #[value(name = "openclaw")]
+    OpenClaw,
+    #[value(alias = "qwen-code")]
+    Qwen,
+    #[value(alias = "grok")]
+    GrokBuild,
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 pub enum InstallFormat {
     AgentPlugins,
+    #[value(aliases=["grok-build","openclaw"])]
+    AgentBundle,
+    #[value(alias = "factory-droid")]
     ClaudeCode,
     Codex,
     Cursor,
@@ -546,11 +597,16 @@ pub enum InstallFormat {
     Devin,
     Hermes,
     Kimi,
+    Kiro,
     Muse,
     Gemini,
+    #[value(alias = "qwen-code")]
+    Qwen,
     Pi,
     #[value(name = "opencode", alias = "open-code")]
     OpenCode,
+    #[value(name = "opencode-config")]
+    OpenCodeConfig,
     SkillsOnly,
     PortableBinary,
 }
@@ -558,6 +614,7 @@ impl From<InstallFormat> for colorizer_install::PluginFormat {
     fn from(v: InstallFormat) -> Self {
         match v {
             InstallFormat::AgentPlugins => Self::AgentPlugins,
+            InstallFormat::AgentBundle => Self::AgentBundle,
             InstallFormat::ClaudeCode => Self::ClaudeCode,
             InstallFormat::Codex => Self::Codex,
             InstallFormat::Cursor => Self::Cursor,
@@ -566,10 +623,13 @@ impl From<InstallFormat> for colorizer_install::PluginFormat {
             InstallFormat::Devin => Self::Devin,
             InstallFormat::Hermes => Self::Hermes,
             InstallFormat::Kimi => Self::Kimi,
+            InstallFormat::Kiro => Self::Kiro,
             InstallFormat::Muse => Self::Muse,
             InstallFormat::Gemini => Self::Gemini,
+            InstallFormat::Qwen => Self::Qwen,
             InstallFormat::Pi => Self::Pi,
             InstallFormat::OpenCode => Self::OpenCode,
+            InstallFormat::OpenCodeConfig => Self::OpenCodeConfig,
             InstallFormat::SkillsOnly => Self::SkillsOnly,
             InstallFormat::PortableBinary => Self::PortableBinary,
         }

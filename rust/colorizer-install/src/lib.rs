@@ -11,10 +11,10 @@ mod types;
 pub use apply::install_to_temporary_target;
 pub use apply::{
     apply_install, apply_uninstall, apply_update, default_install_path, plan_install,
-    plan_uninstall,
+    plan_uninstall, preview_install,
 };
 pub use error::{InstallError, InstallResult};
 pub use types::{
-    InstallConflict, InstallMode, InstallPlan, InstallReceipt, OWNERSHIP_MANIFEST,
+    InstallConflict, InstallMode, InstallPlan, InstallPreview, InstallReceipt, OWNERSHIP_MANIFEST,
     OWNERSHIP_MARKER, OwnedFileRecord, OwnershipManifest, PluginFormat,
 };

@@ -18,7 +18,14 @@ pub(crate) const SKILL_FILES: [&str; 2] = [
     "skills/numera-comic-colorizer/SKILL.md",
     "skills/numera-comic-colorizer-character-sheets/SKILL.md",
 ];
-const MAX_METADATA_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const REQUIRED_COMMANDS: [&str; 5] = [
+    "commands/colorize.md",
+    "commands/qa.md",
+    "commands/references.md",
+    "commands/repair.md",
+    "commands/resume.md",
+];
+pub(crate) const MAX_METADATA_BYTES: u64 = 8 * 1024 * 1024;
 
 pub(crate) fn safe_rel(path: &str) -> InstallResult<()> {
     let invalid = path.split('/').any(|part| {
@@ -171,12 +178,18 @@ pub(crate) fn read_metadata(path: &Path) -> InstallResult<Vec<u8>> {
     File::open(path)?
         .take(MAX_METADATA_BYTES + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_METADATA_BYTES {
+    check_metadata_size(bytes.len() as u64)?;
+    Ok(bytes)
+}
+
+// Every manifest and journal we publish must fit the recovery reader.
+pub(crate) fn check_metadata_size(size: u64) -> InstallResult<()> {
+    if size > MAX_METADATA_BYTES {
         return Err(InstallError::Invalid(
             "installer metadata exceeds its size limit",
         ));
     }
-    Ok(bytes)
+    Ok(())
 }
 
 pub(crate) fn digest(bytes: &[u8]) -> String {
@@ -234,7 +247,7 @@ fn skill_digest(file: &str, bytes: &[u8], files: &BTreeSet<&str>) -> InstallResu
     let text = std::str::from_utf8(bytes)
         .map_err(|_| InstallError::Invalid("bundled skill documents must be UTF-8"))?;
     for event in Parser::new(text) {
-        let Event::Start(Tag::Link { dest_url, .. }) = event else {
+        let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = event else {
             continue;
         };
         let dest = dest_url.split(['#', '?']).next().unwrap_or_default();
@@ -244,7 +257,7 @@ fn skill_digest(file: &str, bytes: &[u8], files: &BTreeSet<&str>) -> InstallResu
         let link = percent_decode_str(dest)
             .decode_utf8()
             .map_err(|_| InstallError::Invalid("skill link must be valid UTF-8"))?;
-        if !link.ends_with(".md") {
+        if !link.to_ascii_lowercase().ends_with(".md") {
             continue;
         }
         let mut parts: Vec<_> = file.split('/').collect();
@@ -261,10 +274,14 @@ fn skill_digest(file: &str, bytes: &[u8], files: &BTreeSet<&str>) -> InstallResu
             }
         }
         let target = parts.join("/");
-        if !skill_asset(&target) || !files.contains(target.as_str()) {
-            return Err(InstallError::Invalid(
-                "the asset list is missing a linked skill document",
-            ));
+        if !skill_asset(&target) || safe_rel(&target).is_err() {
+            return Err(InstallError::Invalid("invalid relative skill link"));
+        }
+        if !files.contains(target.as_str()) {
+            return Err(InstallError::MissingGuide {
+                document: file.to_owned(),
+                destination: target,
+            });
         }
     }
     // Staging verifies this digest before publishing any changes. Hash the
@@ -272,28 +289,81 @@ fn skill_digest(file: &str, bytes: &[u8], files: &BTreeSet<&str>) -> InstallResu
     Ok(digest(bytes))
 }
 
-fn validate_bundle(root: &Path, format: PluginFormat, paths: &[String]) -> InstallResult<()> {
+// The first five layouts predate the second skill. Classify them from the
+// exact loader bytes whose digest staging will check, never a second read.
+fn validate_bundle(
+    root: &Path,
+    format: PluginFormat,
+    paths: &[String],
+) -> InstallResult<Option<(&'static str, String)>> {
     let has = |name: &str| paths.iter().any(|p| p == name);
-    let legacy = format.includes_commands();
     let entries = format.entry_points();
-    // Legacy layouts may lack a marketplace index. Do not omit a shipped one.
-    for (index, entry) in entries.iter().enumerate() {
-        if !has(entry) && (!legacy || index == 0 || checked(root, entry, false)?.is_some()) {
-            return Err(InstallError::Invalid(
-                "the asset list is missing a required host file or skill",
-            ));
+    let mut loader = None;
+    let mut single_skill = false;
+    let mut predates_cursor_index = false;
+    let mut legacy_layout = false;
+    if format.includes_commands() {
+        let primary = entries[0];
+        let path = checked(root, primary, false)?
+            .ok_or_else(|| InstallError::MissingAsset(primary.to_owned()))?;
+        let bytes = read_metadata(&path)?;
+        let doc: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&bytes)?;
+        loader = Some((primary, digest(&bytes)));
+        if doc.get("name").and_then(|v| v.as_str()) == Some(OWNERSHIP_MARKER) {
+            let version = doc.get("version").and_then(|v| v.as_str());
+            single_skill = matches!(
+                version,
+                Some("1.0.0" | "1.0.1" | "1.0.2" | "1.0.3" | "1.0.4")
+            ) && !has(SKILL_FILES[1])
+                && checked(root, SKILL_FILES[1], false)?.is_none();
+            predates_cursor_index = single_skill
+                || matches!(
+                    version,
+                    Some("1.0.5" | "1.0.6" | "1.1.0" | "1.2.0" | "1.2.1" | "1.2.2")
+                );
+        }
+        legacy_layout = (!doc.contains_key("version")
+            || (single_skill
+                && paths
+                    .iter()
+                    .any(|p| p.starts_with("skills/") && p.ends_with("/SKILL.md"))))
+            && !paths.iter().any(|p| skill_asset(p))
+            && checked(root, SKILL_FILES[0], false)?.is_none()
+            && checked(root, SKILL_FILES[1], false)?.is_none();
+        let current = doc.get("name").and_then(|v| v.as_str()) == Some(OWNERSHIP_MARKER)
+            && doc.get("version").and_then(|v| v.as_str()) == Some(env!("CARGO_PKG_VERSION"));
+        for command in REQUIRED_COMMANDS {
+            if !has(command) && (current || checked(root, command, false)?.is_some()) {
+                return Err(InstallError::MissingAsset(command.to_owned()));
+            }
         }
     }
-    let modern = !legacy
-        || paths.iter().any(|p| skill_asset(p))
-        || checked(root, SKILL_FILES[0], false)?.is_some()
-        || checked(root, SKILL_FILES[1], false)?.is_some();
-    if modern && SKILL_FILES.iter().any(|name| !has(name)) {
-        return Err(InstallError::Invalid(
-            "the asset list is missing a required host file or skill",
-        ));
+    for (index, &entry) in entries.iter().enumerate() {
+        if has(entry) {
+            continue;
+        }
+        // The early Claude archives shipped without the catalog, as did
+        // Cursor through 1.2.2. A known historical loader must still exist.
+        if index > 0
+            && ((single_skill && format == PluginFormat::ClaudeCode)
+                || (predates_cursor_index && format == PluginFormat::Cursor)
+                || (legacy_layout && checked(root, entry, false)?.is_none()))
+        {
+            continue;
+        }
+        return Err(InstallError::MissingAsset(entry.to_owned()));
     }
-    Ok(())
+    if !legacy_layout {
+        for name in SKILL_FILES
+            .into_iter()
+            .take(if single_skill { 1 } else { 2 })
+        {
+            if !has(name) {
+                return Err(InstallError::MissingAsset(name.to_owned()));
+            }
+        }
+    }
+    Ok(loader)
 }
 
 pub(crate) fn inventory(
@@ -301,6 +371,7 @@ pub(crate) fn inventory(
     format: PluginFormat,
     explicit: Option<&[String]>,
 ) -> InstallResult<Vec<OwnedFileRecord>> {
+    let mut loader = None;
     let paths = if let Some(paths) = explicit {
         paths.to_vec()
     } else if format == PluginFormat::PortableBinary {
@@ -317,7 +388,7 @@ pub(crate) fn inventory(
             .collect();
         unique_paths(paths.iter().map(String::as_str))?;
         let entries = format.entry_points();
-        validate_bundle(root, format, &paths)?;
+        loader = validate_bundle(root, format, &paths)?;
         paths.retain(|path| {
             entries.contains(&path.as_str())
                 || (format.includes_commands() && path.starts_with("commands/"))
@@ -334,9 +405,21 @@ pub(crate) fn inventory(
     files
         .iter()
         .map(|&relpath| {
-            let path = checked(root, relpath, false)?
-                .ok_or_else(|| InstallError::Changed(root.join(relpath)))?;
-            let sha256 = if explicit.is_none() && skill_asset(relpath) && relpath.ends_with(".md") {
+            let path = checked(root, relpath, false)?.ok_or_else(|| {
+                if explicit.is_some() || format == PluginFormat::PortableBinary {
+                    InstallError::Changed(root.join(relpath))
+                } else {
+                    InstallError::MissingAsset(relpath.to_owned())
+                }
+            })?;
+            let sha256 = if let Some((name, hash)) = &loader
+                && *name == relpath
+            {
+                hash.clone()
+            } else if explicit.is_none()
+                && skill_asset(relpath)
+                && relpath.to_ascii_lowercase().ends_with(".md")
+            {
                 skill_digest(relpath, &read_metadata(&path)?, &files)?
             } else {
                 digest_file(&path)?

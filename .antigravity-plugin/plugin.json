@@ -3,14 +3,11 @@
   "name": "numera-comic-colorizer",
   "displayName": "Numera Comic Colorizer",
   "version": "1.2.3",
-  "description": "Colorize manga, manhwa, manhua, and comics with a source-preserving Rust toolkit. Review six-view cast sheets before coloring, then verify the rendered pages before export.",
+  "description": "Color manga, manhwa, manhua, and comics without changing the original ink or lettering. Approve six-view character sheets, check each page, and export PNG, CBZ, or PDF.",
   "suggestedPrompts": [
     "Colorize chapter-01.cbz and preserve the original ink and text.",
     "Show me the six-view cast sheets for approval before coloring this chapter.",
     "Review my colorized pages for bleed and palette drift."
-  ],
-  "category": [
-    "Productivity"
   ],
   "author": {
     "name": "KiaroSama",

@@ -42,6 +42,8 @@ Use `lossless` when the recipient needs exact decoded pixels. `qa package` detec
 
 Tests cover malformed CBR rejection and byte-exact import from real RAR4 store and WinRAR 7.23 RAR5 archives. The Rust reader does not call `unrar`. Import rejects incomplete chapters with unsupported page files by default. An OS file lock protects import. A retry removes promoted hard links from an interrupted import and keeps independently created destination files, even when their bytes match. After publication it retires verified staging links while preserving the committed pages. If recovery reports an unexpected staging entry, move your own files out of the staging directory and retry.
 
+An interrupted CLI import through v1.2.2 could leave a mixed page marked `colored`, causing correspondence and composition to skip editable artwork. If an older import stopped after creating `project.json`, keep that workspace and reimport the same source into a fresh directory with the original import options. Compare the page classes and canonical hashes with `status --json` before rebuilding affected masks and references. An existing revision number alone cannot identify an interrupted import.
+
 CBZ export keeps only the [ten supported `ComicInfo.xml` fields](compatibility.md#supported-formats), then regenerates `PageCount` and `BlackAndWhite=No`. Unsupported fields such as `Publisher` and XML comments do not survive export.
 
 PDF export preserves physical page geometry, including the effective crop and per-page `/UserUnit`. `qa package` checks the normalized geometry and raster placement. Editable PDF vectors and text do not survive rasterization. For saved projects with `geometry_version < 3`, export and package verification compare the media box, rotation, and crop to the retained original. Matching cropped and uncropped pages still work. If a project omitted a crop or failed to apply a nondefault `/UserUnit`, both operations stop. Reimport the source and redo the masks and review.
@@ -62,9 +64,9 @@ Forced OS driver-reset recovery and non-NVIDIA GPU vendors were not exercised lo
 
 One host may perform the logical review roles in declared sequential mode. After a repair, it must record a fresh Stage 5a pass for the revised artifacts. Authorized parallel mode uses independent reviewers, one coordinator who alone writes canonical state, and an initial cap of two workers. A repair worker cannot approve their own repair as independent review.
 
-A job allows at most three deliberate attempts. Reconcile an unknown outcome before retrying. Live `A22` tracks local export and source-bound original ingestion separately. A valid offline export leaves `A22` at `pending_live_host`. A host attestation does not authenticate the provider. See [verification](verification.md) for recorded test evidence.
+A job allows at most three deliberate attempts. A failed or cancelled submission does not reopen a locally accepted page. Use `repair reopen` only when you want to discard the current render and review revisions. Reconcile an unknown outcome before retrying. Live `A22` tracks local export and source-bound original ingestion separately. A valid offline export leaves `A22` at `pending_live_host`. A host attestation does not authenticate the provider. See [verification](verification.md) for recorded test evidence.
 
-Completed search and repair receipts survive resume. The limits are three searches per character state and three repairs per region. Planning does not spend a repair round. Final export has no `--force` bypass. Use `preview` for unfinished pages; it writes marked PNG directories that do not satisfy the export checks.
+Completed search and repair receipts survive resume. The limits are three searches per character state and three repairs per region. Planning does not spend a repair round. Keep the coordinator’s `work/batch-generation.json` with the chapter. A restored or incomplete plan needs a new generation and new receipts. Final export has no `--force` bypass. Use `preview` for unfinished pages; it writes marked PNG directories that do not satisfy the export checks.
 
 ## Release and diagnostics
 

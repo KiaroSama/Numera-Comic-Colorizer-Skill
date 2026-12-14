@@ -41,7 +41,7 @@ fn style_scene(root: &WorkRoot, p: &mut Project) -> ColorizerResult<()> {
     Ok(())
 }
 
-fn verify_reference_files(
+pub(crate) fn verify_reference_files(
     root: &WorkRoot,
     bible: &ColorBible,
     bank: &ReferenceBankFile,

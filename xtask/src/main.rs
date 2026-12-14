@@ -32,7 +32,7 @@ enum Command {
         #[arg(long)]
         target: String,
         #[arg(long)]
-        binary: PathBuf,
+        binary: Option<PathBuf>,
         #[arg(long, visible_alias = "out")]
         out_dir: PathBuf,
         #[arg(long, default_value = env!("CARGO_PKG_VERSION"))]
@@ -131,7 +131,7 @@ fn run() -> Result<()> {
         } => package::run(
             &root,
             &target,
-            &binary,
+            binary.as_deref(),
             &out_dir,
             &version,
             source_sha.as_deref(),

@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
+
 use colorizer_ir::{
-    ColorizerError, ColorizerResult, Project, PublicationGate, Sha256Digest, WorkRoot,
+    ColorizerError, ColorizerResult, PageId, Project, PublicationGate, Sha256Digest, WorkRoot,
     WorkspaceLock, cast, load_project_unlocked,
 };
 
@@ -26,7 +28,12 @@ pub struct PublicationApproval<'a> {
     lock: WorkspaceLock,
     project: Project,
     cast: Option<Sha256Digest>,
+    evidence: PublicationEvidence,
+}
+
+struct PublicationEvidence {
     ledger: Sha256Digest,
+    reports: BTreeMap<PageId, Sha256Digest>,
 }
 
 impl<'a> PublicationApproval<'a> {
@@ -39,8 +46,8 @@ impl<'a> PublicationApproval<'a> {
             ));
         }
         let cast = cast::require_approval(root, &project)?;
-        let (gate, digest) = assess(&project, root)?;
-        let ledger = digest.filter(|_| gate.allowed).ok_or_else(|| {
+        let (gate, evidence) = assess(&project, root)?;
+        let evidence = evidence.filter(|_| gate.allowed).ok_or_else(|| {
             ColorizerError::Conflict(format!("publication blocked: {}", gate.blockers.join("; ")))
         })?;
         Ok(Self {
@@ -48,7 +55,7 @@ impl<'a> PublicationApproval<'a> {
             lock,
             project,
             cast,
-            ledger,
+            evidence,
         })
     }
 
@@ -60,7 +67,9 @@ impl<'a> PublicationApproval<'a> {
         self.root.validate_lock(&self.lock)?;
         if load_project_unlocked(self.root)? != self.project
             || cast::require_approval(self.root, &self.project)? != self.cast
-            || ledger::verify_ledger(&self.project, self.root)?.ledger_sha256 != self.ledger
+            || ledger::verify_with_reports(&self.project, self.root, &self.evidence.reports)?
+                .ledger_sha256
+                != self.evidence.ledger
         {
             return Err(ColorizerError::Conflict(
                 "publication approval changed during export".into(),
@@ -73,10 +82,11 @@ impl<'a> PublicationApproval<'a> {
 fn assess(
     project: &Project,
     root: &WorkRoot,
-) -> ColorizerResult<(PublicationGate, Option<Sha256Digest>)> {
+) -> ColorizerResult<(PublicationGate, Option<PublicationEvidence>)> {
     project.validate()?;
     let policy = QaPolicy::builtin()?;
     let mut blockers = Vec::new();
+    let mut reports = BTreeMap::new();
     if project.pages.is_empty() {
         blockers.push("project contains no pages".into());
     }
@@ -84,12 +94,15 @@ fn assess(
         blockers.push(format!("human cast approval is not current: {error}"));
     }
     for page in &project.pages {
-        match qa::inspect_page(project, root, page, &policy) {
+        match qa::inspect_for_publication(project, root, page, &policy) {
             Err(error) => blockers.push(format!(
                 "{}: QA could not be verified: {error}",
                 page.page_id
             )),
-            Ok(report) if !report.clears_hard_gates() => {
+            Ok((report, _)) if !report.clears_hard_gates() => {
+                if report.hard_gate_failures.is_empty() {
+                    blockers.push(format!("{}: QA did not pass", page.page_id));
+                }
                 for defect in report.hard_gate_failures {
                     let code = serde_json::to_value(defect.code)?;
                     blockers.push(format!(
@@ -100,11 +113,16 @@ fn assess(
                     ));
                 }
             }
-            Ok(_) => (),
+            Ok((_, digest)) => {
+                reports.insert(page.page_id.clone(), digest);
+            }
         }
     }
-    let digest = match ledger::verify_ledger(project, root) {
-        Ok(receipt) => Some(receipt.ledger_sha256),
+    let evidence = match ledger::verify_with_reports(project, root, &reports) {
+        Ok(receipt) => Some(PublicationEvidence {
+            ledger: receipt.ledger_sha256,
+            reports,
+        }),
         Err(error) => {
             blockers.push(format!("visual review is not current: {error}"));
             None
@@ -115,6 +133,6 @@ fn assess(
             allowed: blockers.is_empty(),
             blockers,
         },
-        digest,
+        evidence,
     ))
 }

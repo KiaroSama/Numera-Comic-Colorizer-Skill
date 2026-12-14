@@ -23,6 +23,7 @@ pub(crate) fn plan(project_path: &Path, capabilities: &Path, mode: Mode) -> Colo
             ));
         }
     };
+    check_pending_inputs(&root, &p, &caps)?;
     let plan = json!({"schema_version":SCHEMA_VERSION,"project_revision":p.revision,"mode":ColorMode::from(mode),"route":route});
     crate::files::json(&root, "jobs/plan.json", &plan)?;
     Ok(plan)
@@ -39,6 +40,87 @@ fn parse_target_size(size: &str) -> ColorizerResult<(u32, u32)> {
         .ok_or_else(|| invalid("target size must be WIDTHxHEIGHT with positive integer dimensions"))
 }
 
+// Before palette lock a plan describes host capabilities only. Standalone
+// exchanges may carry the palette and style in memory without a saved scene.
+fn check_pending_inputs(
+    root: &WorkRoot,
+    project: &Project,
+    caps: &HostCapabilities,
+) -> ColorizerResult<()> {
+    let mut pending = colorizer_host::jobs::pages_needing_jobs(project).peekable();
+    if pending.peek().is_none() || project.scene_context_rev.is_none() {
+        return Ok(());
+    }
+    let scene = workspace_context(root, project)?;
+    for page in pending {
+        if Sha256Digest::from_file(root.resolve(&page.canonical_relpath)?)? != page.canonical_sha256
+        {
+            return Err(ColorizerError::DigestMismatch("canonical source".into()));
+        }
+        // A capability plan may precede the first mask build. Preparation
+        // requires a mask revision, and reservation always verifies it.
+        let spatial = page.mask_rev.is_some() && caps.source_edit != CapabilitySupport::Unsupported;
+        check_page_inputs(root, &scene, page, spatial)?;
+    }
+    Ok(())
+}
+
+fn workspace_context(root: &WorkRoot, project: &Project) -> ColorizerResult<SceneContext> {
+    if !path(root, crate::cmd_palette::PALETTE)?.try_exists()? {
+        return Err(ColorizerError::MissingArtifact(
+            "current locked palette".into(),
+        ));
+    }
+    let style: StyleLock = optional(&path(root, "style-lock.json")?)?
+        .ok_or_else(|| ColorizerError::MissingArtifact("current style lock".into()))?;
+    style.validate()?;
+    if Some(style.revision) != project.style_lock_rev {
+        return Err(invalid("style lock is stale"));
+    }
+    let scene: SceneContext = optional(&path(root, "scene-context.json")?)?
+        .ok_or_else(|| ColorizerError::MissingArtifact("current scene context".into()))?;
+    if Some(scene.revision) != project.scene_context_rev {
+        return Err(invalid("scene context is stale"));
+    }
+    Ok(scene)
+}
+
+fn check_page_inputs(
+    root: &WorkRoot,
+    scene: &SceneContext,
+    page: &Page,
+    spatial: bool,
+) -> ColorizerResult<()> {
+    scene.lighting_for(&page.page_id)?;
+    if spatial {
+        crate::cmd_masks::verify_workspace_masks(root, page)
+            .map_err(|error| invalid(format!("current masks for {}: {error}", page.page_id)))?;
+    }
+    Ok(())
+}
+
+fn check_workspace_inputs(
+    root: &WorkRoot,
+    project: &Project,
+    job: &RenderJobRequest,
+) -> ColorizerResult<()> {
+    if project.scene_context_rev.is_none() {
+        return Ok(());
+    }
+    let scene = workspace_context(root, project)?;
+    let page = project
+        .pages
+        .iter()
+        .find(|page| page.page_id == job.page_id)
+        .ok_or_else(|| invalid("job page no longer exists"))?;
+    check_page_inputs(
+        root,
+        &scene,
+        page,
+        job.expected_role == ArtifactRole::ColorProposal,
+    )
+}
+
 pub(crate) fn jobs(action: Jobs) -> ColorizerResult<Value> {
     match action {
         Jobs::Prepare {
@@ -50,11 +132,12 @@ pub(crate) fn jobs(action: Jobs) -> ColorizerResult<Value> {
             let target_size = target_size.as_deref().map(parse_target_size).transpose()?;
             let caps = read(&capabilities)?;
             let root = open(&p)?;
-            value(colorizer_host::jobs::prepare_workspace_jobs(
+            value(colorizer_host::jobs::prepare_workspace_jobs_with_check(
                 &root,
                 &caps,
                 mode.into(),
                 target_size,
+                |project| check_pending_inputs(&root, project, &caps),
             )?)
         }
         Jobs::BeginAttempt {
@@ -63,10 +146,11 @@ pub(crate) fn jobs(action: Jobs) -> ColorizerResult<Value> {
             capabilities,
         } => {
             let root = open(&p)?;
-            value(colorizer_host::begin_attempt(
+            value(colorizer_host::jobs::begin_attempt_with_check(
                 &root,
                 &job,
                 &read(&capabilities)?,
+                |project, job| check_workspace_inputs(&root, project, job),
             )?)
         }
         Jobs::Ingest { project: p, result } => {
@@ -106,7 +190,12 @@ pub(crate) fn recovery(project_path: &Path) -> ColorizerResult<Value> {
     let _lock = root.lock()?;
     let p = load_project_unlocked(&root)?;
     let (jobs, attempts) = history(&root)?;
-    Ok(
-        json!({"project":p,"recovery":colorizer_host::jobs::recover_host_jobs(&root,&p,&jobs,&attempts)?}),
-    )
+    let recovery = colorizer_host::jobs::recover_host_jobs_with_check(
+        &root,
+        &p,
+        &jobs,
+        &attempts,
+        |project, job| check_workspace_inputs(&root, project, job),
+    )?;
+    Ok(json!({"project": p, "recovery": recovery}))
 }

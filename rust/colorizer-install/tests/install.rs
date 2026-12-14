@@ -7,6 +7,9 @@ use colorizer_install::{
 };
 use tempfile::TempDir;
 
+#[path = "support/bundles.rs"]
+mod bundles;
+
 struct Fixture {
     _temp: TempDir,
     source: PathBuf,
@@ -192,7 +195,7 @@ fn default_inventory_selects_only_the_requested_plugin_format() {
         "skills/numera/SKILL.md",
     ];
     for name in assets {
-        write(&fixture.source, name, name.as_bytes());
+        write(&fixture.source, name, b"{}");
     }
     write(
         &fixture.source,
@@ -271,23 +274,30 @@ fn every_host_has_both_skills_and_only_its_own_entry_points() {
         use PluginFormat::*;
         let expected: &[&str] = match format {
             AgentPlugins => &[".agents/plugins/marketplace.json", "plugin.json"],
+            AgentBundle => &["plugin.json"],
             ClaudeCode => &[
                 ".claude-plugin/marketplace.json",
                 ".claude-plugin/plugin.json",
             ],
             Codex => &[".codex-plugin/plugin.json"],
-            Cursor => &[".cursor-plugin/plugin.json"],
+            Cursor => &[
+                ".cursor-plugin/marketplace.json",
+                ".cursor-plugin/plugin.json",
+            ],
             Antigravity => &[".antigravity-plugin/plugin.json"],
             Copilot => &["plugin.json"],
             Devin => &[".devin-plugin/plugin.json"],
             Hermes => &["__init__.py", "plugin.yaml"],
             Kimi => &[".kimi-plugin/plugin.json"],
+            Kiro => &["dev.kiro/INSTRUCTIONS.md", "plugin.json"],
             Muse => &[".muse-plugin/marketplace.json", ".muse-plugin/plugin.json"],
             Gemini => &["gemini-extension.json"],
+            Qwen => &["qwen-extension.json"],
             Pi => &["index.js", "package.json"],
             OpenCode => &[".opencode/v1.js", "index.js", "package.json"],
+            OpenCodeConfig => &[".opencode/opencode.json"],
             SkillsOnly => &[],
-            PortableBinary => panic!("binary listed as a skill format"),
+            DirectSkills | PortableBinary => panic!("unexpected plugin layout"),
         };
         assert_eq!(loaders, expected, "{format:?}");
         if format == Copilot {
@@ -296,7 +306,10 @@ fn every_host_has_both_skills_and_only_its_own_entry_points() {
                 fs::read(root.join(".copilot-plugin/plugin.json")).unwrap()
             );
         }
-        if format == SkillsOnly {
+        if matches!(
+            format,
+            SkillsOnly | AgentBundle | Kiro | Qwen | OpenCodeConfig
+        ) {
             assert!(!target.join("commands").exists());
         }
         apply_update(&plan(InstallMode::Update)).unwrap();
@@ -363,14 +376,25 @@ fn a_broken_inventory_cannot_remove_modern_skills_or_linked_guides() {
     for name in inventory.lines() {
         write(&bundle.source, name, &fs::read(root.join(name)).unwrap());
     }
-    for format in PluginFormat::SKILL_FORMATS {
+    for format in PluginFormat::SKILL_FORMATS
+        .into_iter()
+        .chain([PluginFormat::DirectSkills])
+    {
         let target = bundle.target.join(format!("{format:?}"));
         let plan = |mode| plan_install(&bundle.source, &target, format, mode, None, false);
         write(&bundle.source, list, inventory.as_bytes());
         apply_install(&plan(InstallMode::Install).unwrap()).unwrap();
         write(&target, "personal.txt", b"untouched");
         let manifest = fs::read(target.join(OWNERSHIP_MANIFEST)).unwrap();
-        for missing in [vec![COLOR], vec![SHEETS], vec![COLOR, SHEETS], vec![guide]] {
+        let omissions = [vec![COLOR], vec![SHEETS], vec![COLOR, SHEETS]]
+            .into_iter()
+            .chain(
+                inventory
+                    .lines()
+                    .filter(|name| name.contains("/references/"))
+                    .map(|name| vec![name]),
+            );
+        for missing in omissions {
             let broken = inventory
                 .lines()
                 .filter(|row| !missing.contains(row))
@@ -379,9 +403,14 @@ fn a_broken_inventory_cannot_remove_modern_skills_or_linked_guides() {
             write(&bundle.source, list, broken.as_bytes());
             assert!(plan(InstallMode::Update).is_err(), "{format:?} {missing:?}");
             assert_eq!(fs::read(target.join(OWNERSHIP_MANIFEST)).unwrap(), manifest);
-            for name in [COLOR, SHEETS, guide] {
+            for name in [COLOR, SHEETS, guide].into_iter().chain(missing) {
+                let installed = if format == PluginFormat::DirectSkills {
+                    name.strip_prefix("skills/").unwrap()
+                } else {
+                    name
+                };
                 assert_eq!(
-                    fs::read(target.join(name)).unwrap(),
+                    fs::read(target.join(installed)).unwrap(),
                     fs::read(root.join(name)).unwrap()
                 );
             }

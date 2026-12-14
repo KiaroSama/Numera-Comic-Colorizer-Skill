@@ -11,7 +11,7 @@ Colorize manga, manhwa, manhua, and comics while preserving the original ink, te
 [![Cargo workspace tests](https://img.shields.io/badge/tests-Cargo%20workspace-0d9488?style=flat-square)](#testing-and-verification)
 [![Pinned Rust toolchain](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FKiaroSama%2FNumera-Comic-Colorizer-Skill%2Fmain%2Frust-toolchain.toml&query=%24.toolchain.channel&label=Rust&style=flat-square&color=8b5cf6)](rust-toolchain.toml)
 [![Windows and Linux, x64 and arm64](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%28x64%20%7C%20arm64%29-0891b2?style=flat-square)](#install)
-[![Fourteen skill layouts and portable CLI](https://img.shields.io/badge/install-14%20skill%20layouts%20%7C%20portable%20CLI-4f46e5?style=flat-square)](#install)
+[![Eighteen skill layouts and portable CLI](https://img.shields.io/badge/install-18%20skill%20layouts%20%7C%20portable%20CLI-4f46e5?style=flat-square)](#install)
 [![English documentation](https://img.shields.io/badge/docs-English-0284c7?style=flat-square)](docs/specification.md)
 [![Repository size](https://img.shields.io/github/repo-size/KiaroSama/Numera-Comic-Colorizer-Skill?style=flat-square&color=ca8a04)](#workspace-layout)
 [![Pure Rust and wgpu](https://img.shields.io/badge/runtime-pure%20Rust%20%7C%20wgpu-059669?style=flat-square)](#architecture)
@@ -30,7 +30,7 @@ The Rust CLI runs offline. It can use local color proposals or files returned by
 
 ## Install
 
-Download the signed ZIP for your platform from the [latest GitHub release](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/releases/latest). The release workflow targets these four platforms:
+Download the signed ZIP for your platform from the [latest GitHub release](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/releases/latest). The platform packages include both skills, their guides and one executable.
 
 | Platform | Archive suffix | Executable |
 | --- | --- | --- |
@@ -41,12 +41,14 @@ Download the signed ZIP for your platform from the [latest GitHub release](https
 
 [Verify the ZIP](#releases-and-tags) before extracting it. A portable release does not require Rust or Cargo. On Linux, call `./bin/numera-comic-colorizer` from the extracted directory.
 
+Already have the matching CLI? The release also includes two signed plugin downloads. Choose `plugin-portable.zip` for the host loaders and marketplace catalogs, or `plugin-antigravity.zip` for a standalone Antigravity import. These suffixes follow the project name and version. Both archives omit the binary.
+
 | Plugin format | Manifest |
 | --- | --- |
 | Agent Plugins | [`plugin.json`](plugin.json) |
-| Claude Code | [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json) |
+| Claude Code and Factory Droid | [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json) |
 | Codex | [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json) |
-| Cursor | [`.cursor-plugin/plugin.json`](.cursor-plugin/plugin.json) |
+| Cursor | [`.cursor-plugin/plugin.json`](.cursor-plugin/plugin.json) and [marketplace](.cursor-plugin/marketplace.json) |
 | Antigravity | [`.antigravity-plugin/plugin.json`](.antigravity-plugin/plugin.json) |
 | GitHub Copilot | [`.copilot-plugin/plugin.json`](.copilot-plugin/plugin.json) |
 | Hermes Agent | [`.hermes-plugin/plugin.yaml`](.hermes-plugin/plugin.yaml) |
@@ -54,11 +56,14 @@ Download the signed ZIP for your platform from the [latest GitHub release](https
 | Kimi Code | [`.kimi-plugin/plugin.json`](.kimi-plugin/plugin.json) |
 | Muse | [`.muse-plugin/plugin.json`](.muse-plugin/plugin.json) |
 | Gemini CLI | [`gemini-extension.json`](gemini-extension.json) |
-| Pi and OpenCode | [`package.json`](package.json) and [`index.js`](index.js) |
+| Qwen Code | [`qwen-extension.json`](qwen-extension.json) |
+| Grok Build, Kiro and OpenClaw | [`plugin.json`](plugin.json) and [Kiro instructions](dev.kiro/INSTRUCTIONS.md) |
+| Pi | [`package.json`](package.json) |
+| OpenCode | [workspace settings](.opencode/opencode.json) or [plugin entry point](index.js) |
 
-See the [host installation guide](docs/plugin-installation.md) for Copilot, native Hermes, OpenCode, other clients and a skills-only installation.
+The [host installation guide](docs/plugin-installation.md) lists 22 clients. It covers native loaders, project directories and direct installation into an existing skills directory.
 
-All formats include both `numera-comic-colorizer` and `numera-comic-colorizer-character-sheets`. Claude Code reads [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json). The [Agent Plugins marketplace](.agents/plugins/marketplace.json) points to the same repository.
+All skill layouts include both `numera-comic-colorizer` and `numera-comic-colorizer-character-sheets`. Claude Code reads [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json). The [Agent Plugins marketplace](.agents/plugins/marketplace.json) points to the same repository.
 
 Hermes Agent reads the root `plugin.json` using its [Agent Plugins v1 adapter](https://hermes-agent.nousresearch.com/docs/developer-guide/plugins#portable-agent-plugins-v1-packages). Install and enable the skills, then use the signed CLI from the platform ZIP above.
 
@@ -76,17 +81,23 @@ claude plugin marketplace add KiaroSama/Numera-Comic-Colorizer-Skill
 claude plugin install numera-comic-colorizer@numera-comic-colorizer-skill
 ```
 
-The marketplace installs both skills. Download the signed ZIP separately for the CLI. If you use the CLI to install plugin files directly, pass the package directory as `--source` and the installation directory as `--target`:
+The marketplace installs both skills. Download the signed platform ZIP separately for the CLI. To check a project installation before writing files, run this command from the extracted platform directory on Linux.
+
+```sh
+./bin/numera-comic-colorizer install --source . --client codex --project /path/to/project --preview --json
+```
+
+Remove `--preview` to install. For a different location, replace `--client codex --project /path/to/project` with `--skills-dir /path/to/skills`. To prepare a whole plugin directory, use the following syntax.
 
 ```text
-numera-comic-colorizer install --source <dir> --target <dir> --format <format> [--overwrite-modified] [--json]
-numera-comic-colorizer update --source <dir> --target <dir> --format <format> [--overwrite-modified] [--json]
-numera-comic-colorizer uninstall --target <dir> [--json]
+numera-comic-colorizer install --source <dir> --target <dir> --format <format> [--overwrite-modified] [--preview] [--json]
+numera-comic-colorizer update --source <dir> --target <dir> --format <format> [--overwrite-modified] [--preview] [--json]
+numera-comic-colorizer uninstall --target <dir> [--preview] [--json]
 ```
 
 Choose a [plugin format](docs/plugin-installation.md#portable-installer), `skills-only` or `portable-binary`. Pass `--overwrite-modified` only if you intend to replace modified owned files. Keep one canonical runtime executable under `bin/`.
 
-Installer operations recover an interrupted transaction before reading installed ownership, including an interruption during commit or rollback cleanup. Uninstall needs only the installation directory, including after an interrupted update. Conflicting recovery records or unrecognized files are retained for diagnosis instead of being discarded. Lock files use an absolute `LOCALAPPDATA` directory on Windows, or `XDG_STATE_HOME` / `HOME` on Linux. Empty or relative environment values are ignored, and symlinked selected paths are refused. If no valid state directory is available, the installer reports an error without changing an installation parent's permissions.
+A preview checks the source and lists relative paths without changing the installation. It stops if a transaction needs recovery. Write operations recover an interrupted transaction before reading installed ownership, including an interruption during commit or rollback cleanup. Uninstall needs only the installation directory, including after an interrupted update. Conflicting recovery records or unrecognized files are retained for diagnosis instead of being discarded. Lock files use an absolute `LOCALAPPDATA` directory on Windows, or `XDG_STATE_HOME` / `HOME` on Linux. Empty or relative environment values are ignored, and symlinked selected paths are refused. If no valid state directory is available, the installer reports an error without changing an installation parent's permissions.
 
 In PowerShell 7 (`pwsh`), extract the verified ZIP into `$BundleRoot`. Keep `$PluginRoot` outside the bundle. Run the executable directly from the bundle's `bin` directory.
 
@@ -134,14 +145,14 @@ if ($LASTEXITCODE -ne 0) { throw 'Status failed.' }
 | `recolor` | Update only the work affected by a character-state palette revision. |
 | `preview` | Save an explicitly unfinished PNG preview folder. |
 | `export` | Write a page folder, CBZ, or raster PDF after QA passes. Select compression with `--quality`. |
-| `batch plan`, `batch merge`, `batch status` | Coordinate and reconcile batch shards. See the [receipt format](skills/numera-comic-colorizer/references/parallel-workflow.md#batch-receipts). |
+| `batch plan`, `batch merge`, `batch status` | Assign roles with `--assignments` and merge complete, current batches. See the [receipt format](skills/numera-comic-colorizer/references/parallel-workflow.md#batch-receipts). |
 | `resume` | Recover committed state and reconcile pending work. |
 | `status` | Inspect current project state. |
 | `install` | Install portable CLI or skill assets. |
 | `update` | Update owned assets. |
 | `uninstall` | Remove owned assets. |
 
-Use `--json` for structured output on stdout. Diagnostics go to stderr. `compose --device auto` prefers a supported hardware GPU and reports any CPU fallback. `--device gpu` requires a GPU; `--device cpu` selects the CPU path.
+Use `--json` for structured output on stdout. Diagnostics go to stderr. `compose --device auto` prefers a supported hardware GPU and reports any CPU fallback. `--device gpu` requires a GPU. Use `--device cpu` to select the CPU path.
 
 CBZ import and export support ten `ComicInfo.xml` fields: `Title`, `Series`, `Number`, `Volume`, `Summary`, `Writer`, `Penciller`, `Colorist`, `LanguageISO`, and `Manga`. When exporting `ComicInfo.xml`, the CLI sets `PageCount` to the delivered page count and sets `BlackAndWhite=No`. It drops unsupported fields such as `Publisher` and XML comments. CBZ, CBR, and folder imports use `<Manga>YesAndRightToLeft</Manga>` to select right-to-left unless you pass `--reading-direction`. CBZ export writes `Manga` to reflect the chosen direction.
 
@@ -155,7 +166,7 @@ For large pages, give `masks revise --override <file>` a JSON manifest with `wid
 
 For fixed-size host output, pass `jobs prepare --target-size <WIDTHxHEIGHT>` if you know the preset in advance. The host can also provide a verified `UniformScalePad` mapping in the result's optional `declared_transform` field. Registration allows at most a `1.01` ratio between the two scales to account for pixel rounding. It maps the proposal back to `(page.width, page.height)` without resizing the source. The CLI quarantines undeclared size mismatches and nonuniform distortions beyond that tolerance.
 
-Before `export`, run `qa check --fail-on-defects` and `qa verify-review`. Strict QA writes the complete page report and exits unsuccessfully if any page fails. After recomposing a page, run QA again before planning repairs. The planner verifies current evidence using the saved QA policy. Plain `qa check` provides the report for repair planning. Run `qa package` on the exported container to verify delivery. Treat previews as unfinished.
+Before `export`, run `qa check --fail-on-defects` and `qa verify-review`. Strict QA writes the complete page report and exits unsuccessfully if any page fails. After recomposing a page, run QA again before planning repairs. The planner verifies current evidence using the saved QA policy. Plain `qa check` provides the report for repair planning. Run `qa package` on the exported container to verify delivery. It rechecks the current cast approval, page QA and visual review against the same locked project used to inspect the delivery. If the render has changed, repeat QA and review before exporting again. Treat previews as unfinished.
 
 ```text
 export --project <path> --out <path> [--format png-dir|cbz|pdf] [--quality very-low|low|medium|high|lossless]
@@ -221,9 +232,9 @@ Offline evaluation uses local fixtures. It does not test a live host route or pr
 
 ## Releases and tags
 
-Before tagging a backend change, run the [GPU workstation check](docs/verification.md#opt-in-gpu-workstation-check) on the proposed commit. Record its full SHA, physical adapter, driver, backend, A27 verdict and measured RGBA8 and RGBA16 differences. If the maintainer explicitly defers this check, keep A27 open and state the missing evidence in the release notes. Version 1.2.2 has this deferral. Its offline CI results cover CPU execution and do not establish hardware parity.
+Before tagging a backend change, run the [GPU workstation check](docs/verification.md#opt-in-gpu-workstation-check) on the proposed commit. Record its full SHA, physical adapter, driver, backend, A27 verdict and measured RGBA8 and RGBA16 differences. If the maintainer explicitly defers this check, keep A27 open and state the missing evidence in the release notes. A27 remains open for 1.2.3. CPU results cannot establish hardware parity.
 
-For `v1.0.6` and later, dispatch the release workflow from the selected version tag after a successful Gitleaks run on the tag push. The tag must point to a commit on `main`. Release uses the latest manual CI run on `main` for that exact commit. If no such run exists, dispatch CI from the version tag. Release reuses the four CI binaries, Authenticode-signs both Windows binaries in the protected `numera-signing` environment, and publishes provenance attestations for the finished ZIPs. The signed `SHA256SUMS` covers the ZIPs and `PROVENANCE.json`. Replacing assets on an existing release requires `allow_overwrite`. [Version tags](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags) · [Release workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/release.yml)
+For `v1.0.6` and later, dispatch the release workflow from the selected version tag after a successful Gitleaks run on the tag push. The tag must point to a commit on `main`. Release uses the latest manual CI run on `main` for that exact commit. If no such run exists, dispatch CI from the version tag. Release reuses the four CI binaries, Authenticode-signs both Windows binaries in the protected `numera-signing` environment, and publishes provenance attestations for all six ZIPs. The signed `SHA256SUMS` covers the ZIPs and `PROVENANCE.json`. Replacing assets on an existing release requires `allow_overwrite`. [Version tags](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags) · [Release workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/release.yml)
 
 Use the trusted source copy of [`docs/signing/publisher.json`](docs/signing/publisher.json) to obtain the public key. Do not trust a replacement key solely because it came with the ZIP. In PowerShell 7, change to the download directory. The following commands require OpenSSL on `PATH` and a trusted source checkout at the example path. Set the platform to match your download. The signed checksum file supplies the archive version. Verify the signatures and checksum before extracting the ZIP.
 
@@ -251,7 +262,7 @@ For releases that include `PROVENANCE.json`, compare its SHA-256 hash with its l
 
 PDF export preserves the approved page rasters and physical page size, including per-page `/UserUnit`. It does not retain editable PDF vectors or text. For saved projects with `geometry_version < 3`, PDF export and package verification compare the saved geometry against the retained original. Matching cropped and uncropped pages still work. If an older project omitted the crop or did not scale a nondefault unit, reimport the PDF and redo its masks and review. See [format compatibility](docs/compatibility.md#supported-formats).
 
-Failed mask, palette, composition, review, and repair commands restore their prior accepted state. If a process is interrupted, `resume` restores the pending artifact transaction before loading the project. A partial host image stays recorded for reconciliation and becomes eligible for composition only after the attempt succeeds. Use `export --format pdf` or `--format cbz` when the destination filename does not identify its format.
+Failed mask, palette, composition, review, and repair commands restore their prior accepted state. If a process is interrupted, `resume` restores the pending artifact transaction before loading the project. Use `status` or `resume` to identify missing inputs before starting a job. A page with a current review can still receive a late result. Use `repair reopen` first if you intend to replace that page. A partial host image stays recorded for reconciliation and becomes eligible for composition only after the attempt succeeds. Use `export --format pdf` or `--format cbz` when the destination filename does not identify its format.
 
 There is no GUI, bundled image provider, macOS build, or 32-bit build. Visual review remains required even when machine QA passes.
 

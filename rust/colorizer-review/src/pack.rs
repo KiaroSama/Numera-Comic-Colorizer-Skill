@@ -2,8 +2,8 @@ use std::{collections::BTreeMap, fs, io::Cursor};
 
 use colorcore_rs::CanonicalImage;
 use colorizer_ir::{
-    ColorizerError, ColorizerResult, DefectFinding, Page, PageId, Project, QaReport, Sha256Digest,
-    WorkRoot,
+    ColorizerError, ColorizerResult, DefectFinding, Page, PageId, Project, QaReport,
+    RelativeWorkPath, Sha256Digest, WorkRoot,
 };
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage, imageops};
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,15 @@ use serde::{Deserialize, Serialize};
 use crate::{
     evidence::Current,
     files::{self, invalid, path},
+    qa,
 };
+
+const FULL_PAGE_FILES: [&str; 4] = [
+    "comparison.png",
+    "mask-overlay.png",
+    "difference.png",
+    "swatches.png",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,13 +49,60 @@ pub fn build_review_pack(
 ) -> ColorizerResult<ReviewPack> {
     let _lock = root.lock()?;
     let page = files::page(project, page_id)?;
-    let stored: QaReport = files::json(&path(root, format!("review/{page_id}.qa.json"))?)?;
-    if &stored != qa || qa.page_id != *page_id || qa.source_sha256 != page.canonical_sha256 {
+    let (report, policy) = qa::review_report(project, root, page, None)?;
+    if &report != qa {
         return Err(invalid("review pack must use the current QA report"));
     }
+    write_pack(project, root, page, qa, policy.as_ref())
+}
+
+fn crop_files(id: &str) -> [String; 2] {
+    [format!("{id}.png"), format!("{id}-2x.png")]
+}
+
+fn flags(qa: &QaReport) -> ColorizerResult<Vec<(String, &DefectFinding)>> {
+    let flags: Vec<_> = qa
+        .hard_gate_failures
+        .iter()
+        .chain(&qa.measured_findings)
+        .collect();
+    if flags.len() > 2048 {
+        return Err(ColorizerError::BudgetExhausted("review crop count".into()));
+    }
+    let mut unique = Vec::new();
+    for (index, &flag) in flags.iter().enumerate() {
+        if !flags[..index].contains(&flag) {
+            unique.push((format!("flag-{:04}", index + 1), flag));
+        }
+    }
+    Ok(unique)
+}
+
+pub(crate) fn artifact_paths(qa: &QaReport) -> ColorizerResult<Vec<RelativeWorkPath>> {
+    let dir = format!("review/{}", qa.page_id);
+    let mut names: Vec<_> = FULL_PAGE_FILES.map(str::to_owned).into();
+    names.push("pack.json".into());
+    names.extend(crop_files("protected-boundary"));
+    for (id, _) in flags(qa)? {
+        names.extend(crop_files(&id));
+    }
+    names
+        .into_iter()
+        .map(|name| RelativeWorkPath::new(format!("{dir}/{name}")))
+        .collect()
+}
+
+pub(crate) fn write_pack(
+    project: &Project,
+    root: &WorkRoot,
+    page: &Page,
+    qa: &QaReport,
+    policy: Option<&Sha256Digest>,
+) -> ColorizerResult<ReviewPack> {
+    let page_id = &page.page_id;
     let current = Current::load(project, root, page)?;
     let mut pack = expected_pack(root, page, &current, qa, true)?;
-    pack.review_pack_sha256 = pack.digest()?;
+    pack.review_pack_sha256 = pack.digest(policy)?;
     files::atomic_json(&path(root, format!("review/{page_id}/pack.json"))?, &pack)?;
     Ok(pack)
 }
@@ -57,11 +112,12 @@ pub(crate) fn current_pack(
     page: &Page,
     current: &Current,
     qa: &QaReport,
+    policy: Option<&Sha256Digest>,
 ) -> ColorizerResult<ReviewPack> {
     let stored: ReviewPack =
         files::json(&path(root, format!("review/{}/pack.json", page.page_id))?)?;
     let mut expected = expected_pack(root, page, current, qa, false)?;
-    expected.review_pack_sha256 = expected.digest()?;
+    expected.review_pack_sha256 = expected.digest(policy)?;
     if stored != expected {
         return Err(ColorizerError::DigestMismatch(format!(
             "review pack for {}",
@@ -72,15 +128,21 @@ pub(crate) fn current_pack(
 }
 
 impl ReviewPack {
-    fn digest(&self) -> ColorizerResult<Sha256Digest> {
-        Ok(Sha256Digest::from_bytes(&serde_json::to_vec(&(
+    fn digest(&self, policy: Option<&Sha256Digest>) -> ColorizerResult<Sha256Digest> {
+        let visual = Sha256Digest::from_bytes(&serde_json::to_vec(&(
             self.schema_version,
             &self.page_id,
             &self.source_sha256,
             &self.rendered_sha256,
             &self.items,
             &self.files,
-        ))?))
+        ))?);
+        // Built-in checks keep the original digest. A custom policy is
+        // part of the reviewed evidence even when every crop is identical.
+        match policy {
+            None => Ok(visual),
+            Some(digest) => files::ordered_digest(&[visual, digest.clone()]),
+        }
     }
 }
 
@@ -140,22 +202,14 @@ fn expected_pack(
     let mut items = vec![ReviewItem {
         item_id: "full_page".into(),
         bounds: [0, 0, width, height],
-        files: [
-            "comparison.png",
-            "mask-overlay.png",
-            "difference.png",
-            "swatches.png",
-        ]
-        .map(str::to_owned)
-        .into(),
+        files: FULL_PAGE_FILES.map(str::to_owned).into(),
     }];
     let mut add_crop = |id: String, bounds: [u32; 4], required: bool| -> ColorizerResult<()> {
         let [x, y, w, h] = bounds;
         let a = imageops::crop_imm(&source, x, y, w, h).to_image();
         let b = imageops::crop_imm(&output, x, y, w, h).to_image();
         let joined = beside(&a, &b);
-        let native = format!("{id}.png");
-        let zoom = format!("{id}-2x.png");
+        let [native, zoom] = crop_files(&id);
         save(&native, joined.clone())?;
         save(
             &zoom,
@@ -191,23 +245,8 @@ fn expected_pack(
             )?;
         }
     }
-    let flags: Vec<_> = qa
-        .hard_gate_failures
-        .iter()
-        .chain(&qa.measured_findings)
-        .collect();
-    if flags.len() > 2048 {
-        return Err(ColorizerError::BudgetExhausted("review crop count".into()));
-    }
-    for (index, flag) in flags.iter().enumerate() {
-        if flags[..index].contains(flag) {
-            continue;
-        }
-        add_crop(
-            format!("flag-{:04}", index + 1),
-            flag_bounds(flag, page, current),
-            true,
-        )?;
+    for (id, flag) in flags(qa)? {
+        add_crop(id, flag_bounds(flag, page, current), true)?;
     }
     Ok(ReviewPack {
         schema_version: 1,

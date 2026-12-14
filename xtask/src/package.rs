@@ -35,14 +35,24 @@ fn add(zip: &mut ZipWriter<&mut fs::File>, entry: &str, path: &Path, mode: u32) 
 pub(crate) fn run(
     root: &Path,
     target: &str,
-    binary: &Path,
+    binary: Option<&Path>,
     out: &Path,
     version: &str,
     source_sha: Option<&str>,
     json_output: bool,
 ) -> Result<()> {
     let root = &root.canonicalize()?;
-    let (target, executable) = platform(target)?;
+    let (target, executable) = match (target, binary) {
+        ("plugin-portable" | "plugin-antigravity", None) => (target, None),
+        ("plugin-portable" | "plugin-antigravity", Some(_)) => {
+            return Err("plugin archives cannot include a binary".into());
+        }
+        (_, Some(binary)) => {
+            let (name, executable) = platform(target)?;
+            (name, Some((executable, binary)))
+        }
+        (_, None) => return Err("platform archives require --binary".into()),
+    };
     let version = version.strip_prefix('v').unwrap_or(version);
     let expected = env!("CARGO_PKG_VERSION");
     if version != expected {
@@ -59,48 +69,57 @@ pub(crate) fn run(
     }) {
         return Err("source SHA must be 40 lowercase hex characters".into());
     }
-    let mut members: BTreeSet<String> = verify::inventory(root)?.into_iter().collect();
-    members.extend(verify::schemas(root)?);
-    members.extend(
-        [
-            "LICENSE",
-            "README.md",
-            "config/qa-policy.json",
-            "docs/architecture.md",
-            "docs/character-correspondence-acceptance.md",
-            "docs/colorization-transfer-coverage.md",
-            "docs/compatibility.md",
-            "docs/implementation-plan.md",
-            "docs/known-limitations.md",
-            "docs/paired-edition-guides.md",
-            "docs/performance.md",
-            "docs/plugin-installation.md",
-            "docs/rust-colorization-toolkit.md",
-            "docs/signing/publisher.json",
-            "docs/specification.md",
-            "docs/upstream-provenance.md",
-            "docs/verification.md",
-            "examples/character-correspondence/README.md",
-            "examples/character-correspondence/page.png",
-            "examples/character-correspondence/request.json",
-            "examples/character-correspondence/result.json",
-            "examples/character-correspondence/sheet.png",
-            "examples/character-correspondence/sources.json",
-            "examples/character-references/materials.json",
-            "rust-toolchain.toml",
-            verify::INVENTORY,
-        ]
-        .map(str::to_owned),
-    );
-    let exchange = local(root, "examples/host-exchange")?;
-    for file in verify::files(&exchange)? {
-        let name = file
-            .strip_prefix(root)?
-            .to_str()
-            .ok_or("non-UTF-8 package path")?
-            .replace('\\', "/");
-        if !name.ends_with(".lock") {
-            members.insert(name);
+    verify::plugins(root)?;
+    let mut members = verify::inventory(root)?
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    if target == "plugin-antigravity" {
+        members.retain(|name| name.starts_with("skills/"));
+    } else {
+        members.insert(verify::INVENTORY.into());
+    }
+    members.insert("LICENSE".into());
+    if executable.is_some() {
+        members.extend(verify::schemas(root)?);
+        members.extend(
+            [
+                "README.md",
+                "config/qa-policy.json",
+                "docs/architecture.md",
+                "docs/character-correspondence-acceptance.md",
+                "docs/colorization-transfer-coverage.md",
+                "docs/compatibility.md",
+                "docs/implementation-plan.md",
+                "docs/known-limitations.md",
+                "docs/paired-edition-guides.md",
+                "docs/performance.md",
+                "docs/plugin-installation.md",
+                "docs/rust-colorization-toolkit.md",
+                "docs/signing/publisher.json",
+                "docs/specification.md",
+                "docs/upstream-provenance.md",
+                "docs/verification.md",
+                "examples/character-correspondence/README.md",
+                "examples/character-correspondence/page.png",
+                "examples/character-correspondence/request.json",
+                "examples/character-correspondence/result.json",
+                "examples/character-correspondence/sheet.png",
+                "examples/character-correspondence/sources.json",
+                "examples/character-references/materials.json",
+                "rust-toolchain.toml",
+            ]
+            .map(str::to_owned),
+        );
+        let exchange = local(root, "examples/host-exchange")?;
+        for file in verify::files(&exchange)? {
+            let name = file
+                .strip_prefix(root)?
+                .to_str()
+                .ok_or("non-UTF-8 package path")?
+                .replace('\\', "/");
+            if !name.ends_with(".lock") {
+                members.insert(name);
+            }
         }
     }
     fs::create_dir_all(out)?;
@@ -110,7 +129,24 @@ pub(crate) fn run(
     let mut temporary = tempfile::NamedTempFile::new_in(out)?;
     {
         let mut zip = ZipWriter::new(temporary.as_file_mut());
-        add(&mut zip, &format!("bin/{executable}"), binary, 0o755)?;
+        if let Some((executable, binary)) = executable {
+            add(&mut zip, &format!("bin/{executable}"), binary, 0o755)?;
+        } else {
+            add(
+                &mut zip,
+                "README.md",
+                &local(root, "install/PLUGIN.md")?,
+                0o644,
+            )?;
+            if target == "plugin-antigravity" {
+                add(
+                    &mut zip,
+                    "plugin.json",
+                    &local(root, ".antigravity-plugin/plugin.json")?,
+                    0o644,
+                )?;
+            }
+        }
         for member in &members {
             add(&mut zip, member, &local(root, member)?, 0o644)?;
         }
@@ -156,7 +192,7 @@ mod tests {
             run(
                 root.path(),
                 "linux-x64",
-                &binary,
+                Some(&binary),
                 root.path(),
                 version,
                 sha,
@@ -187,7 +223,7 @@ mod tests {
         run(
             root,
             "linux-x64",
-            &bin,
+            Some(&bin),
             scratch.path(),
             &format!("v{version}"),
             Some(sha),
@@ -244,6 +280,96 @@ mod tests {
             assert_eq!(bytes, fs::read(root.join(name)).unwrap(), "{name}");
         }
     }
+    #[test]
+    fn standalone_plugins_exclude_the_cli_and_keep_strict_loader_isolation() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let version = env!("CARGO_PKG_VERSION");
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        for target in ["plugin-portable", "plugin-antigravity"] {
+            let package = || {
+                run(
+                    root,
+                    target,
+                    None,
+                    scratch.path(),
+                    version,
+                    Some(sha),
+                    false,
+                )
+            };
+            assert!(
+                run(
+                    root,
+                    target,
+                    Some(&root.join("LICENSE")),
+                    scratch.path(),
+                    version,
+                    None,
+                    false
+                )
+                .is_err()
+            );
+            package().unwrap();
+            let name = format!("numera-comic-colorizer-{version}-{target}.zip");
+            let archive = scratch.path().join(name);
+            let before = Sha256Digest::from_file(&archive).unwrap();
+            assert!(package().is_err());
+            assert_eq!(Sha256Digest::from_file(&archive).unwrap(), before);
+            let mut zip = zip::ZipArchive::new(fs::File::open(&archive).unwrap()).unwrap();
+            let names: BTreeSet<_> = zip.file_names().map(|n| n.unwrap().to_owned()).collect();
+            for required in [
+                "LICENSE",
+                "README.md",
+                "PROVENANCE.txt",
+                "plugin.json",
+                verify::SKILL_FILES[0],
+                verify::SKILL_FILES[1],
+            ] {
+                assert!(names.contains(required), "{target} lacks {required}");
+            }
+            assert!(names.iter().all(|n| !n.starts_with("bin/")
+                && !n.starts_with("examples/")
+                && !n.starts_with(".ai/")));
+            let strict = target == "plugin-antigravity";
+            if strict {
+                assert!(names.iter().all(|n| n.starts_with("skills/")
+                    || matches!(
+                        n.as_str(),
+                        "LICENSE" | "README.md" | "PROVENANCE.txt" | "plugin.json"
+                    )));
+            } else {
+                for file in verify::inventory(root).unwrap() {
+                    assert!(names.contains(&file), "{file}");
+                }
+                assert!(names.contains(verify::INVENTORY));
+            }
+            let mut loader = Vec::new();
+            zip.by_name("plugin.json")
+                .unwrap()
+                .read_to_end(&mut loader)
+                .unwrap();
+            let source = if strict {
+                ".antigravity-plugin/plugin.json"
+            } else {
+                "plugin.json"
+            };
+            assert_eq!(loader, fs::read(root.join(source)).unwrap());
+        }
+        assert!(
+            run(
+                root,
+                "linux-x64",
+                None,
+                scratch.path(),
+                version,
+                None,
+                false
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn target_names_match_the_release_matrix() {
         assert_eq!(

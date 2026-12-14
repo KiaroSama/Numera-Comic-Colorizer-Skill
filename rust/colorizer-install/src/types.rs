@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +13,7 @@ pub(crate) const TRANSACTION_DIR: &str = ".numera-comic-colorizer-transaction";
 #[serde(rename_all = "snake_case")]
 pub enum PluginFormat {
     AgentPlugins,
+    AgentBundle,
     ClaudeCode,
     Codex,
     Cursor,
@@ -18,18 +22,23 @@ pub enum PluginFormat {
     Devin,
     Hermes,
     Kimi,
+    Kiro,
     Muse,
     Gemini,
+    Qwen,
     Pi,
     OpenCode,
+    OpenCodeConfig,
     SkillsOnly,
+    DirectSkills,
     PortableBinary,
 }
 
 impl PluginFormat {
     /// Supported installation layouts for the pair of bundled skills.
-    pub const SKILL_FORMATS: [Self; 14] = [
+    pub const SKILL_FORMATS: [Self; 18] = [
         Self::AgentPlugins,
+        Self::AgentBundle,
         Self::ClaudeCode,
         Self::Codex,
         Self::Cursor,
@@ -38,32 +47,42 @@ impl PluginFormat {
         Self::Devin,
         Self::Hermes,
         Self::Kimi,
+        Self::Kiro,
         Self::Muse,
         Self::Gemini,
+        Self::Qwen,
         Self::Pi,
         Self::OpenCode,
+        Self::OpenCodeConfig,
         Self::SkillsOnly,
     ];
 
     pub(crate) fn entry_points(self) -> &'static [&'static str] {
         match self {
             Self::AgentPlugins => &["plugin.json", ".agents/plugins/marketplace.json"],
+            Self::AgentBundle => &["plugin.json"],
             Self::ClaudeCode => &[
                 ".claude-plugin/plugin.json",
                 ".claude-plugin/marketplace.json",
             ],
             Self::Codex => &[".codex-plugin/plugin.json"],
-            Self::Cursor => &[".cursor-plugin/plugin.json"],
+            Self::Cursor => &[
+                ".cursor-plugin/plugin.json",
+                ".cursor-plugin/marketplace.json",
+            ],
             Self::Antigravity => &[".antigravity-plugin/plugin.json"],
             Self::Copilot => &[".copilot-plugin/plugin.json"],
             Self::Devin => &[".devin-plugin/plugin.json"],
             Self::Hermes => &[".hermes-plugin/plugin.yaml", ".hermes-plugin/__init__.py"],
             Self::Kimi => &[".kimi-plugin/plugin.json"],
+            Self::Kiro => &["plugin.json", "dev.kiro/INSTRUCTIONS.md"],
             Self::Muse => &[".muse-plugin/plugin.json", ".muse-plugin/marketplace.json"],
             Self::Gemini => &["gemini-extension.json"],
+            Self::Qwen => &["qwen-extension.json"],
             Self::Pi => &["package.json", "index.js"],
             Self::OpenCode => &["package.json", "index.js", ".opencode/v1.js"],
-            Self::SkillsOnly => &[],
+            Self::OpenCodeConfig => &[".opencode/opencode.json"],
+            Self::SkillsOnly | Self::DirectSkills => &[],
             Self::PortableBinary => {
                 if cfg!(windows) {
                     &["bin/numera-comic-colorizer.exe"]
@@ -86,16 +105,22 @@ impl PluginFormat {
         match self {
             Self::Hermes => source.strip_prefix(".hermes-plugin/").unwrap_or(source),
             Self::Copilot => source.strip_prefix(".copilot-plugin/").unwrap_or(source),
+            Self::DirectSkills => source.strip_prefix("skills/").unwrap_or(source),
             _ => source,
         }
     }
 
-    pub(crate) fn source(self, destination: &str) -> &str {
-        self.entry_points()
-            .iter()
-            .copied()
-            .find(|path| self.destination(path) == destination)
-            .unwrap_or(destination)
+    pub(crate) fn source(self, destination: &str) -> Cow<'_, str> {
+        if self == Self::DirectSkills {
+            return Cow::Owned(format!("skills/{destination}"));
+        }
+        Cow::Borrowed(
+            self.entry_points()
+                .iter()
+                .copied()
+                .find(|path| self.destination(path) == destination)
+                .unwrap_or(destination),
+        )
     }
 }
 
@@ -167,6 +192,15 @@ impl InstallPlan {
     pub fn assets(&self) -> &[OwnedFileRecord] {
         &self.assets
     }
+}
+
+/// Proposed changes to owned files, relative to the selected destination.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct InstallPreview {
+    pub mode: InstallMode,
+    pub format: PluginFormat,
+    pub write: Vec<String>,
+    pub remove: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

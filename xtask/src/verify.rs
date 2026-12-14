@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) const MANIFESTS: [&str; 12] = [
+pub(crate) const MANIFESTS: [&str; 13] = [
     "plugin.json",
     ".claude-plugin/plugin.json",
     ".codex-plugin/plugin.json",
@@ -20,11 +20,20 @@ pub(crate) const MANIFESTS: [&str; 12] = [
     ".kimi-plugin/plugin.json",
     ".muse-plugin/plugin.json",
     "gemini-extension.json",
+    "qwen-extension.json",
     "package.json",
 ];
 const MUSE_MARKET: &str = ".muse-plugin/marketplace.json";
 pub(crate) const MARKET: &str = ".agents/plugins/marketplace.json";
 const CLAUDE_MARKET: &str = ".claude-plugin/marketplace.json";
+const CURSOR_MARKET: &str = ".cursor-plugin/marketplace.json";
+const OPEN_CODE_CONFIG: &str = ".opencode/opencode.json";
+const HOST_GUIDES: [&str; 4] = [
+    ".hermes-plugin/INSTALL.md",
+    ".opencode/INSTALL.md",
+    ".pi/extensions/INSTALL.md",
+    "dev.kiro/INSTRUCTIONS.md",
+];
 pub(crate) const INVENTORY: &str = "install/skill-files.txt";
 pub(crate) const LICENSE: &str = "GPL-3.0-or-later";
 pub(crate) const SKILL_FILES: [&str; 2] = [
@@ -76,11 +85,15 @@ pub(crate) fn inventory(root: &Path) -> Result<Vec<String>> {
         .chain([
             MARKET,
             CLAUDE_MARKET,
+            CURSOR_MARKET,
             MUSE_MARKET,
+            OPEN_CODE_CONFIG,
+            "install/PLUGIN.md",
             ".hermes-plugin/__init__.py",
             ".opencode/v1.js",
             "index.js",
         ])
+        .chain(HOST_GUIDES)
         .map(str::to_owned)
         .collect();
     for base in ["commands", "skills"] {
@@ -141,11 +154,17 @@ pub(crate) fn plugins(root: &Path) -> Result<()> {
     let version = workspace["workspace"]["package"]["version"]
         .as_str()
         .ok_or("missing workspace version")?;
+    let portable: Value = read_json(&local(root, "plugin.json")?)?;
+    let description = portable["description"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("missing portable plugin description")?;
     for file in MANIFESTS {
         let doc: Value = read_json(&root.join(file))?;
         if doc["name"] != "numera-comic-colorizer"
             || doc["version"] != version
             || doc["license"] != LICENSE
+            || doc["description"] != description
         {
             return Err(format!("plugin identity, version, or license mismatch: {file}").into());
         }
@@ -160,9 +179,14 @@ pub(crate) fn plugins(root: &Path) -> Result<()> {
             | ".cursor-plugin/plugin.json"
             | ".copilot-plugin/plugin.json"
             | ".kimi-plugin/plugin.json" => doc["skills"] == "./skills/",
-            ".antigravity-plugin/plugin.json"
-            | ".devin-plugin/plugin.json"
-            | "gemini-extension.json" => doc.get("skills").is_none(),
+            ".antigravity-plugin/plugin.json" => {
+                doc.get("skills").is_none()
+                    && doc.get("category").is_none()
+                    && doc["$schema"] == "https://antigravity.google/schemas/v1/plugin.json"
+            }
+            ".devin-plugin/plugin.json" | "gemini-extension.json" | "qwen-extension.json" => {
+                doc.get("skills").is_none()
+            }
             ".hermes-plugin/plugin.yaml" => local(root, ".hermes-plugin/__init__.py")?.is_file(),
             ".muse-plugin/plugin.json" => {
                 let entries = SKILL_FILES.map(|path| {
@@ -206,35 +230,44 @@ pub(crate) fn plugins(root: &Path) -> Result<()> {
     }
     if items.len() != 1
         || items[0]["name"] != "numera-comic-colorizer"
+        || items[0]["description"] != description
         || items[0]["source"]["source"] != "url"
         || items[0]["source"]["url"]
             != "https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill.git"
     {
         return Err("marketplace does not point at the canonical colorizer plugin".into());
     }
-    let market: Value = read_json(&local(root, CLAUDE_MARKET)?)?;
-    let plugin = market["plugins"]
-        .as_array()
-        .and_then(|items| items.first())
-        .ok_or("missing Claude Code marketplace plugin entry")?;
-    if market["$schema"] != "https://code.claude.com/schemas/marketplace.json"
-        || market["name"] != "numera-comic-colorizer-skill"
-        || plugin["name"] != "numera-comic-colorizer"
-        || plugin["source"] != "./"
-        || plugin["version"] != version
-    {
-        return Err(format!("invalid Claude Code marketplace manifest: {CLAUDE_MARKET}").into());
+    for name in [CLAUDE_MARKET, MUSE_MARKET, CURSOR_MARKET] {
+        let market: Value = read_json(&local(root, name)?)?;
+        let entries = market["plugins"]
+            .as_array()
+            .ok_or("missing marketplace entries")?;
+        if entries.len() != 1
+            || entries[0]["name"] != portable["name"]
+            || entries[0]["source"] != "./"
+            || entries[0]["version"] != version
+            || entries[0]["description"] != description
+            || market["name"] != "numera-comic-colorizer-skill"
+            || (name == CLAUDE_MARKET
+                && market["$schema"] != "https://code.claude.com/schemas/marketplace.json")
+            || (name != CLAUDE_MARKET && market["owner"]["name"] != "KiaroSama")
+        {
+            return Err(format!("invalid marketplace manifest: {name}").into());
+        }
     }
-    let market: Value = read_json(&local(root, MUSE_MARKET)?)?;
-    let entries = market["plugins"]
-        .as_array()
-        .ok_or("invalid Muse marketplace")?;
-    if entries.len() != 1
-        || entries[0]["name"] != "numera-comic-colorizer"
-        || entries[0]["source"] != "./"
-        || entries[0]["version"] != version
+    if read_json::<Value>(&local(root, OPEN_CODE_CONFIG)?)?
+        != json!({"$schema":"https://opencode.ai/config.json","skills":["./skills"]})
     {
-        return Err(format!("invalid Muse marketplace manifest: {MUSE_MARKET}").into());
+        return Err("OpenCode configuration must declare the local skills directory only".into());
+    }
+    for guide in HOST_GUIDES {
+        let text = fs::read_to_string(local(root, guide)?)?;
+        if !SKILL_FILES
+            .iter()
+            .all(|p| text.contains(p.split('/').nth(1).unwrap()))
+        {
+            return Err(format!("host instructions must identify both skills: {guide}").into());
+        }
     }
     for name in inventory(root)? {
         if name.ends_with("references/host-image-tools.md") {

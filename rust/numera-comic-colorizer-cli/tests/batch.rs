@@ -91,8 +91,24 @@ fn merge_rejects_noncanonical_partitions_even_when_receipts_hash_the_altered_pla
         json!([a, b, a]),
     ] {
         let mut changed = valid.clone();
+        let count = shards.as_array().unwrap().len();
         changed["plan"]["shards"] = shards;
+        for key in ["assignments", "shard_dependencies"] {
+            let initial = changed[key][0].clone();
+            changed[key].as_array_mut().unwrap().resize(count, initial);
+        }
         fs::write(dir.join(PLAN), changed.to_string()).unwrap();
+        // Bind every other record to the malformed plan so only the
+        // canonical partition check can reject the missing page up front.
+        let issued = json!({
+            "generation":changed["generation"],
+            "plan_sha256":Sha256Digest::from_file(dir.join(PLAN)).unwrap()
+        });
+        fs::write(
+            dir.join("book/work/batch-generation.json"),
+            issued.to_string(),
+        )
+        .unwrap();
         receipts(dir, &changed);
         reject(dir);
     }
@@ -149,6 +165,11 @@ fn clamped_plan_checks_current_inputs_and_has_a_clear_upgrade_path() {
         let before = fs::read(&file).unwrap();
         fs::write(&file, b"changed").unwrap();
         reject(dir);
+        assert!(
+            !run(dir, ["batch", "plan", "--project", "book"])
+                .status
+                .success()
+        );
         fs::write(&file, before).unwrap();
     }
     assert_eq!(
@@ -165,4 +186,199 @@ fn clamped_plan_checks_current_inputs_and_has_a_clear_upgrade_path() {
     let fresh = plan(dir);
     receipts(dir, &fresh);
     ok(dir, ["batch", "merge", "--project", "book"]);
+}
+
+#[test]
+fn restoring_an_older_plan_cannot_resurrect_its_receipts() {
+    let temp = imported(3);
+    let dir = temp.path();
+    let first = plan(dir);
+    let old = fs::read(dir.join(PLAN)).unwrap();
+    receipts(dir, &first);
+    ok(dir, ["batch", "merge", "--project", "book"]);
+    let second = plan(dir);
+    let current = fs::read(dir.join(PLAN)).unwrap();
+    fs::write(dir.join(PLAN), old).unwrap();
+    reject(dir);
+    // Even a different valid partition and matching new receipts need a new issue.
+    let mut swapped = second.clone();
+    swapped["plan"]["shards"] = json!([{"index":0,"first_page":0,"page_count":3}]);
+    fs::write(dir.join(PLAN), swapped.to_string()).unwrap();
+    receipts(dir, &swapped);
+    reject(dir);
+    fs::write(dir.join(PLAN), current).unwrap();
+    receipts(dir, &second);
+    ok(dir, ["batch", "merge", "--project", "book"]);
+    fs::write(dir.join(PLAN), json!({"generation": u64::MAX}).to_string()).unwrap();
+    let recovered = plan(dir);
+    assert!(recovered["generation"].as_u64() > second["generation"].as_u64());
+    reject(dir);
+    receipts(dir, &recovered);
+    ok(dir, ["batch", "merge", "--project", "book"]);
+}
+
+#[test]
+fn a_merged_generation_allows_identical_retries_but_no_late_reassignment() {
+    let temp = imported(3);
+    let dir = temp.path();
+    let first = plan(dir);
+    receipts(dir, &first);
+    let merge = || ok(dir, ["batch", "merge", "--project", "book"]);
+    let result = merge();
+    assert_eq!(merge(), result);
+    let replace = || {
+        let file = dir.join("book/work/parallel/shard-0.receipt.json");
+        let mut changed: Value = read(&file);
+        changed["assignment"]["worker_id"] = json!("replacement");
+        fs::write(file, changed.to_string()).unwrap();
+    };
+    replace();
+    reject(dir);
+    fs::remove_file(dir.join(MERGED)).unwrap();
+    reject(dir);
+    receipts(dir, &first);
+    assert_eq!(merge(), result);
+    let next = plan(dir);
+    receipts(dir, &next);
+    replace();
+    assert_eq!(merge()[0]["worker_id"], "replacement");
+}
+
+#[test]
+fn plan_pins_the_assigned_role_and_writer_before_publication() {
+    let temp = imported(3);
+    let dir = temp.path();
+    let initial = plan(dir);
+    receipts(dir, &initial);
+    let f = dir.join("book/work/parallel/shard-0.receipt.json");
+    let mut edited: Value = read(&f);
+    edited["assignment"]["role"] = json!("stage6_final_delivery");
+    edited["assignment"]["read_only"] = json!(false);
+    fs::write(&f, edited.to_string()).unwrap();
+    reject(dir);
+    let writer = json!({"worker_id":"coordinator","role":"stage6_final_delivery",
+        "canonical_writer":true,"read_only":false});
+    let reader = json!({"worker_id":"reader","role":"stage5a_adversarial_reviewer",
+        "canonical_writer":false,"read_only":true});
+    let args = [
+        "batch",
+        "plan",
+        "--project",
+        "book",
+        "--assignments",
+        "roles.json",
+    ];
+    let prev = fs::read(dir.join(PLAN)).unwrap();
+    for roles in [
+        json!([writer]),
+        json!([writer, writer]),
+        json!([reader, reader, reader]),
+    ] {
+        fs::write(dir.join("roles.json"), roles.to_string()).unwrap();
+        assert!(!run(dir, args).status.success());
+        assert_eq!(fs::read(dir.join(PLAN)).unwrap(), prev);
+    }
+    fs::write(dir.join("roles.json"), json!([writer, reader]).to_string()).unwrap();
+    let assigned = ok(dir, args);
+    receipts(dir, &assigned);
+    reject(dir);
+    let mut receipt: Value = read(&f);
+    for (k, v) in writer.as_object().unwrap() {
+        receipt["assignment"][k] = v.clone();
+    }
+    fs::write(&f, receipt.to_string()).unwrap();
+    let result = ok(dir, ["batch", "merge", "--project", "book"]);
+    assert_eq!(result[0]["worker_id"], "coordinator");
+    receipt["assignment"]["canonical_writer"] = json!(false);
+    fs::write(&f, receipt.to_string()).unwrap();
+    reject(dir);
+}
+
+#[test]
+fn plan_and_merge_require_live_palette_materials_and_render_inputs() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let example =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/character-correspondence");
+    let file = |name| example.join(name).to_str().unwrap().to_owned();
+    ok(dir, ["import", &file("page.png"), "--out", "book"]);
+    ok(dir, ["masks", "build", "--project", "book"]);
+    let work = dir.join("book/work");
+    fs::copy(example.join("sheet.png"), work.join("references/sheet.png")).unwrap();
+    ok(
+        dir,
+        [
+            "references",
+            "correspondence-prepare",
+            "--project",
+            "book",
+            "--sources",
+            &file("sources.json"),
+            "--page",
+            "p00001",
+        ],
+    );
+    ok(
+        dir,
+        [
+            "references",
+            "correspondence-import",
+            "--project",
+            "book",
+            "--proposal",
+            &file("result.json"),
+        ],
+    );
+    ok(dir, ["palette", "lock", "--project", "book"]);
+    ok(
+        dir,
+        [
+            "compose",
+            "--mode",
+            "region-flat",
+            "--project",
+            "book",
+            "--device",
+            "cpu",
+        ],
+    );
+    let p = plan(dir);
+    receipts(dir, &p);
+    let merge = || ok(dir, ["batch", "merge", "--project", "book"]);
+    merge();
+    let bank: Value = read(work.join("references/bank.json"));
+    let layer: Value = read(work.join("layers/p00001.json"));
+    let plan_bytes = fs::read(dir.join(PLAN)).unwrap();
+    for name in [
+        bank["records"][0]["local_relpath"].as_str().unwrap(),
+        layer["alpha_relpath"].as_str().unwrap(),
+        layer["field_relpath"].as_str().unwrap(),
+        "rendered/p00001.png",
+        "rendered/p00001.evidence.json",
+        "regions/p00001.json",
+        "masks/p00001.regions.json",
+        "style-lock.json",
+        "scene-context.json",
+        "color-bible.json",
+    ] {
+        let path = work.join(name);
+        let original = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        reject(dir);
+        assert!(
+            !run(dir, ["batch", "plan", "--project", "book"])
+                .status
+                .success()
+        );
+        fs::write(&path, b"changed").unwrap();
+        reject(dir);
+        assert!(
+            !run(dir, ["batch", "plan", "--project", "book"])
+                .status
+                .success()
+        );
+        assert_eq!(fs::read(dir.join(PLAN)).unwrap(), plan_bytes);
+        fs::write(&path, original).unwrap();
+        assert_eq!(merge()[0]["page_ids"], json!(["p00001"]));
+    }
 }

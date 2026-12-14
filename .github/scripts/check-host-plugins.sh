@@ -2,6 +2,30 @@
 # Exercise registration without starting a session or invoking an image provider.
 set -euo pipefail
 
+log() {
+    printf '%s [%s] %s\n' "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" "$1" "$2" >&2
+}
+trap 'status=$?; log ERROR "Plugin checks failed at line $LINENO (exit $status)."; exit "$status"' ERR
+log INFO "Checking the local host descriptors and both skill paths."
+for file in plugin.json .*-plugin/plugin.json .hermes-plugin/plugin.yaml gemini-extension.json qwen-extension.json package.json; do
+    jq -e --slurpfile base plugin.json '
+        [.name,.version,.license,.description] == ($base[0] | [.name,.version,.license,.description])
+    ' "$file" >/dev/null
+done
+for file in .claude-plugin/marketplace.json .cursor-plugin/marketplace.json .muse-plugin/marketplace.json; do
+    jq -e --slurpfile base plugin.json '
+        (.plugins | length) == 1 and .plugins[0].source == "./" and
+        (.plugins[0] | [.name,.version,.description]) == ($base[0] | [.name,.version,.description])
+    ' "$file" >/dev/null
+done
+jq -e 'has("category") == false and .["$schema"] == "https://antigravity.google/schemas/v1/plugin.json"' .antigravity-plugin/plugin.json >/dev/null
+jq -e '. == {"$schema":"https://opencode.ai/config.json","skills":["./skills"]}' .opencode/opencode.json >/dev/null
+for file in .hermes-plugin/INSTALL.md .pi/extensions/INSTALL.md .opencode/INSTALL.md dev.kiro/INSTRUCTIONS.md; do
+    grep -Fq '`numera-comic-colorizer`' "$file"
+    grep -Fq '`numera-comic-colorizer-character-sheets`' "$file"
+done
+log DEBUG "Exercising Hermes registration and the OpenCode entry points."
+
 python3 -IB - <<'PY'
 import json
 import runpy
@@ -82,3 +106,4 @@ for (const record of seen) {
   assert(record.content.trim().length > 0 && source.endsWith(record.content));
 }
 JS
+log INFO "Plugin checks passed."

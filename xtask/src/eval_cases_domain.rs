@@ -3,12 +3,14 @@ use colorizer_ir::*;
 use image::{DynamicImage, Rgb, RgbImage};
 use std::{collections::BTreeMap, fs};
 
+mod batch;
+
 pub(super) fn run(case: u32) -> Option<Result<String>> {
     Some(match case {
         3..=6 | 8 => palette(case),
         10..=12 => protection(case),
         28 => recovery(),
-        29 => stale_assignment(),
+        29 => batch::exercise(),
         38 => coverage(),
         _ => return None,
     })
@@ -217,30 +219,6 @@ fn protection(case: u32) -> Result<String> {
             11 => "Synthetic stacked marks are protected without coloring adjacent art.",
             _ => "A synthetic panel border is protected without excluding adjacent artwork.",
         },
-    )
-}
-
-fn stale_assignment() -> Result<String> {
-    let p = project()?;
-    let row = AssignmentReceipt {
-        project_id: p.project_id.clone(),
-        project_revision: p.revision,
-        worker_id: "worker".into(),
-        generation: 2,
-        role: StageRole::Stage5aAdversarialReviewer,
-        canonical_writer: false,
-        read_only: true,
-        nested: false,
-        approves_own_work: false,
-        page_ids: vec![],
-        dependencies: [("palette".into(), Sha256Digest::from_bytes(b"palette-v1"))]
-            .into_iter()
-            .collect(),
-    };
-    check(
-        validate_assignments(&p, std::slice::from_ref(&row), 2, "coordinator").is_ok()
-            && validate_assignments(&p, std::slice::from_ref(&row), 3, "coordinator").is_err(),
-        "A current palette-bound assignment validates; an old generation fails.",
     )
 }
 

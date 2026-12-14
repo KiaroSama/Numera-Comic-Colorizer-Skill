@@ -149,6 +149,18 @@ pub fn build_render_evidence(
     })
 }
 
+/// Check a rendered page's dependencies and author after the caller verifies
+/// the source digests. Return the decoded masks for checking the workspace census.
+pub fn verify_render_evidence(
+    project: &Project,
+    root: &WorkRoot,
+    page: &Page,
+) -> ColorizerResult<(RenderEvidence, MaskBuffers, RegionEvidence)> {
+    let inputs = EditInputs::load(project, root, page)?;
+    let author = inputs.author(project, root, page)?;
+    Ok((author, inputs.masks, inputs.regions))
+}
+
 pub(crate) struct EditInputs {
     mode: ColorMode,
     pub masks: MaskBuffers,

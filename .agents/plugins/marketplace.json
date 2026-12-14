@@ -7,7 +7,7 @@
   "plugins": [
     {
       "name": "numera-comic-colorizer",
-      "description": "Colorize manga, manhwa, manhua, and comics with a source-preserving Rust toolkit. Review six-view cast sheets before coloring, then verify the rendered pages before export.",
+      "description": "Color manga, manhwa, manhua, and comics without changing the original ink or lettering. Approve six-view character sheets, check each page, and export PNG, CBZ, or PDF.",
       "source": {
         "source": "url",
         "url": "https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill.git"

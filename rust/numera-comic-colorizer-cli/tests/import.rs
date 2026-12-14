@@ -1,8 +1,9 @@
 mod support;
 
-use std::fs;
+use std::{fs, path::Path};
 
-use colorizer_ir::{PageClassification, Project, Sha256Digest};
+use colorizer_io::{ImportOptions, InputSpec, import_project};
+use colorizer_ir::{PageClassification, Project, Sha256Digest, WorkRoot};
 use image::{Rgb, RgbImage};
 use support::{chapter, ok, read};
 
@@ -25,6 +26,80 @@ fn import_persists_explicit_right_to_left_direction() {
     );
     let project: Project = read(temp.path().join("story/work/project.json"));
     assert_eq!(project.reading_direction.as_deref(), Some("right-to-left"));
+}
+
+#[test]
+fn first_published_import_keeps_mixed_pages_editable_after_retry() {
+    let (temp, input) = chapter().unwrap();
+    let cwd = temp.path();
+    RgbImage::from_fn(64, 64, |x, _| {
+        if x < 16 {
+            Rgb([255, 0, 0])
+        } else {
+            Rgb([127; 3])
+        }
+    })
+    .save(input.join("1.png"))
+    .unwrap();
+    RgbImage::from_pixel(64, 64, Rgb([130, 124, 124]))
+        .save(input.join("2.png"))
+        .unwrap();
+    let source = input.to_str().unwrap();
+    let normal = ok(cwd, ["import", source, "--out", "Complete"]);
+
+    // Stop at the library's first commit and recreate the state before cleanup.
+    let root = WorkRoot::create(cwd.join("Book")).unwrap();
+    let first = import_project(
+        &InputSpec::Folder(input.clone()),
+        &ImportOptions::default(),
+        &root,
+    )
+    .unwrap();
+    assert_eq!(first.pages[0].classification, PageClassification::Mixed);
+    assert_eq!(first.pages[0].color_pixel_ratio, 0.25);
+    assert_eq!(
+        first.pages[1].classification,
+        PageClassification::Monochrome
+    );
+    assert_eq!(first.pages[1].color_pixel_ratio, 0.0);
+    assert_eq!(normal["pages"], serde_json::to_value(&first.pages).unwrap());
+    assert_eq!(normal["revision"], first.revision);
+    let work = root.path();
+    let marker = work.join(".import.state.json");
+    fs::write(&marker, br#"{"version":1,"stage":".import.stage"}"#).unwrap();
+    let stage = work.join(".import.stage");
+    fs::create_dir_all(stage.join("source")).unwrap();
+    let page = first.pages[0].canonical_relpath.as_str();
+    fs::hard_link(work.join(page), stage.join(page)).unwrap();
+    let retry = support::run(cwd, ["import", source, "--out", "Book"]);
+    assert!(!retry.status.success());
+    let error: serde_json::Value = serde_json::from_slice(&retry.stdout).unwrap();
+    assert_eq!(error["code"], "CONFLICT");
+    assert!(!marker.exists() && !stage.exists());
+    let resumed = ok(cwd, ["resume", "--project", "Book"]);
+    assert_eq!(resumed["project"], serde_json::to_value(&first).unwrap());
+
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/character-correspondence");
+    fs::copy(fixture.join("sheet.png"), work.join("references/sheet.png")).unwrap();
+    ok(
+        cwd,
+        ["masks", "build", "--project", "Book", "--page", "p00001"],
+    );
+    let packet = ok(
+        cwd,
+        [
+            "references",
+            "correspondence-prepare",
+            "--project",
+            "Book",
+            "--sources",
+            fixture.join("sources.json").to_str().unwrap(),
+            "--page",
+            "p00001",
+        ],
+    );
+    assert_eq!(packet["batch_count"], 1);
 }
 
 #[test]

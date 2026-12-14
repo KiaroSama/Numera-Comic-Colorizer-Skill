@@ -4,13 +4,15 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::inventory::{
-    SKILL_FILES, asset_path, checked, current_digest, digest, digest_file, inventory, metadata,
-    normalize_root, read_metadata, unique_paths, valid_digest,
+    REQUIRED_COMMANDS, SKILL_FILES, asset_path, check_metadata_size, checked, current_digest,
+    digest, digest_file, inventory, metadata, normalize_root, read_metadata, unique_paths,
+    valid_digest,
 };
 use crate::transaction::{Journal, Swap, Transaction, lock, recover};
 use crate::{
-    InstallConflict, InstallError, InstallMode, InstallPlan, InstallReceipt, InstallResult,
-    OWNERSHIP_MANIFEST, OWNERSHIP_MARKER, OwnedFileRecord, OwnershipManifest, PluginFormat,
+    InstallConflict, InstallError, InstallMode, InstallPlan, InstallPreview, InstallReceipt,
+    InstallResult, OWNERSHIP_MANIFEST, OWNERSHIP_MARKER, OwnedFileRecord, OwnershipManifest,
+    PluginFormat,
 };
 
 pub fn default_install_path(user_path: Option<&Path>) -> PathBuf {
@@ -55,6 +57,30 @@ fn plan_with_lock(
     allow_overwrite_modified: bool,
     lock_target: impl FnOnce(&Path) -> InstallResult<File>,
 ) -> InstallResult<InstallPlan> {
+    let mut plan = collect_inputs(
+        source_root,
+        target_root,
+        format,
+        mode,
+        assets,
+        allow_overwrite_modified,
+    )?;
+    let _lock = lock_target(&plan.target_root)?;
+    recover(&plan.target_root)?;
+    let previous = manifest(&plan.target_root)?;
+    plan.previous_manifest_sha256 = previous.as_ref().map(|(hash, _)| hash.clone());
+    inspect(&plan, previous.as_ref().map(|(_, manifest)| manifest))?;
+    Ok(plan)
+}
+
+fn collect_inputs(
+    source_root: &Path,
+    target_root: &Path,
+    format: PluginFormat,
+    mode: InstallMode,
+    assets: Option<&[String]>,
+    allow_overwrite_modified: bool,
+) -> InstallResult<InstallPlan> {
     let target_root = normalize_root(target_root)?;
     let source_root = if mode == InstallMode::Uninstall {
         None
@@ -73,10 +99,7 @@ fn plan_with_lock(
     } else {
         Vec::new()
     };
-    let _lock = lock_target(&target_root)?;
-    recover(&target_root)?;
-    let previous = manifest(&target_root)?;
-    let plan = InstallPlan {
+    Ok(InstallPlan {
         source_root,
         bundled,
         target_root,
@@ -84,10 +107,65 @@ fn plan_with_lock(
         format,
         assets,
         allow_overwrite_modified,
-        previous_manifest_sha256: previous.as_ref().map(|(hash, _)| hash.clone()),
+        previous_manifest_sha256: None,
+    })
+}
+
+/// Inspect without creating a lock, changing the target or recovering old work.
+/// This is an advisory snapshot. Applying changes always takes a new locked plan.
+pub fn preview_install(
+    source_root: &Path,
+    target_root: &Path,
+    format: Option<PluginFormat>,
+    mode: InstallMode,
+    allow_overwrite_modified: bool,
+) -> InstallResult<InstallPreview> {
+    let root = normalize_root(target_root)?;
+    let ensure_idle = || {
+        if metadata(&root.join(crate::types::TRANSACTION_DIR))?.is_some() {
+            return Err(InstallError::Invalid(
+                "pending transaction requires recovery before preview",
+            ));
+        }
+        Ok(())
     };
-    inspect(&plan, previous.as_ref().map(|(_, manifest)| manifest))?;
-    Ok(plan)
+    ensure_idle()?;
+    let prior = manifest(&root)?;
+    let previous = prior.as_ref().map(|(_, item)| item);
+    let format = if mode == InstallMode::Uninstall {
+        let old = previous.ok_or(InstallError::Invalid(
+            "target has no installation to uninstall",
+        ))?;
+        format.unwrap_or(old.format)
+    } else {
+        format.ok_or(InstallError::Invalid("missing plugin format"))?
+    };
+    let plan = collect_inputs(
+        source_root,
+        &root,
+        format,
+        mode,
+        None,
+        allow_overwrite_modified,
+    )?;
+    let mut preview = InstallPreview {
+        mode,
+        format,
+        write: vec![],
+        remove: vec![],
+    };
+    for swap in inspect(&plan, previous)? {
+        if swap.after.is_some() {
+            preview.write.push(swap.relpath);
+        } else {
+            preview.remove.push(swap.relpath);
+        }
+    }
+    ensure_idle()?;
+    if manifest(&root)? != prior {
+        return Err(InstallError::Changed(root.join(OWNERSHIP_MANIFEST)));
+    }
+    Ok(preview)
 }
 
 /// Recover pending changes before reading the installed format; no source bundle is needed.
@@ -177,13 +255,15 @@ fn apply(
     let manifest_bytes = if mode == InstallMode::Uninstall {
         None
     } else {
-        Some(serde_json::to_vec_pretty(&OwnershipManifest {
+        let bytes = serde_json::to_vec_pretty(&OwnershipManifest {
             schema_version: 1,
             ownership: OWNERSHIP_MARKER.to_owned(),
             format: plan.format,
             files: plan.assets.clone(),
             created_dirs,
-        })?)
+        })?;
+        check_metadata_size(bytes.len() as u64)?;
+        Some(bytes)
     };
     let next_hash = manifest_bytes.as_deref().map(digest);
     let receipt = InstallReceipt {
@@ -218,6 +298,7 @@ fn apply(
         root,
         Journal {
             ownership: OWNERSHIP_MARKER.into(),
+            linked_staging: true,
             swaps,
             create_dirs,
             retire_dirs,
@@ -300,10 +381,17 @@ fn inspect(plan: &InstallPlan, previous: Option<&OwnershipManifest>) -> InstallR
         && plan.mode == InstallMode::Update
         && SKILL_FILES
             .iter()
+            .chain(plan.format.entry_points())
+            .chain(
+                REQUIRED_COMMANDS
+                    .iter()
+                    .filter(|_| plan.format.includes_commands()),
+            )
+            .map(|name| plan.format.destination(name))
             .any(|name| old_files.contains_key(name) && !new_files.contains_key(name))
     {
         return Err(InstallError::Invalid(
-            "the update would remove an installed skill",
+            "the update would remove a required skill, command or host entry point",
         ));
     }
     let paths: BTreeSet<_> = old_files.keys().chain(new_files.keys()).copied().collect();
@@ -411,10 +499,10 @@ fn stage(
             let path_in_bundle = if plan.bundled {
                 plan.format.source(&swap.relpath)
             } else {
-                swap.relpath.as_str()
+                std::borrow::Cow::Borrowed(swap.relpath.as_str())
             };
-            let source = checked(source, path_in_bundle, false)?
-                .ok_or_else(|| InstallError::Changed(source.join(path_in_bundle)))?;
+            let source = checked(source, &path_in_bundle, false)?
+                .ok_or_else(|| InstallError::Changed(source.join(path_in_bundle.as_ref())))?;
             let mut source = File::open(source)?;
             let mut file = File::create_new(&path)?;
             std::io::copy(&mut source, &mut file)?;

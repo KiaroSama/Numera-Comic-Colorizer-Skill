@@ -1,0 +1,14 @@
+{
+  "name": "numera-comic-colorizer-skill",
+  "owner": {
+    "name": "KiaroSama"
+  },
+  "plugins": [
+    {
+      "name": "numera-comic-colorizer",
+      "source": "./",
+      "description": "Color manga, manhwa, manhua, and comics without changing the original ink or lettering. Approve six-view character sheets, check each page, and export PNG, CBZ, or PDF.",
+      "version": "1.2.3"
+    }
+  ]
+}

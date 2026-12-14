@@ -28,7 +28,7 @@ jobs:
           for path in .ai/memory.md .cargo/config.toml .signing-private/publisher.pfx bin/numera-comic-colorizer work/project.json; do
             git check-ignore --quiet "$path"
           done
-      - name: Check both host entry points and keep the Rust runtime isolated
+      - name: Check plugin layouts and local registration and keep the Rust runtime isolated
         shell: bash
         run: |
           set -euo pipefail
@@ -66,6 +66,34 @@ jobs:
           cargo run --locked -p xtask -- verify
           cargo run --locked -p xtask -- dependency-report >/dev/null
           cargo run --locked -p xtask -- licenses >/dev/null
+      - name: Check dependency resolution without changing the lockfile
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo update --dry-run
+          git diff --exit-code -- Cargo.lock
+      - name: Verify standalone plugin ZIP layouts
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          for flavor in plugin-portable plugin-antigravity; do
+            cargo run --locked -p xtask -- package --target "$flavor" --source-sha "$GITHUB_SHA" --out-dir "$scratch"
+          done
+          (
+            cd "$scratch"
+            sha256sum --check ./*.zip.sha256
+            unzip -q *-plugin-portable.zip -d portable
+            unzip -q *-plugin-antigravity.zip -d strict
+          )
+          cmp "$scratch/strict/plugin.json" .antigravity-plugin/plugin.json
+          cmp "$scratch/portable/plugin.json" plugin.json
+          diff -r "$scratch/strict/skills" skills
+          diff -r "$scratch/portable/skills" skills
+          test ! -e "$scratch/strict/.agents"
+          test ! -e "$scratch/portable/bin"
+          (cd "$scratch/portable" && bash "$GITHUB_WORKSPACE/.github/scripts/check-host-plugins.sh")
 
   lint_and_docs:
     name: Format, Clippy & Rustdoc
@@ -88,13 +116,13 @@ jobs:
       - name: Lint workspace with warnings denied
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         shell: bash
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: Build workspace documentation with warnings denied
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         env:
           RUSTDOCFLAGS: "-D warnings"
         shell: bash
-        run: cargo doc --workspace --no-deps --locked
+        run: cargo doc --workspace --all-features --no-deps --locked
       - name: Verify the source-conditioned projection port
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         shell: bash
@@ -174,7 +202,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for f in plugin.json .*-plugin/plugin.json .*-plugin/marketplace.json .hermes-plugin/plugin.yaml gemini-extension.json package.json .agents/plugins/marketplace.json config/qa-policy.json docs/signing/publisher.json tests/fixtures/manifest.json schemas/*.schema.json; do
+          for f in plugin.json .*-plugin/plugin.json .*-plugin/marketplace.json .hermes-plugin/plugin.yaml gemini-extension.json qwen-extension.json .opencode/opencode.json package.json .agents/plugins/marketplace.json config/qa-policy.json docs/signing/publisher.json tests/fixtures/manifest.json schemas/*.schema.json; do
             jq empty "$f"
           done
           jq -e '(.defects | length) == 15 and (.thresholds.max_protected_changed_pixels.value == 0)' config/qa-policy.json >/dev/null
@@ -230,7 +258,7 @@ jobs:
       - name: Lint workspace
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         shell: bash
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: Test workspace
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         env:
@@ -243,6 +271,10 @@ jobs:
             export RUST_TEST_THREADS=1
           fi
           cargo test --workspace --all-targets --all-features --locked --target "$MATRIX_TARGET" --no-fail-fast
+      - name: Run both CPU timing entry points
+        if: ${{ !cancelled() && matrix.platform == 'linux-x64' && steps.toolchain.outcome == 'success' }}
+        shell: bash
+        run: cargo test --locked -p colorizer-gpu --target x86_64-unknown-linux-gnu --test pipeline --bench pipeline -- --ignored --nocapture
       - name: Test workspace documentation
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         env:

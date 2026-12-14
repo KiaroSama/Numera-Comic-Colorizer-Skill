@@ -172,16 +172,16 @@ fn execute(command: Command) -> ColorizerResult<Value> {
         }
         Command::Install {
             source,
-            target,
+            destination,
             format,
             overwrite_modified,
-        } => cmd_install::run(&source, &target, format, false, overwrite_modified),
+        } => cmd_install::run(&source, destination, format, false, overwrite_modified),
         Command::Update {
             source,
-            target,
+            destination,
             format,
             overwrite_modified,
-        } => cmd_install::run(&source, &target, format, true, overwrite_modified),
-        Command::Uninstall { target } => cmd_install::uninstall(&target),
+        } => cmd_install::run(&source, destination, format, true, overwrite_modified),
+        Command::Uninstall { destination } => cmd_install::uninstall(destination),
     }
 }

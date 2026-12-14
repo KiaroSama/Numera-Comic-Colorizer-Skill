@@ -120,13 +120,7 @@ pub(crate) fn import(
     if let Some(v) = max_pixels {
         options.max_pixels_per_page = v;
     }
-    let mut p = import_project(&input, &options, &root)?;
-    for page in &mut p.pages {
-        let (class, evidence) = colorizer_vision::classify_page_image(&source(&root, page)?);
-        page.classification = class;
-        page.color_pixel_ratio = evidence.color_pixel_ratio;
-    }
-    value(commit_project(&root, &p)?)
+    value(import_project(&input, &options, &root)?)
 }
 
 pub(crate) fn references(action: References) -> ColorizerResult<Value> {
