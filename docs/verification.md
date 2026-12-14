@@ -1,5 +1,19 @@
 # Verification
 
+## Dependency refresh after 1.2.3
+
+The 2026-12-14 review updates three resolved packages without adding dependencies or changing their enabled features:
+
+| Package | Previous | Updated | Upstream changes |
+| --- | --- | --- | --- |
+| `pdf-writer` | 0.15.0 | 0.16.0 | [Release notes](https://github.com/typst/pdf-writer/releases/tag/v0.16.0). The moved `ChoiceOptions` API is unused here. Its Rust 1.88 minimum is below the pinned toolchain. |
+| `pic-scale` | 0.7.16 | 0.7.17 | [Release notes](https://github.com/awxkee/pic-scale/releases/tag/0.7.17). Used by `hayro` when rasterizing PDFs. |
+| `pxfm` | 0.2.1 | 0.2.2 | [Release notes](https://github.com/awxkee/pxfm/releases/tag/0.2.2). Used by `pic-scale` and the `moxcms` image color conversion path. |
+
+The 96 targeted tests in `colorizer-io`, `colorizer-vision` and `colorcore-rs` pass with the updated lockfile. They cover crop and rotation geometry, physical page size, alpha and 16-bit samples, ICC profiles, source preservation and export quality. Retain those checks on all four native targets when changing these dependencies. The four normal dependency graphs still exclude the banned crates. `cargo audit --deny warnings` and `cargo deny --locked check` pass, and `cargo update --dry-run` reports no further compatible updates. The exact `rars` 0.13.1 constraint remains necessary because 0.13.4 still requires `chrono` on Windows.
+
+The SARIF uploader is pinned to [CodeQL Action 4.39.7](https://github.com/github/codeql-action/releases/tag/v4.39.7), commit `536ab0cf61cdc964bbc218ac93b5274e7c297b2c`. GitHub's [advisory](https://github.com/github/codeql-action/security/advisories/GHSA-r4rr-x8p7-qv2x) concerns credentials passed to `init`. This repository's tracked workflow uses `upload-sarif`, so the update does not establish that credentials were exposed here. Verify the Semgrep upload and the primary CI matrix on the published commit.
+
 ## Recovery and release checks in 1.2.3
 
 | Scenario | Expected result |
@@ -228,13 +242,13 @@ The integrated workspace run on Windows 11 x64 with Rust `1.100.1` (`2026-11-28`
 | `numera-comic-colorizer-cli` | 16/16 | 5 unit tests plus 11 binary integration tests across `import --reading-direction`, durable search and repair round receipts (`references ingest --record-search-round` and `qa repair`/`qa check`), workflow, export quality tiers, resume, A22, A35, A36, and A37 |
 | `xtask` | 6/6 | Separated local-export vs source-bound host-original ingestion checks in `evaluate` (preventing zero-job offline A22 promotion), tag-bound release workflow checks, package version and source-SHA provenance tests, target mapping, and workspace verification |
 
-The current repository has 13 Draft 2020-12 JSON schemas, 15 QA defect codes, 12 host manifests and three marketplace indexes. `xtask verify` checks each index against the workspace version and scans the inventory for forbidden identifiers.
+The current repository has 13 Draft 2020-12 JSON schemas, 15 QA defect codes, 13 host manifests and four marketplace indexes. `xtask verify` checks each index against the workspace version and scans the inventory for forbidden identifiers.
 
 The GPU parity fixture used an 8 KiB tile budget. CPU and GPU preserved protected samples exactly in RGBA8 and RGBA16. Editable samples differed by at most one least-significant bit. See [performance](performance.md) for the separate debug timing run.
 
 ## GitHub Actions CI and security workflows
 
-[The Semgrep workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/semgrep.yml) pins `semgrep/semgrep:1.189.0@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40`. The digest identifies the multi-architecture OCI manifest index published for that tag (verified against Docker Hub on 2026-12-03).
+[The Semgrep workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/semgrep.yml) pins `semgrep/semgrep:1.189.0@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40`. The digest identifies the multi-architecture OCI manifest index published for that tag (verified against Docker Hub on 2026-12-14).
 
 To refresh the pin, query the [Docker Hub tag metadata](https://hub.docker.com/v2/repositories/semgrep/semgrep/tags/1.189.0) for the intended version. Use the top-level index digest, not an individual platform digest. Update the tag and digest together, then confirm that Semgrep CI, including SARIF upload, passes on the updated commit.
 
