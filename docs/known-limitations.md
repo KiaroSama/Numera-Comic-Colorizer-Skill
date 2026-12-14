@@ -70,4 +70,4 @@ Completed search and repair receipts survive resume. The limits are three search
 
 ## Release and diagnostics
 
-The protected signing workflow binds archives to the release tag's commit. It publishes only Windows and Linux x64 and arm64 packages. The README is English only. CLI run diagnostics show UTC timestamps in the console and project logs.
+The protected signing workflow binds archives to the release tag's commit. Four packages include a CLI for Windows or Linux on x64 or arm64. The two plugin-only ZIPs require a separate platform package to run commands. The README is English only. CLI run diagnostics show UTC timestamps in the console and project logs.

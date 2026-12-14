@@ -583,13 +583,25 @@ fn later_host_intents_do_not_invalidate_a_reviewed_original() {
         .unwrap();
         assert_ne!(later_job.render_job_id, ex.job.render_job_id);
 
+        // On the same page the other tool must already be in flight when
+        // the original receives approval. Other pages can still start later.
+        let start = || begin_attempt(&ex.root, &later_job.render_job_id, &tool_b);
+        if same_page {
+            start().unwrap();
+        }
         let rev = project.revision + 1;
         let page = &mut project.pages[0];
         page.layer_rev = Some(rev);
         page.rendered_rev = Some(rev);
         page.review_rev = Some(rev);
         let project = commit_project(&ex.root, &project).unwrap();
-        begin_attempt(&ex.root, &later_job.render_job_id, &tool_b).unwrap();
+        if same_page {
+            assert!(
+                matches!(start(), Err(ColorizerError::Conflict(reason)) if reason.contains("current review"))
+            );
+        } else {
+            start().unwrap();
+        }
         assert_eq!(
             read::<HostCapabilities>(ex.root.path(), "host-capabilities.json"),
             tool_b

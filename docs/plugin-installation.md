@@ -1,6 +1,6 @@
 # Install both skills
 
-Use one installation method per host. The main skill runs the chapter workflow. The character-sheets skill prepares references for approval. Both use the same [signed CLI](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/releases/latest). Verify the archive, extract it and make its `bin` directory available to your host. The plugin never downloads a runtime or submits artwork on startup.
+Use one installation method per host. The main skill runs the chapter workflow. The character-sheets skill prepares references for approval. Both use the same [signed CLI](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/releases/latest). Verify the archive, extract it and make its `bin` directory available to your host. The plugin never downloads a runtime or submits artwork on startup. For an offline version check, compare `metadata.version` in both `SKILL.md` files with `numera-comic-colorizer --version`. All three should match.
 
 ## Pick a package
 
@@ -58,15 +58,15 @@ Run the commands from the extracted archive or a clean checkout when a command u
 | Cursor | Import the repository marketplace in `.cursor-plugin/marketplace.json` or open the directory containing `.cursor-plugin/plugin.json`. |
 | Antigravity | Use the dedicated ZIP above. The `antigravity` installer format retains the hidden manifest for clients that read it. |
 | Devin CLI | `devin plugins install KiaroSama/Numera-Comic-Colorizer-Skill` |
-| Factory Droid | `droid plugin marketplace add https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill` then `droid plugin install numera-comic-colorizer@numera-comic-colorizer-skill` |
+| Factory Droid | Run `droid plugin marketplace add https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill` and `droid plugin marketplace list`. Use the value in the `MARKETPLACE` column in `droid plugin install numera-comic-colorizer@<marketplace> --scope user`. A local directory can have a different display name. |
 | Gemini CLI | `gemini extensions install https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill` |
 | Grok Build | Use the local plugin directory with the root `plugin.json` or add the Claude-compatible marketplace in clients supporting it. |
-| Kiro | Open the portable directory as a Power. Read `dev.kiro/INSTRUCTIONS.md` and confirm that both skills are available. |
-| OpenClaw | Load the root `plugin.json` in versions that accept Agent Plugins, or install the skills into the workspace with `--client openclaw`. |
+| Kiro | Import the portable directory as an [Agent Plugins Power](https://kiro.dev/docs/powers/create/). Kiro reads `plugin.json` and `dev.kiro/INSTRUCTIONS.md`. For a skills-only setup use `--client kiro --project <path>`. |
+| OpenClaw | Install the reviewed local bundle with `openclaw plugins install /absolute/path/to/plugin`. Inspect the requested permissions before confirming. Check `openclaw plugins inspect numera-comic-colorizer` and `openclaw skills list`. For workspace-only skills, use `--client openclaw`. |
 | Kimi Code | Load the directory containing `.kimi-plugin/plugin.json` or use the skills directory below. |
 | Muse | `muse plugins install ./` then `muse plugins approve numera-comic-colorizer` |
 | Pi | Run `pi install /absolute/path/to/plugin` on the portable directory. Pi reads `pi.skills` in the private `package.json`. |
-| Qwen Code | Run `qwen extensions install https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill` and check `qwen extensions list`. Qwen reads `qwen-extension.json`. |
+| Qwen Code | Run `qwen extensions install https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill` and check `qwen extensions list`. Qwen can load the full bundle as Agent Plugins. To use `qwen-extension.json` alone, run `qwen extensions link /absolute/path/to/qwen-target` on a `--format qwen` installation. |
 
 ### OpenCode
 
@@ -124,7 +124,10 @@ Use `portable-binary` only with a platform source and its own target. It install
 
 Add `--preview --json` to install, update or uninstall to see relative paths in `write` and `remove`. Preview refuses a pending transaction and leaves it alone. A regular operation checks the target again and handles recovery under its lock. Back up edits before using `--overwrite-modified`. Unowned files at a required path block installation.
 
-Choose a target that supports hard links, such as NTFS on Windows. Install, update and removal check link support before moving any existing files. The installer retains a staged link until it commits or rolls back. If interrupted recovery reports a changed file, move the conflicting file to a separate location and retry with the same target. Leave the transaction directory and backups in place.
+Choose a target that supports hard links, such as NTFS on Windows. Install, update and removal check link support before moving any existing files. The installer retains a staged link until it commits or rolls back. If recovery stops, close the host and back up the installation, including hidden files, before retrying. Keep the transaction directory, backups and journal intact. Check the marker in `.numera-comic-colorizer-transaction/`.
+
+- **Pending rollback**. If a separate file occupies a path reserved for the update, move that file outside the installation and retry with the same target. Keep your copy until you have compared it with the restored file.
+- **Committed update**. If `committed.json` exists, cleanup must preserve the published version. Copy your edits outside the installation. Check the affected entry's `after` digest against the original signed package. If the target and its staged name still refer to the same file, restore the verified bytes in place, keeping the hard link intact. A replacement by rename breaks that link. If the stage is already gone, restore the target to the recorded digest before retrying. If you cannot confirm the digest or the link was broken, keep the old installation and its journal untouched and install into a fresh directory. Reapply your saved edits only after verification.
 
 Older installers moved staged files into place. A legacy update can restore a matching backup when the destination has the recorded new digest and the stage is absent. An interrupted first install lacks that backup, so if no link remains, preserve the file separately before retrying.
 

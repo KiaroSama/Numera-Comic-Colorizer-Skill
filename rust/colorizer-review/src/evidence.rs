@@ -569,13 +569,13 @@ impl EditInputs {
                 matches.insert((candidate.render_job_id, candidate.attempt_id), job);
             }
         }
-        if matches.len() != 1 {
-            return Err(invalid(
+        let mut unique = matches.into_iter();
+        match (unique.next(), unique.next()) {
+            (Some(((_, attempt_id), job)), None) => Ok((job, attempt_id)),
+            _ => Err(invalid(
                 "legacy render requires one unambiguous host original receipt; recompose the page",
-            ));
+            )),
         }
-        let ((_, attempt_id), job) = matches.into_iter().next().expect("one checked match");
-        Ok((job, attempt_id))
     }
 }
 

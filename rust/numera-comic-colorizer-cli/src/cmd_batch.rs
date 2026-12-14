@@ -210,17 +210,23 @@ fn dependencies(
     project: &Project,
     plan: &BatchPlan,
 ) -> ColorizerResult<Vec<DependencyHashes>> {
+    let bank: ReferenceBankFile =
+        optional(&path(root, "references/bank.json")?)?.unwrap_or_default();
     if project.color_bible_rev.is_some() {
         let bible: ColorBible = read(&path(root, crate::cmd_palette::PALETTE)?)?;
-        let bank: ReferenceBankFile =
-            optional(&path(root, "references/bank.json")?)?.unwrap_or_default();
         bible.validate_locked_revision(project.color_bible_rev)?;
         validate_palette_evidence(project, &bible, &bank)?;
-        crate::cmd_palette::verify_reference_files(root, &bible, &bank)?;
         if let Some(cast) = colorizer_ir::cast::approved_cast(root, project)? {
             cast.validate_palette(&bible)?;
         }
     }
+    // A worker may also use an approved sheet that no swatch cites yet.
+    crate::cmd_palette::verify_reference_records(
+        root,
+        bank.records
+            .iter()
+            .filter(|record| record.status == ReviewStatus::Approved),
+    )?;
     if let Some(rev) = project.style_lock_rev {
         let style: StyleLock = read(&path(root, "style-lock.json")?)?;
         style.validate()?;
@@ -278,13 +284,12 @@ fn page_digest(root: &WorkRoot, project: &Project, page: &Page) -> ColorizerResu
         inputs.insert(name.to_owned(), Sha256Digest::from_file(path(root, name)?)?);
         Ok(())
     };
-    for (file, expected) in [
-        (&page.canonical_relpath, &page.canonical_sha256),
-        (&page.original_relpath, &page.original_sha256),
-    ] {
-        if Sha256Digest::from_file(root.resolve(file)?)? != *expected {
-            return Err(ColorizerError::DigestMismatch(file.to_string()));
-        }
+    // load_project_unlocked verified each distinct original once under this
+    // lock. Reuse its digest below even when many pages share a single PDF.
+    if Sha256Digest::from_file(root.resolve(&page.canonical_relpath)?)? != page.canonical_sha256 {
+        return Err(ColorizerError::DigestMismatch(
+            page.canonical_relpath.to_string(),
+        ));
     }
     if page.mask_rev.is_some() {
         let name = format!("masks/{id}.json");

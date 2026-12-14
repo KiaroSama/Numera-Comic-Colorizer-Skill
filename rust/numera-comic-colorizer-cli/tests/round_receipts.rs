@@ -548,6 +548,26 @@ fn removing_a_strict_policy_cannot_turn_a_reviewed_failure_into_a_pass() {
             .success()
     );
 
+    // Early reports have neither a policy digest nor a render revision.
+    altered.as_object_mut().unwrap().remove("rendered_rev");
+    write(&report, &altered);
+    let before = fs::read(&report).unwrap();
+    let pack = f.work.join("review/p00001/pack.json");
+    let prior_pack = fs::read(&pack).unwrap();
+    let refresh = ["qa", "review-pack", "--project", project];
+    assert!(!run(f.temp.path(), refresh).status.success());
+    assert_eq!(fs::read(&report).unwrap(), before);
+    assert_eq!(fs::read(&pack).unwrap(), prior_pack);
+
+    // With the original policy restored the same finding can be refreshed.
+    altered["repair_policy"] = read::<Value>(f.temp.path().join("strict.json"));
+    write(&report, &altered);
+    f.ok(refresh);
+    let refreshed: Value = read(&report);
+    assert_eq!(refreshed["passed"], false);
+    assert!(refreshed["rendered_rev"].is_u64());
+    assert!(refreshed["repair_policy_sha256"].is_string());
+
     // A previously reviewed pack cannot supply the missing policy by itself.
     fs::remove_file(&report).unwrap();
     assert!(

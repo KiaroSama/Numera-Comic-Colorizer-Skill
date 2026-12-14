@@ -447,7 +447,14 @@ mod tests {
     use super::*;
     use colorizer_ir::{CapabilitySupport, HostCapabilities, ValidatedCandidate};
 
-    fn live_fixture(base: &Path, host: bool) -> Result<(WorkRoot, RenderJobRequest, Project)> {
+    enum Exchange {
+        Local,
+        Original,
+        OriginalWithPendingTool,
+    }
+
+    fn live_fixture(base: &Path, exchange: Exchange) -> Result<(WorkRoot, RenderJobRequest)> {
+        let host = !matches!(exchange, Exchange::Local);
         let staging = base.join("fixture");
         colorizer_host::generate_exchange_examples(&staging)?;
         let fixture = WorkRoot::open(&staging)?;
@@ -457,8 +464,7 @@ mod tests {
             WorkRoot::create(base.join("offline"))?
         };
         let mut project = colorizer_ir::load_project(&fixture)?;
-        let before_review = project.clone();
-        let job = read_json(&staging.join("request.json"))?;
+        let job: RenderJobRequest = read_json(&staging.join("request.json"))?;
         let candidate = if host {
             let result = read_json(&staging.join("result.json"))?;
             let IngestOutcome::CandidateReady(candidate) =
@@ -476,6 +482,10 @@ mod tests {
             None
         };
 
+        if matches!(exchange, Exchange::OriginalWithPendingTool) {
+            // Only a request reserved before local approval may remain in flight.
+            start_other_tool(&root, &project, &staging, &job)?;
+        }
         let (project, evidence) =
             fixture::review_edited_page(&root, project, 0, &staging, candidate.as_ref())?;
         let page = &project.pages[0];
@@ -492,7 +502,7 @@ mod tests {
                 "artifacts": [{ "path": evidence.rendered_relpath, "sha256": evidence.rendered_sha256, "width": page.width, "height": page.height }]
             }),
         )?;
-        Ok((root, job, before_review))
+        Ok((root, job))
     }
 
     fn assert_live(base: &Path, expected: &str) -> Result<()> {
@@ -508,29 +518,36 @@ mod tests {
             .as_ref()
             .err()
             .expect("invalid host provenance must block publication");
-        assert!(error.to_string().contains("blocked publication"), "{error}");
+        assert!(
+            matches!(
+                error.downcast_ref::<colorizer_ir::ColorizerError>(),
+                Some(colorizer_ir::ColorizerError::Conflict(reason))
+                    if reason.starts_with("publication blocked:") && reason.contains("page-1")
+            ),
+            "{error}"
+        );
         assert_eq!(live_case(String::new(), Some(&result)).0, "fail");
     }
 
     #[test]
     fn local_export_without_host_jobs_does_not_pass_a22() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        live_fixture(temp.path(), false)?;
+        live_fixture(temp.path(), Exchange::Local)?;
         assert_live(temp.path(), "pending_live_host")
     }
 
-    #[test]
-    fn a22_keeps_passing_after_another_tool_starts() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let (root, job, before_review) = live_fixture(temp.path(), true)?;
-        assert_live(temp.path(), "pass")?;
+    fn start_other_tool(
+        root: &WorkRoot,
+        project: &Project,
+        staging: &Path,
+        job: &RenderJobRequest,
+    ) -> Result<()> {
         let mut tool_b: HostCapabilities = read_json(&root.path().join("host-capabilities.json"))?;
         tool_b.tool_identity = "tool B".into();
         tool_b.native_mask = CapabilitySupport::Supported;
-        let staging = temp.path().join("fixture");
         let later = colorizer_host::prepare_jobs(
-            &before_review,
-            &root,
+            project,
+            root,
             &tool_b,
             &read_json(&staging.join("palette.json"))?,
             &read_json(&staging.join("style.json"))?,
@@ -538,14 +555,23 @@ mod tests {
         )?;
         let later = later.first().ok_or("missing alternate host job")?;
         assert_ne!(later.render_job_id, job.render_job_id);
-        colorizer_host::begin_attempt(&root, &later.render_job_id, &tool_b)?;
+        colorizer_host::begin_attempt(root, &later.render_job_id, &tool_b)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a22_keeps_passing_after_another_tool_starts() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (root, _) = live_fixture(temp.path(), Exchange::OriginalWithPendingTool)?;
+        let caps: HostCapabilities = read_json(&root.path().join("host-capabilities.json"))?;
+        assert_eq!(caps.tool_identity, "tool B");
         assert_live(temp.path(), "pass")
     }
 
     #[test]
     fn a22_requires_current_successful_original_ingestion() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let (root, job, _) = live_fixture(temp.path(), true)?;
+        let (root, job) = live_fixture(temp.path(), Exchange::Original)?;
         assert_live(temp.path(), "pass")?;
         let job_path = |suffix| {
             root.path()

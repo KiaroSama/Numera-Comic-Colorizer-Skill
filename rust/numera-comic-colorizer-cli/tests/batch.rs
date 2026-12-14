@@ -295,6 +295,43 @@ fn plan_pins_the_assigned_role_and_writer_before_publication() {
 }
 
 #[test]
+fn batch_checks_approved_images_even_before_a_palette_cites_them() {
+    let temp = imported(2);
+    let dir = temp.path();
+    let work = dir.join("book/work");
+    let file = work.join("references/costume.png");
+    let original = fs::read(work.join("source/p00001.png")).unwrap();
+    fs::write(&file, &original).unwrap();
+    let approved = json!({
+        "ref_id":"costume", "local_relpath":"references/costume.png",
+        "sha256":Sha256Digest::from_bytes(&original), "source_type":"user_locked",
+        "priority":0, "retrieved_utc":"2026-12-14T00:00:00Z", "status":"approved"
+    });
+    let mut unselected = approved.clone();
+    unselected["ref_id"] = json!("unselected");
+    unselected["local_relpath"] = json!("references/missing.png");
+    unselected["status"] = json!("provisional");
+    fs::write(
+        work.join("references/bank.json"),
+        json!({"schema_version":1,"records":[approved,unselected]}).to_string(),
+    )
+    .unwrap();
+    let issued = plan(dir);
+    receipts(dir, &issued);
+    let merge = || ok(dir, ["batch", "merge", "--project", "book"]);
+    let previous = merge();
+    fs::write(&file, b"edited").unwrap();
+    reject(dir);
+    assert!(
+        !run(dir, ["batch", "plan", "--project", "book"])
+            .status
+            .success()
+    );
+    fs::write(&file, original).unwrap();
+    assert_eq!(merge(), previous);
+}
+
+#[test]
 fn plan_and_merge_require_live_palette_materials_and_render_inputs() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
@@ -347,6 +384,7 @@ fn plan_and_merge_require_live_palette_materials_and_render_inputs() {
     let merge = || ok(dir, ["batch", "merge", "--project", "book"]);
     merge();
     let bank: Value = read(work.join("references/bank.json"));
+    let project: Value = read(work.join("project.json"));
     let layer: Value = read(work.join("layers/p00001.json"));
     let plan_bytes = fs::read(dir.join(PLAN)).unwrap();
     for name in [
@@ -355,6 +393,8 @@ fn plan_and_merge_require_live_palette_materials_and_render_inputs() {
         layer["field_relpath"].as_str().unwrap(),
         "rendered/p00001.png",
         "rendered/p00001.evidence.json",
+        project["pages"][0]["canonical_relpath"].as_str().unwrap(),
+        project["pages"][0]["original_relpath"].as_str().unwrap(),
         "regions/p00001.json",
         "masks/p00001.regions.json",
         "style-lock.json",

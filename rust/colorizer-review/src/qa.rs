@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use colorcore_rs::{
     CanonicalImage, ComposeOptions, CorrespondenceThresholds, MaskBuffers, RegionColorPlan,
@@ -18,38 +21,41 @@ use crate::{
 };
 
 #[derive(serde::Serialize, serde::Deserialize)]
-struct SavedQa {
+struct SavedQa<'a> {
     #[serde(flatten)]
     report: QaReport,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rendered_rev: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    repair_policy: Option<QaPolicy>,
+    repair_policy: Option<Cow<'a, QaPolicy>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     repair_policy_sha256: Option<Sha256Digest>,
 }
 
-impl SavedQa {
+impl SavedQa<'_> {
     // A valid measurement can still find defects. Unavailable inputs or an
     // unverified original leave the pending repair open for another check.
-    fn measured_render(&self) -> bool {
-        self.rendered_rev.is_some()
-            && !self.report.hard_gate_failures.iter().any(|finding| {
-                matches!(
-                    finding.code,
-                    Code::StaleReceipt | Code::SourceMutated | Code::ArtifactNotOriginal
-                )
-            })
+    fn has_measurement(&self) -> bool {
+        !self.report.hard_gate_failures.iter().any(|finding| {
+            matches!(
+                finding.code,
+                Code::StaleReceipt | Code::SourceMutated | Code::ArtifactNotOriginal
+            )
+        })
     }
 
-    fn validate_refresh(&self, next: &Self) -> ColorizerResult<()> {
+    fn measured_render(&self) -> bool {
+        self.rendered_rev.is_some() && self.has_measurement()
+    }
+
+    fn validate_refresh(&self, next: &SavedQa<'_>) -> ColorizerResult<()> {
         // Older reports lack a policy digest. A pack refresh must not replace a
         // measurement on the same render if the recorded criteria cannot explain it.
         if self.report.page_id != next.report.page_id
             || self.report.source_sha256 != next.report.source_sha256
-            || (self.rendered_rev == next.rendered_rev
+            || ((self.rendered_rev.is_none() || self.rendered_rev == next.rendered_rev)
                 && self.report.rendered_sha256 == next.report.rendered_sha256
-                && self.measured_render()
+                && self.has_measurement()
                 && next.measured_render()
                 && self.report != next.report)
         {
@@ -79,7 +85,7 @@ pub struct QaUpdate<'a> {
     project: &'a Project,
     root: &'a WorkRoot,
     page: &'a Page,
-    saved: SavedQa,
+    saved: SavedQa<'a>,
     include_pack: bool,
 }
 
@@ -89,7 +95,7 @@ impl<'a> QaUpdate<'a> {
         project: &'a Project,
         root: &'a WorkRoot,
         page_id: &PageId,
-        policy: Option<&QaPolicy>,
+        policy: Option<&'a QaPolicy>,
         lock: &'a WorkspaceLock,
     ) -> ColorizerResult<Self> {
         root.validate_lock(lock)?;
@@ -106,20 +112,22 @@ impl<'a> QaUpdate<'a> {
         } else {
             None
         };
+        // All pages in one explicit check share the selected policy. A pack
+        // refresh owns the policy it read from that particular page's report.
         let repair_policy = match policy {
-            Some(selected) => (selected != &builtin).then(|| selected.clone()),
+            Some(selected) => (selected != &builtin).then_some(Cow::Borrowed(selected)),
             None => prior.as_mut().and_then(|saved| saved.repair_policy.take()),
         };
         let report = inspect_page(
             project,
             root,
             page,
-            repair_policy.as_ref().unwrap_or(&builtin),
+            repair_policy.as_deref().unwrap_or(&builtin),
         )?;
         let saved = SavedQa {
             report,
             rendered_rev: page.rendered_rev,
-            repair_policy_sha256: repair_policy.as_ref().map(policy_digest).transpose()?,
+            repair_policy_sha256: repair_policy.as_deref().map(policy_digest).transpose()?,
             repair_policy,
         };
         if let Some(previous) = prior {
@@ -211,7 +219,10 @@ pub fn current_repair_report(
     Ok(Some(saved.report))
 }
 
-fn saved_qa(root: &WorkRoot, page_id: &PageId) -> ColorizerResult<Option<(SavedQa, Sha256Digest)>> {
+fn saved_qa(
+    root: &WorkRoot,
+    page_id: &PageId,
+) -> ColorizerResult<Option<(SavedQa<'static>, Sha256Digest)>> {
     let file = root.resolve(&report_path(page_id)?)?;
     let bytes = match files::read(&file, files::METADATA_LIMIT) {
         Ok(bytes) => bytes,
@@ -220,11 +231,11 @@ fn saved_qa(root: &WorkRoot, page_id: &PageId) -> ColorizerResult<Option<(SavedQ
         }
         Err(error) => return Err(error),
     };
-    let saved: SavedQa = serde_json::from_slice(&bytes)?;
+    let saved: SavedQa<'static> = serde_json::from_slice(&bytes)?;
     if saved.repair_policy_sha256.is_some()
         && saved
             .repair_policy
-            .as_ref()
+            .as_deref()
             .map(policy_digest)
             .transpose()?
             != saved.repair_policy_sha256
@@ -246,10 +257,10 @@ fn verify_measurement(
     project: &Project,
     root: &WorkRoot,
     page: &Page,
-    saved: &SavedQa,
+    saved: &SavedQa<'_>,
     builtin: &QaPolicy,
 ) -> ColorizerResult<()> {
-    let policy = saved.repair_policy.as_ref().unwrap_or(builtin);
+    let policy = saved.repair_policy.as_deref().unwrap_or(builtin);
     if saved.rendered_rev != page.rendered_rev
         || inspect_page(project, root, page, policy)? != saved.report
     {
@@ -282,7 +293,7 @@ pub(crate) fn review_report(
     // criteria too, using the same decoded policy as the measurement.
     let policy = saved
         .repair_policy
-        .as_ref()
+        .as_deref()
         .map(policy_digest)
         .transpose()?;
     Ok((saved.report, policy))

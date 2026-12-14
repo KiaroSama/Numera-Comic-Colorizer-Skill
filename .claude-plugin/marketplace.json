@@ -1,9 +1,9 @@
 {
   "$schema": "https://code.claude.com/schemas/marketplace.json",
   "name": "numera-comic-colorizer-skill",
-  "description": "Color manga, manhwa, manhua, and comics without changing the original ink or lettering. Approve six-view character sheets, check each page, and export PNG, CBZ, or PDF.",
+  "description": "Color manga, manhwa, manhua, and comics while preserving ink, text, and screentones. Approve six-view character sheets, review each page, and export PNG, CBZ, or PDF.",
   "metadata": {
-    "description": "Color manga, manhwa, manhua, and comics without changing the original ink or lettering. Approve six-view character sheets, check each page, and export PNG, CBZ, or PDF."
+    "description": "Color manga, manhwa, manhua, and comics while preserving ink, text, and screentones. Approve six-view character sheets, review each page, and export PNG, CBZ, or PDF."
   },
   "owner": {
     "name": "Kiaro Sama",
@@ -14,7 +14,7 @@
     {
       "name": "numera-comic-colorizer",
       "source": "./",
-      "description": "Color manga, manhwa, manhua, and comics without changing the original ink or lettering. Approve six-view character sheets, check each page, and export PNG, CBZ, or PDF.",
+      "description": "Color manga, manhwa, manhua, and comics while preserving ink, text, and screentones. Approve six-view character sheets, review each page, and export PNG, CBZ, or PDF.",
       "version": "1.2.3",
       "author": {
         "name": "Kiaro Sama",

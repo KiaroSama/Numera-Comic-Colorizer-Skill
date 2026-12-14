@@ -154,6 +154,18 @@ pub(crate) fn plugins(root: &Path) -> Result<()> {
     let version = workspace["workspace"]["package"]["version"]
         .as_str()
         .ok_or("missing workspace version")?;
+    let release = format!("  version: \"{version}\"");
+    for skill in SKILL_FILES {
+        let source = fs::read_to_string(local(root, skill)?)?;
+        let mut header = source.lines();
+        if header.next() != Some("---")
+            || !header
+                .take_while(|line| *line != "---")
+                .any(|line| line == release)
+        {
+            return Err(format!("skill version mismatch: {skill}").into());
+        }
+    }
     let portable: Value = read_json(&local(root, "plugin.json")?)?;
     let description = portable["description"]
         .as_str()

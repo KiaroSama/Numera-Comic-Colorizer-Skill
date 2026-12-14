@@ -7,6 +7,10 @@ log() {
 }
 trap 'status=$?; log ERROR "Plugin checks failed at line $LINENO (exit $status)."; exit "$status"' ERR
 log INFO "Checking the local host descriptors and both skill paths."
+version=$(jq -er '.version' plugin.json)
+for name in numera-comic-colorizer numera-comic-colorizer-character-sheets; do
+    grep -Fxq "  version: \"$version\"" "skills/$name/SKILL.md"
+done
 for file in plugin.json .*-plugin/plugin.json .hermes-plugin/plugin.yaml gemini-extension.json qwen-extension.json package.json; do
     jq -e --slurpfile base plugin.json '
         [.name,.version,.license,.description] == ($base[0] | [.name,.version,.license,.description])

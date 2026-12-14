@@ -6,12 +6,15 @@
 | --- | --- |
 | A coordinator reissues a batch, changes a page input, or receives an incomplete partition | Old receipts fail even when the project revision stays the same. The previous successful merge survives. A fresh complete batch can merge. |
 | A coordinator restores a previous plan and its receipts, changes a worker's role or mixes generations | A29 exercises two CLI generations on three pages. A rejected merge keeps the prior result intact. |
+| A worker uses an approved image that no palette swatch cites | Both planning and merge check the file against its reference bank record. An edit blocks reuse until the original is restored or a new plan uses the approved replacement. |
+| Several pages share a single PDF | Each command checks the original once and binds its digest to each page. Tampering with the PDF blocks a later merge. |
 | An update drops a skill, a required loader or a linked document | All 18 formats reject incomplete bundles before replacing files. The direct directory tests also check ownership and rollback. |
 | An installer finds separate files with identical bytes or a changed backup | Preserve the ambiguous files and journal. Retry only after resolving the conflict. |
 | A mixed import stops after its first commit | The first revision already contains the correct page class and color ratio. A retry preserves source order and bytes. |
 | A prepared job loses its palette, style, scene, mask, raster or region file | The two recovery commands and a fresh reservation agree on the blocker. Restoring the current input allows the first attempt. |
 | Local review finishes before a host response | Reconcile the outstanding attempt. A late result leaves the approved layer and review intact. A retry requires an explicit reopen. |
 | A QA report is stale, a policy file changes or a pack write fails | Recheck before delivery. Preserve the prior artifacts and charge a completed repair only once. |
+| An older report has no render revision or policy digest | A pack refresh must reproduce the finding for the same rendered bytes. If the criteria are missing, restore the policy or run an explicit QA check. |
 | A dark host outline moves one to three pixels | Compare both sides of the line, protected and uncertain pixels, thin strokes, highlights and neighboring materials. |
 
 CI validates the four platform ZIPs and both plugin-only ZIPs. It checks the portable inventory and the isolated Antigravity root, then exercises installation, preview, update and removal. The [host guide](plugin-installation.md) separates the 15 project choices from user-selected directories. These checks cover file layouts and local adapters. A host's own marketplace may still require approval.

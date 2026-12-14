@@ -317,7 +317,9 @@ mod tests {
             assert!(package().is_err());
             assert_eq!(Sha256Digest::from_file(&archive).unwrap(), before);
             let mut zip = zip::ZipArchive::new(fs::File::open(&archive).unwrap()).unwrap();
-            let names: BTreeSet<_> = zip.file_names().map(|n| n.unwrap().to_owned()).collect();
+            let names: BTreeSet<String> =
+                zip.file_names().map(|n| n.unwrap().into_owned()).collect();
+            assert_eq!(names.len(), zip.len(), "duplicate archive member");
             for required in [
                 "LICENSE",
                 "README.md",

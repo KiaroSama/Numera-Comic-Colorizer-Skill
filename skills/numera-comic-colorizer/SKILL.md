@@ -2,6 +2,8 @@
 name: numera-comic-colorizer
 description: Use when colorizing black-and-white manga, manhwa, manhua, or comics; using supplied character images as color and material references; researching character colors; recoloring a costume across pages; or reviewing, repairing, and exporting a colorization while preserving the original ink, text, and screentones.
 license: GPL-3.0-or-later
+metadata:
+  version: "1.2.3"
 compatibility: Requires the portable numera-comic-colorizer binary on Windows or Linux (x64 or arm64). A compatible host image tool is optional; local color proposals work offline.
 ---
 
@@ -13,7 +15,7 @@ The Rust CLI owns local import, exchange validation, composition, and QA. A host
 
 ## Start or resume
 
-Check that the host can find the signed `numera-comic-colorizer` CLI and the companion `numera-comic-colorizer-character-sheets` skill. Run `doctor` and open the [recovery guide](references/recovery.md) before resuming. If the host prefixes skill names, use its registered names. Load one copy of each skill to keep the CLI, instructions, and reference guides on the same release.
+Check that the host can find the signed `numera-comic-colorizer` CLI and the companion `numera-comic-colorizer-character-sheets` skill. Run `doctor` and open the [recovery guide](references/recovery.md) before resuming. If the host prefixes skill names, use its registered names. Load one copy of each skill. Check `metadata.version` at the top of each `SKILL.md` against `numera-comic-colorizer --version`. If they differ, update the pair and the CLI from the same signed release.
 
 Get the source, output location and format (page folder, CBZ, or raster PDF), and any user-locked colors or approved references. Use lossless delivery unless the user requests a JPEG quality level. Keep originals, working files, and exports separate. For an existing project, run `status` and `resume` before starting work. Run sequentially unless parallel mode is authorized for this workflow; [parallel coordination](references/parallel-workflow.md) governs workers and merges.
 
