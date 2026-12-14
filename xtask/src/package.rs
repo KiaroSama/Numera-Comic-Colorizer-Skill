@@ -282,7 +282,14 @@ mod tests {
     }
     #[test]
     fn standalone_plugins_exclude_the_cli_and_keep_strict_loader_isolation() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        // On Windows the canonical asset and its root must share the extended path prefix.
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .canonicalize()
+            .unwrap();
+        let root = workspace.as_path();
+        assert!(local(root, "../plugin.json").is_err());
         let scratch = tempfile::tempdir().unwrap();
         let version = env!("CARGO_PKG_VERSION");
         let sha = "0123456789abcdef0123456789abcdef01234567";

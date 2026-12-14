@@ -34,7 +34,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Import failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'Status failed.' }
 ```
 
-Give `import --out` the project base directory; the CLI creates `work/` inside it. Use `--project $ProjectFile` for later steps. Use `--json` for machine output and read diagnostics separately.
+Give `import --out` the project base directory. The CLI creates `work/` inside it. In a live evidence manifest, set `project_dir` to the relative path from the manifest to that base directory. Record rendered page paths relative to `work/`. Use `--project $ProjectFile` for later steps. Use `--json` for machine output and read diagnostics separately.
 
 Use `import --reading-direction ltr` or `--reading-direction rtl` to override the direction. Otherwise import reads `ComicInfo.xml` from a CBZ, CBR, or folder, and `<Manga>YesAndRightToLeft</Manga>` selects right-to-left.
 

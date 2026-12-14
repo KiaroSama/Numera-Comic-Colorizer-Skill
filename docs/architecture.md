@@ -91,7 +91,7 @@ The Rust workflow does not call external image or web tools. Run `cargo run --lo
 
 ## Release packaging
 
-The [installer](plugin-installation.md) filters a sorted asset inventory by host. Agent Plugins, Claude Code, Cursor and Muse each have a marketplace index. The two skills and their references share one source tree. The installer maps Hermes entry files and the Copilot manifest to the root of their respective plugins. It verifies each file's digest before committing the transaction. Project and direct installs strip the outer `skills/` directory. The `skills-only` format keeps that directory. All three omit commands and loaders.
+The [installer](plugin-installation.md) filters a sorted asset inventory by host. Agent Plugins, Claude Code, Cursor and Muse each have a marketplace index. The Muse installer places its catalog at `.claude-plugin/marketplace.json` for discovery and keeps the native descriptor under `.muse-plugin/`. The two skills and their references share one source tree. The installer maps Hermes entry files and the Copilot manifest to the root of their respective plugins. It verifies each file's digest before committing the transaction. Project and direct installs strip the outer `skills/` directory. The `skills-only` format keeps that directory. All three omit commands and loaders.
 
 Hermes requires a Python registration module. OpenCode V2 can read a workspace configuration or load `index.js` from a package directory. The optional entry point uses a type-checked JavaScript module with JSDoc types. The V1 entry point re-exports only the callable plugin. Pi reads the same package's skill paths. These files run in the host. Neither the Rust CLI nor the installer starts an interpreter.
 

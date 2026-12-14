@@ -246,7 +246,8 @@ fn live(path: &Path) -> Result<LiveEvidence> {
     let path = path.canonicalize()?;
     let bundle: LiveBundle = read_json(&path)?;
     let base = path.parent().ok_or("live bundle has no parent")?;
-    let root = WorkRoot::open(local(base, &bundle.project_dir)?)?;
+    let root = WorkRoot::open(local(base, &bundle.project_dir)?)
+        .map_err(|error| format!("project_dir must contain a real work/ directory: {error}"))?;
     let approval = colorizer_review::PublicationApproval::acquire(&root, None)?;
     let project = approval.project();
     let rendered: std::collections::BTreeSet<_> = project
@@ -533,6 +534,16 @@ mod tests {
     fn local_export_without_host_jobs_does_not_pass_a22() -> Result<()> {
         let temp = tempfile::tempdir()?;
         live_fixture(temp.path(), Exchange::Local)?;
+        let path = temp.path().join("live.json");
+        let mut bundle: serde_json::Value = read_json(&path)?;
+        bundle["project_dir"] = json!("offline/work");
+        save(&path, &bundle)?;
+        let result = live(&path);
+        let error = result.as_ref().err().expect("work/ is inside the project");
+        assert!(error.to_string().contains("project_dir"), "{error}");
+        assert_eq!(live_case(String::new(), Some(&result)).0, "fail");
+        bundle["project_dir"] = json!("offline");
+        save(&path, &bundle)?;
         assert_live(temp.path(), "pending_live_host")
     }
 

@@ -57,16 +57,29 @@ Run the commands from the extracted archive or a clean checkout when a command u
 | Codex app | Add this repository as a marketplace. Its `.agents/plugins/marketplace.json` lists `numera-comic-colorizer`. |
 | Cursor | Import the repository marketplace in `.cursor-plugin/marketplace.json` or open the directory containing `.cursor-plugin/plugin.json`. |
 | Antigravity | Use the dedicated ZIP above. The `antigravity` installer format retains the hidden manifest for clients that read it. |
-| Devin CLI | `devin plugins install KiaroSama/Numera-Comic-Colorizer-Skill` |
+| Devin CLI | Sign in first, including for a local install. Run `devin plugins install KiaroSama/Numera-Comic-Colorizer-Skill`. |
 | Factory Droid | Run `droid plugin marketplace add https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill` and `droid plugin marketplace list`. Use the value in the `MARKETPLACE` column in `droid plugin install numera-comic-colorizer@<marketplace> --scope user`. A local directory can have a different display name. |
 | Gemini CLI | `gemini extensions install https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill` |
 | Grok Build | Use the local plugin directory with the root `plugin.json` or add the Claude-compatible marketplace in clients supporting it. |
-| Kiro | Import the portable directory as an [Agent Plugins Power](https://kiro.dev/docs/powers/create/). Kiro reads `plugin.json` and `dev.kiro/INSTRUCTIONS.md`. For a skills-only setup use `--client kiro --project <path>`. |
+| Kiro | Run `kiro-cli powers install /absolute/path/to/plugin` with CLI v3 or import the portable directory as an [Agent Plugins Power](https://kiro.dev/docs/powers/create/). Kiro reads `plugin.json` and `dev.kiro/INSTRUCTIONS.md`. For a skills-only setup use `--client kiro --project <path>`. |
 | OpenClaw | Install the reviewed local bundle with `openclaw plugins install /absolute/path/to/plugin`. Inspect the requested permissions before confirming. Check `openclaw plugins inspect numera-comic-colorizer` and `openclaw skills list`. For workspace-only skills, use `--client openclaw`. |
 | Kimi Code | Load the directory containing `.kimi-plugin/plugin.json` or use the skills directory below. |
-| Muse | `muse plugins install ./` then `muse plugins approve numera-comic-colorizer` |
+| Muse | Run `muse plugins validate ./` and `muse plugins install ./` for direct installation. For a local marketplace, follow the steps below. |
 | Pi | Run `pi install /absolute/path/to/plugin` on the portable directory. Pi reads `pi.skills` in the private `package.json`. |
 | Qwen Code | Run `qwen extensions install https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill` and check `qwen extensions list`. Qwen can load the full bundle as Agent Plugins. To use `qwen-extension.json` alone, run `qwen extensions link /absolute/path/to/qwen-target` on a `--format qwen` installation. |
+
+### Muse Code
+
+For a local marketplace, use the CLI from the platform archive to prepare a dedicated directory. Muse reads the native `.muse-plugin/plugin.json` and discovers the local catalog at `.claude-plugin/marketplace.json`. The full bundle also has a Codex catalog for Git installs, which Muse reads first if you register the entire bundle.
+
+```sh
+target="$HOME/.local/share/numera-muse"
+./bin/numera-comic-colorizer install --source . --target "$target" --format muse
+muse plugins marketplace add numera-comic-colorizer-skill "$target"
+muse plugins install numera-comic-colorizer@numera-comic-colorizer-skill
+```
+
+For either route, inspect the plugin with `muse plugins inspect numera-comic-colorizer --json`. After reviewing its two skills, run `muse plugins approve numera-comic-colorizer` and inspect again. Both skills should appear under `effective_capabilities` in the JSON output. For a marketplace upgrade, run the installer with `update` and the same target. Then run `muse plugins marketplace update numera-comic-colorizer-skill` and `muse plugins update numera-comic-colorizer`. If another plugin owns the destination catalog, choose a fresh directory.
 
 ### OpenCode
 
@@ -113,7 +126,7 @@ Use a separate target outside the source for each plugin. The CLI checks both sk
 | `claude-code` | Claude manifest, catalog, commands and skills. `factory-droid` selects this layout. |
 | `codex`, `cursor`, `antigravity` | Host descriptor, commands and skills. Cursor also gets its catalog. |
 | `copilot`, `hermes` | Host entry files next to `skills/` |
-| `devin`, `kimi`, `muse` | Native descriptors and skills, plus the marketplace for Muse |
+| `devin`, `kimi`, `muse` | Native descriptors and skills. The Muse target adds the local catalog under `.claude-plugin/`. |
 | `kiro` | Portable manifest, Power instructions and skills |
 | `gemini`, `qwen` | Extension manifest and skills. `qwen-code` selects `qwen`. |
 | `pi`, `opencode` | Package and entry point. OpenCode also gets the V1 adapter. |

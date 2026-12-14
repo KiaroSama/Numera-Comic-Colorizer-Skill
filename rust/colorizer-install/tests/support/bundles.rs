@@ -252,6 +252,62 @@ fn preview_reports_a_retired_guide_without_deleting_it() {
 }
 
 #[test]
+fn muse_moves_the_catalog_only_after_the_destination_is_available() {
+    let f = Fixture::new();
+    let format = PluginFormat::Muse;
+    let entry = ".muse-plugin/plugin.json";
+    let catalog = ".muse-plugin/marketplace.json";
+    let paths = [entry, catalog, COLOR, SHEETS];
+    for path in paths {
+        write(&f.source, path, path.as_bytes());
+    }
+    write(&f.source, LIST, paths.join("\n").as_bytes());
+    let plan = |mode, files: Option<&[String]>| {
+        plan_install(&f.source, &f.target, format, mode, files, false)
+    };
+    // Explicit paths preserve the layout installed by 1.2.2.
+    let old = paths.map(str::to_owned);
+    apply_install(&plan(InstallMode::Install, Some(&old)).unwrap()).unwrap();
+    let before = fs::read(f.target.join(OWNERSHIP_MANIFEST)).unwrap();
+    let destination = f.target.join(CLAUDE_INDEX);
+    write(&f.target, CLAUDE_INDEX, b"user catalog");
+    assert!(matches!(
+        plan(InstallMode::Update, None),
+        Err(InstallError::Conflicts(_))
+    ));
+    assert_eq!(fs::read(&destination).unwrap(), b"user catalog");
+    assert_eq!(fs::read(f.target.join(OWNERSHIP_MANIFEST)).unwrap(), before);
+    assert!(f.target.join(catalog).is_file());
+    fs::remove_file(&destination).unwrap();
+    let preview = colorizer_install::preview_install(
+        &f.source,
+        &f.target,
+        Some(format),
+        InstallMode::Update,
+        false,
+    )
+    .unwrap();
+    assert_eq!(preview.write, [CLAUDE_INDEX]);
+    assert_eq!(preview.remove, [catalog]);
+    assert!(!destination.exists());
+    let pending = plan(InstallMode::Update, None).unwrap();
+    write(&f.source, catalog, b"changed after planning");
+    assert!(apply_update(&pending).is_err());
+    assert_eq!(fs::read(f.target.join(OWNERSHIP_MANIFEST)).unwrap(), before);
+    assert!(f.target.join(catalog).is_file());
+    assert!(!destination.exists());
+    write(&f.source, catalog, b"new catalog");
+    apply_update(&plan(InstallMode::Update, None).unwrap()).unwrap();
+    assert_eq!(fs::read(&destination).unwrap(), b"new catalog");
+    assert!(!f.target.join(catalog).exists());
+    for path in [entry, COLOR, SHEETS] {
+        assert_eq!(fs::read(f.target.join(path)).unwrap(), path.as_bytes());
+    }
+    apply_uninstall(&plan(InstallMode::Uninstall, None).unwrap()).unwrap();
+    assert!(!destination.exists());
+}
+
+#[test]
 fn cursor_catalog_is_required_only_after_its_first_release() {
     let f = Fixture::new();
     let plugin = ".cursor-plugin/plugin.json";

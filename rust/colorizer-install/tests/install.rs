@@ -290,7 +290,10 @@ fn every_host_has_both_skills_and_only_its_own_entry_points() {
             Hermes => &["__init__.py", "plugin.yaml"],
             Kimi => &[".kimi-plugin/plugin.json"],
             Kiro => &["dev.kiro/INSTRUCTIONS.md", "plugin.json"],
-            Muse => &[".muse-plugin/marketplace.json", ".muse-plugin/plugin.json"],
+            Muse => &[
+                ".claude-plugin/marketplace.json",
+                ".muse-plugin/plugin.json",
+            ],
             Gemini => &["gemini-extension.json"],
             Qwen => &["qwen-extension.json"],
             Pi => &["index.js", "package.json"],

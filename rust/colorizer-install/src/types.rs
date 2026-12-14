@@ -105,6 +105,10 @@ impl PluginFormat {
         match self {
             Self::Hermes => source.strip_prefix(".hermes-plugin/").unwrap_or(source),
             Self::Copilot => source.strip_prefix(".copilot-plugin/").unwrap_or(source),
+            // Muse imports a local marketplace through its Claude catalog adapter.
+            Self::Muse if source == ".muse-plugin/marketplace.json" => {
+                ".claude-plugin/marketplace.json"
+            }
             Self::DirectSkills => source.strip_prefix("skills/").unwrap_or(source),
             _ => source,
         }

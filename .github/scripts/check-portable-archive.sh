@@ -50,6 +50,12 @@ for host in agent-plugins agent-bundle claude-code codex cursor antigravity copi
         cursor) cmp portable/.cursor-plugin/marketplace.json "$dest/.cursor-plugin/marketplace.json" ;;
         antigravity) test ! -e "$dest/plugin.json"; cmp portable/.antigravity-plugin/plugin.json "$dest/.antigravity-plugin/plugin.json" ;;
         kiro) cmp portable/dev.kiro/INSTRUCTIONS.md "$dest/dev.kiro/INSTRUCTIONS.md" ;;
+        muse)
+            cmp portable/.muse-plugin/plugin.json "$dest/.muse-plugin/plugin.json"
+            cmp portable/.muse-plugin/marketplace.json "$dest/.claude-plugin/marketplace.json"
+            test ! -e "$dest/.muse-plugin/marketplace.json"
+            test ! -e "$dest/.claude-plugin/plugin.json"
+            ;;
         qwen) cmp portable/qwen-extension.json "$dest/qwen-extension.json" ;;
         hermes) cmp portable/.hermes-plugin/__init__.py "$dest/__init__.py" ;;
         copilot) cmp portable/.copilot-plugin/plugin.json "$dest/plugin.json" ;;
