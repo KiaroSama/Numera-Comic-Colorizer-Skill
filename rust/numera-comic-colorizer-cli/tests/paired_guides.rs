@@ -1,3 +1,5 @@
+#[path = "support/mask_png_formats.rs"]
+mod mask_png_formats;
 mod support;
 use colorizer_ir::{Project, Sha256Digest};
 use image::{GrayImage, Luma, Rgba, RgbaImage};
@@ -66,6 +68,25 @@ fn spread_uses_both_registrations_and_preserves_each_editions_marks() {
     let dl = [[1, 0], [5, 0], [1, 4]];
     let mut request = json!({"schema_version":1,"page_id":"p00001","source_sha256":project.pages[0].canonical_sha256,"donor_page_id":"p00001","donor_source_sha256":donor_project.pages[0].canonical_sha256,"mask_sha256":null,"guide":file(dir,"host.png"),"art":file(dir,"art.png"),"target_guard":file(dir,"target-guard.png"),"donor_guard":file(dir,"donor-guard.png"),"panels":[{"bounds":[0,0,6,6],"target":left,"donor":dl,"guide":dl},{"bounds":[6,0,6,6],"target":right,"donor":dr,"guide":dr}]});
     let req = dir.join("request.json");
+    for (field, name) in [
+        ("art", "art.png"),
+        ("target_guard", "target-guard.png"),
+        ("donor_guard", "donor-guard.png"),
+    ] {
+        let path = dir.join(name);
+        let original = fs::read(&path).unwrap();
+        for replacement in [
+            mask_png_formats::subbyte_gray(&original, 1),
+            mask_png_formats::animated(&original),
+        ] {
+            fs::write(&path, replacement).unwrap();
+            request[field] = file(dir, name);
+            fs::write(&req, serde_json::to_vec(&request).unwrap()).unwrap();
+            assert!(!run(dir, ARGS).status.success(), "{field}");
+        }
+        fs::write(&path, original).unwrap();
+        request[field] = file(dir, name);
+    }
     fs::write(&req, serde_json::to_vec(&request).unwrap()).unwrap();
     let receipt = ok(dir, ARGS);
     assert_eq!(ok(dir, ARGS), receipt);

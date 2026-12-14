@@ -102,6 +102,12 @@ fn open_decoder(bytes: &[u8], max: u64) -> ColorizerResult<(ImageFormat, impl Im
     Ok((fmt, decoder))
 }
 
+pub(crate) fn same_pixels(a: &DynamicImage, b: &DynamicImage) -> bool {
+    a.color() == b.color()
+        && (a.width(), a.height()) == (b.width(), b.height())
+        && a.as_bytes() == b.as_bytes()
+}
+
 pub(crate) fn decode(bytes: &[u8], max: u64) -> ColorizerResult<Decoded> {
     let (fmt, mut decoder) = open_decoder(bytes, max)?;
     let mut orientation = colorizer_vision::still::inspect_still(bytes, fmt)?;

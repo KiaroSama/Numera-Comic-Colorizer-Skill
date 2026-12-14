@@ -48,6 +48,16 @@ pub fn decode_gray_plane(
     Ok(img.into_luma8().into_raw())
 }
 
+/// Read a guide's binary guard, art or support mask without expanding sub-byte inputs.
+pub fn decode_guide_mask(bytes: &[u8], size: (u32, u32)) -> ColorizerResult<image::GrayImage> {
+    let values = decode_gray_plane("guide", bytes, size.0, size.1)?;
+    if values.iter().any(|&v| !matches!(v, 0 | 255)) {
+        return Err(invalid("projected guide mask must be binary"));
+    }
+    image::GrayImage::from_raw(size.0, size.1, values)
+        .ok_or_else(|| invalid("invalid guide mask dimensions"))
+}
+
 /// Four-connected, exactly white opaque source pixels reachable from the physical page edge.
 /// Enclosed white artwork, off-white stock, screened tones and alpha never qualify as paper.
 fn exterior_paper(img: DynamicImage) -> Vec<u8> {

@@ -80,6 +80,7 @@ To install the skill through the Claude Code marketplace, run:
 ```sh
 claude plugin marketplace add KiaroSama/Numera-Comic-Colorizer-Skill
 claude plugin install numera-comic-colorizer@numera-comic-colorizer-skill
+claude plugin details numera-comic-colorizer
 ```
 
 The marketplace installs both skills. Download the signed platform ZIP separately for the CLI. To check a project installation before writing files, run this command from the extracted platform directory on Linux.
@@ -171,6 +172,8 @@ For large pages, give `masks revise --override <file>` a JSON manifest with `wid
 
 For fixed-size host output, pass `jobs prepare --target-size <WIDTHxHEIGHT>` if you know the preset in advance. The host can also provide a verified `UniformScalePad` mapping in the result's optional `declared_transform` field. Registration allows at most a `1.01` ratio between the two scales to account for pixel rounding. It maps the proposal back to `(page.width, page.height)` without resizing the source. The CLI quarantines undeclared size mismatches and nonuniform distortions beyond that tolerance.
 
+When you reopen an older chapter, run `qa verify-review --project <path>` with the existing valid ledger. This records accepted, already-colored pages without asking for a render. Check `recovery.blocked_review_reasons` in `status` or `resume` if an approved page is missing. Restore the matching evidence first. If a JPEG imported by an older version looks too dark, [reimport the original in a new workspace](docs/compatibility.md#supported-formats) and review the corrected page.
+
 Before `export`, run `qa check --fail-on-defects` and `qa verify-review`. Strict QA writes the complete page report and exits unsuccessfully if any page fails. After recomposing a page, run QA again before planning repairs. The planner verifies current evidence using the saved QA policy. Plain `qa check` provides the report for repair planning. Run `qa package` on the exported container to verify delivery. It rechecks the current cast approval, page QA and visual review against the same locked project used to inspect the delivery. If the render has changed, repeat QA and review before exporting again. Treat previews as unfinished.
 
 ```text
@@ -200,7 +203,7 @@ For pages shared by two language editions, register a color proposal against eac
 
 ## Architecture
 
-The host and local renderer exchange files. The CLI checks the canonical source before recording a submission intent or accepting a host result. Host ingestion verification checks the successful attempt's saved capability snapshot in `jobs/<job_id>.attempts.json`, regardless of later changes to `work/host-capabilities.json`. `compose-v2` applies approved colors in linear-light sRGB, retains local source shading, and restores protected pixels after color processing. `ComposeBudget` limits CPU strip scratch only. See [architecture](docs/architecture.md) for the data flow and [performance](docs/performance.md) for buffer sizes.
+The host and local renderer exchange files. The CLI checks the canonical source before recording a submission intent or accepting a host result. Host ingestion verification checks the successful attempt's saved capability snapshot in `jobs/<job_id>.attempts.json`, regardless of later changes to `work/host-capabilities.json`. Both spatial and palette-only requests carry the reviewed RGB for each resolved region. Only spatial requests include pixel targets. `compose-v2` applies approved colors in linear-light sRGB, retains local source shading, and restores protected pixels after color processing. `ComposeBudget` limits CPU strip scratch only. See [architecture](docs/architecture.md) for the data flow and [performance](docs/performance.md) for buffer sizes.
 
 ## Workspace layout
 
@@ -224,12 +227,13 @@ The logger redacts credentials, authorization headers, credentialed URLs, and ra
 
 ## Testing and verification
 
-Use the toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml). Dispatch the primary CI workflow manually for the exact pull request head and the final `main` commit. Gitleaks runs automatically on each push. The hosted CI jobs use these verification commands. [CI workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/ci.yml)
+Use the toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml). Dispatch the primary CI workflow manually for the exact pull request head and the final `main` commit. Gitleaks runs automatically on each push. Each native job sets `MATRIX_TARGET` to its Rust target triple. The hosted jobs use these checks and run the offline evaluator from a staged executable. [CI workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/ci.yml)
 
 ```powershell
 cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --all-targets --all-features --locked --target "$env:MATRIX_TARGET" --no-fail-fast
+cargo test --workspace --doc --all-features --locked --target "$env:MATRIX_TARGET" --no-fail-fast
 cargo run --locked -p xtask -- verify
 cargo run --locked -p xtask -- dependency-report
 cargo run --locked -p xtask -- evaluate --offline
@@ -239,9 +243,9 @@ Offline evaluation uses local fixtures. It does not test a live host route or pr
 
 ## Releases and tags
 
-Before tagging a backend change, run the [GPU workstation check](docs/verification.md#opt-in-gpu-workstation-check) on the proposed commit. Record its full SHA, physical adapter, driver, backend, A27 verdict and measured RGBA8 and RGBA16 differences. If the maintainer explicitly defers this check, keep A27 open and state the missing evidence in the release notes. A27 remains open for 1.2.3. CPU results cannot establish hardware parity.
+Before tagging a backend change, run the [GPU workstation check](docs/verification.md#opt-in-gpu-workstation-check) on the proposed commit. Record its full SHA, physical adapter, driver, backend, A27 verdict and measured RGBA8 and RGBA16 differences. If the maintainer explicitly defers this check, keep A27 open and state the missing evidence in the release notes. A27 remains open for 1.2.4. CPU results cannot establish hardware parity.
 
-For `v1.0.6` and later, dispatch the release workflow from the selected version tag after a successful Gitleaks run on the tag push. The tag must point to a commit on `main`. Release uses the latest manual CI run on `main` for that exact commit. If no such run exists, dispatch CI from the version tag. Release reuses the four CI binaries, Authenticode-signs both Windows binaries in the protected `numera-signing` environment, and publishes provenance attestations for all six ZIPs. The signed `SHA256SUMS` covers the ZIPs and `PROVENANCE.json`. Replacing assets on an existing release requires `allow_overwrite`. [Version tags](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags) · [Release workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/release.yml)
+For `v1.0.6` and later, dispatch the release workflow from the selected version tag after a successful Gitleaks run on the tag push. The tag must point to a commit on `main`. Release uses the latest manual CI run on `main` for that exact commit. If no such run exists, dispatch CI from the version tag. Release reuses the four CI binaries, Authenticode-signs both Windows binaries in the protected `numera-signing` environment, and publishes provenance attestations for all six ZIPs. The signed `SHA256SUMS` covers the ZIPs and `PROVENANCE.json`. Starting with 1.2.4, a separate read-only job downloads all 24 published assets. It checks their sizes, digests and signatures against the tagged publisher key, reads the provenance in every ZIP and verifies each GitHub attestation. Replacing assets on an existing release requires `allow_overwrite`. [Version tags](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags) · [Release workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/release.yml)
 
 Use the trusted source copy of [`docs/signing/publisher.json`](docs/signing/publisher.json) to obtain the public key. Do not trust a replacement key solely because it came with the ZIP. In PowerShell 7, change to the download directory. The following commands require OpenSSL on `PATH` and a trusted source checkout at the example path. Set the platform to match your download. The signed checksum file supplies the archive version. Verify the signatures and checksum before extracting the ZIP.
 

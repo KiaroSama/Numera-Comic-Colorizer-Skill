@@ -15,7 +15,7 @@ use colorizer_ir::{
 
 use crate::{
     QaPolicy, ReviewPack,
-    evidence::{self, EditInputs},
+    evidence::{self, Current, EditInputs},
     files::{self, invalid},
     pack,
 };
@@ -162,8 +162,9 @@ impl<'a> QaUpdate<'a> {
     pub fn save(self) -> ColorizerResult<(QaReport, Option<Sha256Digest>, Option<ReviewPack>)> {
         let digest = self.write_report()?;
         let pack = if self.include_pack {
+            let current = Current::load(self.project, self.root, self.page)?;
             Some(pack::write_pack(
-                self.project,
+                &current,
                 self.root,
                 self.page,
                 &self.saved.report,
@@ -215,7 +216,7 @@ pub fn current_repair_report(
     if saved.report.page_id != page.page_id {
         return Err(invalid("QA report does not match its repair page"));
     }
-    verify_measurement(project, root, page, &saved, &QaPolicy::builtin()?)?;
+    let _ = verify_measurement(project, root, page, &saved, &QaPolicy::builtin()?)?;
     Ok(Some(saved.report))
 }
 
@@ -259,14 +260,16 @@ fn verify_measurement(
     page: &Page,
     saved: &SavedQa<'_>,
     builtin: &QaPolicy,
-) -> ColorizerResult<()> {
-    let policy = saved.repair_policy.as_deref().unwrap_or(builtin);
-    if saved.rendered_rev != page.rendered_rev
-        || inspect_page(project, root, page, policy)? != saved.report
-    {
+) -> ColorizerResult<Option<Current>> {
+    if saved.rendered_rev != page.rendered_rev {
         return Err(stale_report(&page.page_id));
     }
-    Ok(())
+    let policy = saved.repair_policy.as_deref().unwrap_or(builtin);
+    let (report, current) = measure(project, root, page, policy)?;
+    if report != saved.report {
+        return Err(stale_report(&page.page_id));
+    }
+    Ok(current)
 }
 
 pub(crate) fn review_report(
@@ -274,21 +277,28 @@ pub(crate) fn review_report(
     root: &WorkRoot,
     page: &Page,
     inspected: Option<&Sha256Digest>,
-) -> ColorizerResult<(QaReport, Option<Sha256Digest>)> {
+) -> ColorizerResult<(QaReport, Option<Sha256Digest>, Current)> {
     let (saved, digest) =
         saved_qa(root, &page.page_id)?.ok_or_else(|| missing_report(&page.page_id))?;
     // Publication already measured the pixels under this lock. The ledger
     // revalidates the render and must see exactly the report that passed.
-    if let Some(expected) = inspected {
+    let measured = if let Some(expected) = inspected {
         if *expected != digest {
             return Err(ColorizerError::DigestMismatch(format!(
                 "QA report for {}",
                 page.page_id
             )));
         }
+        None
     } else {
-        verify_measurement(project, root, page, &saved, &QaPolicy::builtin()?)?;
-    }
+        verify_measurement(project, root, page, &saved, &QaPolicy::builtin()?)?
+    };
+    // Only share pixels from this measurement under this lock. Publication and
+    // unchanged color pages have no in-memory render to reuse.
+    let current = match measured {
+        Some(current) => current,
+        None => Current::load(project, root, page)?,
+    };
     // Legacy reports can carry a policy without its digest. Bind those
     // criteria too, using the same decoded policy as the measurement.
     let policy = saved
@@ -296,7 +306,7 @@ pub(crate) fn review_report(
         .as_deref()
         .map(policy_digest)
         .transpose()?;
-    Ok((saved.report, policy))
+    Ok((saved.report, policy, current))
 }
 
 /// Always enforce the built-in quality floor, then any additional checks the
@@ -315,7 +325,7 @@ pub(crate) fn inspect_for_publication(
             return Ok((floor, digest));
         }
     }
-    verify_measurement(project, root, page, &saved, builtin)?;
+    let _ = verify_measurement(project, root, page, &saved, builtin)?;
     Ok((saved.report, digest))
 }
 
@@ -325,6 +335,15 @@ pub(crate) fn inspect_page(
     page: &Page,
     policy: &QaPolicy,
 ) -> ColorizerResult<QaReport> {
+    Ok(measure(project, root, page, policy)?.0)
+}
+
+fn measure(
+    project: &Project,
+    root: &WorkRoot,
+    page: &Page,
+    policy: &QaPolicy,
+) -> ColorizerResult<(QaReport, Option<Current>)> {
     policy.validate()?;
     let passthrough = evidence::passthrough(page);
     let rendered_path = evidence::rendered_path(root, &page.page_id)?;
@@ -353,11 +372,11 @@ pub(crate) fn inspect_page(
             format!("source bytes are missing or changed: {error}"),
             None,
         );
-        return Ok(qa);
+        return Ok((qa, None));
     }
     if passthrough {
         qa.passed = true;
-        return Ok(qa);
+        return Ok((qa, None));
     }
     let source = files::canonical(
         &root.resolve(&page.canonical_relpath)?,
@@ -381,11 +400,11 @@ pub(crate) fn inspect_page(
                 "rendered page cannot be verified",
                 None,
             );
-            return Ok(qa);
+            return Ok((qa, None));
         }
     };
-    match evidence::load_masks(root, page) {
-        Ok((_, masks)) => {
+    let planes = match evidence::load_masks(root, page) {
+        Ok((manifest, masks)) => {
             qa.editable_coverage_ratio = ratio(
                 masks.e.iter().filter(|&&v| v != 0).count() as u64,
                 masks.e.len() as u64,
@@ -402,6 +421,7 @@ pub(crate) fn inspect_page(
                     Some((pixels, 0.0)),
                 );
             }
+            (manifest, masks)
         }
         Err(error) => {
             hard(
@@ -411,40 +431,61 @@ pub(crate) fn inspect_page(
                 format!("current protection cannot be verified: {error}"),
                 None,
             );
-            return Ok(qa);
+            return Ok((qa, None));
         }
-    }
-    match EditInputs::load(project, root, page) {
+    };
+    let current = match EditInputs::from_masks(project, root, page, planes) {
         Ok(edit) => {
-            match edit.author(project, root, page) {
-                Ok(record) if record.verified_original => (),
-                Ok(_) => hard(
-                    &mut qa,
-                    Code::ArtifactNotOriginal,
-                    None,
-                    "render was derived from an unverified original candidate",
-                    None,
-                ),
-                Err(error) => hard(
-                    &mut qa,
-                    Code::StaleReceipt,
-                    None,
-                    format!("current render provenance cannot be verified: {error}"),
-                    None,
-                ),
+            if edit.rendered_sha256 != qa.rendered_sha256 {
+                return Err(ColorizerError::DigestMismatch(
+                    "render changed during QA".into(),
+                ));
             }
+            let author = match edit.author(project, root, page) {
+                Ok(record) => {
+                    if !record.verified_original {
+                        hard(
+                            &mut qa,
+                            Code::ArtifactNotOriginal,
+                            None,
+                            "render was derived from an unverified original candidate",
+                            None,
+                        );
+                    }
+                    Some(record)
+                }
+                Err(error) => {
+                    hard(
+                        &mut qa,
+                        Code::StaleReceipt,
+                        None,
+                        format!("current render provenance cannot be verified: {error}"),
+                        None,
+                    );
+                    None
+                }
+            };
             evaluate(&mut qa, &source, &output, &edit, policy)?;
+            author.map(|author| Current {
+                source,
+                output,
+                edit: Some(edit),
+                author: Some(author),
+            })
         }
-        Err(error) => hard(
-            &mut qa,
-            Code::StaleReceipt,
-            None,
-            format!("current render inputs cannot be verified: {error}"),
-            None,
-        ),
-    }
+        Err(error) => {
+            hard(
+                &mut qa,
+                Code::StaleReceipt,
+                None,
+                format!("current render inputs cannot be verified: {error}"),
+                None,
+            );
+            None
+        }
+    };
     qa.passed = qa.hard_gate_failures.is_empty();
-    Ok(qa)
+    Ok((qa, current))
 }
 
 fn evaluate(

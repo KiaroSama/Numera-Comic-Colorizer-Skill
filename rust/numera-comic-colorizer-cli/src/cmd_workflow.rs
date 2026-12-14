@@ -23,7 +23,7 @@ pub(crate) fn plan(project_path: &Path, capabilities: &Path, mode: Mode) -> Colo
             ));
         }
     };
-    check_pending_inputs(&root, &p, &caps)?;
+    check_pending_inputs(&root, &p)?;
     let plan = json!({"schema_version":SCHEMA_VERSION,"project_revision":p.revision,"mode":ColorMode::from(mode),"route":route});
     crate::files::json(&root, "jobs/plan.json", &plan)?;
     Ok(plan)
@@ -42,11 +42,7 @@ fn parse_target_size(size: &str) -> ColorizerResult<(u32, u32)> {
 
 // Before palette lock a plan describes host capabilities only. Standalone
 // exchanges may carry the palette and style in memory without a saved scene.
-fn check_pending_inputs(
-    root: &WorkRoot,
-    project: &Project,
-    caps: &HostCapabilities,
-) -> ColorizerResult<()> {
+fn check_pending_inputs(root: &WorkRoot, project: &Project) -> ColorizerResult<()> {
     let mut pending = colorizer_host::jobs::pages_needing_jobs(project).peekable();
     if pending.peek().is_none() || project.scene_context_rev.is_none() {
         return Ok(());
@@ -59,8 +55,7 @@ fn check_pending_inputs(
         }
         // A capability plan may precede the first mask build. Preparation
         // requires a mask revision, and reservation always verifies it.
-        let spatial = page.mask_rev.is_some() && caps.source_edit != CapabilitySupport::Unsupported;
-        check_page_inputs(root, &scene, page, spatial)?;
+        check_page_inputs(root, &scene, page)?;
     }
     Ok(())
 }
@@ -85,14 +80,10 @@ fn workspace_context(root: &WorkRoot, project: &Project) -> ColorizerResult<Scen
     Ok(scene)
 }
 
-fn check_page_inputs(
-    root: &WorkRoot,
-    scene: &SceneContext,
-    page: &Page,
-    spatial: bool,
-) -> ColorizerResult<()> {
+fn check_page_inputs(root: &WorkRoot, scene: &SceneContext, page: &Page) -> ColorizerResult<()> {
     scene.lighting_for(&page.page_id)?;
-    if spatial {
+    // Palette sheets omit locations in the request, but still rely on the reviewed regions.
+    if page.mask_rev.is_some() {
         crate::cmd_masks::verify_workspace_masks(root, page)
             .map_err(|error| invalid(format!("current masks for {}: {error}", page.page_id)))?;
     }
@@ -113,12 +104,7 @@ fn check_workspace_inputs(
         .iter()
         .find(|page| page.page_id == job.page_id)
         .ok_or_else(|| invalid("job page no longer exists"))?;
-    check_page_inputs(
-        root,
-        &scene,
-        page,
-        job.expected_role == ArtifactRole::ColorProposal,
-    )
+    check_page_inputs(root, &scene, page)
 }
 
 pub(crate) fn jobs(action: Jobs) -> ColorizerResult<Value> {
@@ -137,7 +123,7 @@ pub(crate) fn jobs(action: Jobs) -> ColorizerResult<Value> {
                 &caps,
                 mode.into(),
                 target_size,
-                |project| check_pending_inputs(&root, project, &caps),
+                |project| check_pending_inputs(&root, project),
             )?)
         }
         Jobs::BeginAttempt {
@@ -174,6 +160,9 @@ pub(crate) fn history(
             continue;
         }
         let request: RenderJobRequest = read(&path(root, format!("jobs/{name}"))?)?;
+        if name != format!("{}.json", request.render_job_id) {
+            return Err(invalid("request filename differs from the recorded job ID"));
+        }
         let all: Option<Vec<RenderAttempt>> = optional(&path(
             root,
             format!("jobs/{}.attempts.json", request.render_job_id),
@@ -187,15 +176,29 @@ pub(crate) fn history(
 }
 pub(crate) fn recovery(project_path: &Path) -> ColorizerResult<Value> {
     let root = open(project_path)?;
-    let _lock = root.lock()?;
+    let lock = root.lock()?;
     let p = load_project_unlocked(&root)?;
     let (jobs, attempts) = history(&root)?;
-    let recovery = colorizer_host::jobs::recover_host_jobs_with_check(
+    let mut recovery = colorizer_host::jobs::recover_host_jobs_with_check(
         &root,
         &p,
         &jobs,
         &attempts,
         |project, job| check_workspace_inputs(&root, project, job),
     )?;
-    Ok(json!({"project": p, "recovery": recovery}))
+    // Losing review evidence must not put a previously approved page back on a
+    // host queue. Only an explicit reopen can authorize another attempt.
+    let blocked = colorizer_review::review_blockers_with_lock(&p, &root, &lock)?;
+    if !blocked.is_empty() {
+        recovery
+            .accepted_pages
+            .retain(|id| !blocked.contains_key(id));
+        recovery.unaccepted_pages.extend(blocked.keys().cloned());
+        recovery.unaccepted_pages.sort();
+    }
+    let mut summary = json!({"project": p, "recovery": recovery});
+    if !blocked.is_empty() {
+        summary["recovery"]["blocked_review_reasons"] = json!(blocked);
+    }
+    Ok(summary)
 }

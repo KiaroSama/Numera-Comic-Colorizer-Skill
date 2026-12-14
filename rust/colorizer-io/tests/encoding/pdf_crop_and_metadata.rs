@@ -1,3 +1,5 @@
+#[path = "../support/sidecars.rs"]
+mod sidecars;
 use super::{encode_fixture, rar};
 use crate::{ExportFormat, ExportSpec, ImportOptions, InputSpec, import_project, verify_package};
 use colorizer_ir::{
@@ -517,20 +519,18 @@ fn chapter_declaration_failure_allows_a_corrected_retry_in_each_container() {
     ];
     let roots = [0, 1, 2].map(|i| WorkRoot::create(dir.join(i.to_string())).unwrap());
     let mut files = chapter_files();
-    for (valid, declaration) in [
-        (false, "<?xml version='1.0' encoding='utf-16'?>"),
-        (false, "<?xml standalone='yes'?>"),
+    for (valid, xml) in [
         (
-            true,
-            "\u{feff}<?xml \r\nversion = '1.0' encoding=\"Utf-8\" standalone='no' ?>",
+            false,
+            "<?xml version='1.0' encoding='utf-16'?><ComicInfo><Title>第１話</Title></ComicInfo>",
         ),
+        (
+            false,
+            "<?xml standalone='yes'?><ComicInfo><Title>第１話</Title></ComicInfo>",
+        ),
+        (true, sidecars::CORRECTED),
     ] {
-        let body = if valid {
-            "<?xml-stylesheet type='text/xsl'?><ComicInfo note='a]]>b'><Title>第１話 &amp; ★</Title><Manga>YesAndRightToLeft</Manga></ComicInfo>"
-        } else {
-            "<ComicInfo><Title>第１話</Title></ComicInfo>"
-        };
-        files[1].1 = format!("{declaration}{body}").into_bytes();
+        files[1].1 = xml.as_bytes().to_vec();
         for (name, bytes) in &files {
             fs::write(folder.join(name), bytes).unwrap();
         }
@@ -567,21 +567,7 @@ fn invalid_declaration_variants_never_publish_a_project() {
     fs::create_dir(&folder).unwrap();
     fs::write(folder.join("001.png"), &chapter_files()[0].1).unwrap();
     let root = WorkRoot::create(temp.path().join("reader")).unwrap();
-    for xml in [
-        "<?xml?><ComicInfo/>",
-        "<?xml unknown?><ComicInfo/>",
-        "<?xml version=1.0?><ComicInfo/>",
-        "<?xml version='1.0'encoding='UTF-8'?><ComicInfo/>",
-        "<?xml version='1.0' encoding='UTF-8' encoding='UTF-8'?><ComicInfo/>",
-        "<?xml version='1.0' standalone='no' encoding='utf-8'?><ComicInfo/>",
-        "<?xml version='1.0' encoding='US-ASCII'?><ComicInfo><Title>星</Title></ComicInfo>",
-        "<?xml version='1.0' standalone='true'?><ComicInfo/>",
-        "<?xml version='1.0' hidden='yes'?><ComicInfo/>",
-        "<?xml version='1.&#48;'?><ComicInfo/>",
-        "<?xml version='2.0'?><ComicInfo/>",
-        "<ComicInfo><Title>]]></Title></ComicInfo>",
-        "\x0c",
-    ] {
+    for &xml in sidecars::REJECTED {
         fs::write(folder.join("ComicInfo.xml"), xml).unwrap();
         let result = import_project(
             &InputSpec::Folder(folder.clone()),

@@ -23,42 +23,26 @@ pub(crate) struct ScopedPage {
     masks: MaskSet,
     membership: BTreeMap<u16, Sha256Digest>,
     regions: RegionEvidence,
-    geometry: BTreeMap<u16, ([u32; 4], [u32; 2])>,
-    labels_sha256: Sha256Digest,
+    targets: BTreeMap<u16, RegionTarget>,
 }
 impl ScopedPage {
     pub(crate) fn load(root: &WorkRoot, page: &Page) -> ColorizerResult<Self> {
-        let (masks, buffers, regions) = cmd_masks::load(root, page)?;
-        Self::from_buffers(root, page, masks, &buffers, regions)
+        let (masks, buffers, regions, labels_sha256) = cmd_masks::load_snapshot(root, page)?;
+        Self::from_buffers(masks, &buffers, regions, labels_sha256)
     }
 
     pub(crate) fn from_buffers(
-        root: &WorkRoot,
-        page: &Page,
         masks: MaskSet,
         buffers: &colorizer_vision::MaskBuffers,
         regions: RegionEvidence,
+        labels_sha256: Sha256Digest,
     ) -> ColorizerResult<Self> {
-        let labels_sha256 = Sha256Digest::from_file(root.resolve(&masks.r_relpath)?)?;
-        let mut geometry: BTreeMap<u16, ([u32; 4], [u32; 2])> = BTreeMap::new();
-        for (i, &label) in buffers.r.iter().enumerate().filter(|(_, v)| **v != 0) {
-            let x = (i % page.width as usize) as u32;
-            let y = (i / page.width as usize) as u32;
-            let (bounds, _) = geometry.entry(label).or_insert(([x, y, x, y], [x, y]));
-            bounds[0] = bounds[0].min(x);
-            bounds[2] = bounds[2].max(x);
-            bounds[3] = y;
-        }
-        for (b, _) in geometry.values_mut() {
-            b[2] = b[2] - b[0] + 1;
-            b[3] = b[3] - b[1] + 1;
-        }
+        let targets = colorizer_vision::region_targets(buffers, &masks.r_relpath, &labels_sha256)?;
         Ok(Self {
             membership: region_membership_hashes(&buffers.r),
             masks,
             regions,
-            geometry,
-            labels_sha256,
+            targets,
         })
     }
 
@@ -72,8 +56,8 @@ impl ScopedPage {
     }
 
     pub(crate) fn scope(&self, label: u16) -> ColorizerResult<AnchorScope> {
-        let (bounds, interior) = *self
-            .geometry
+        let target = self
+            .targets
             .get(&label)
             .ok_or_else(|| invalid("unknown region label for current mask"))?;
         Ok(AnchorScope {
@@ -82,13 +66,7 @@ impl ScopedPage {
             source_sha256: self.masks.source_sha256.clone(),
             mask_rev: self.masks.revision,
             mask_sha256: self.masks.mask_sha256.clone(),
-            target: RegionTarget {
-                label,
-                bounds,
-                interior,
-                labels_relpath: self.masks.r_relpath.clone(),
-                labels_sha256: self.labels_sha256.clone(),
-            },
+            target: target.clone(),
         })
     }
 }
@@ -128,7 +106,10 @@ pub(crate) fn assignments(
                 let loaded = pages.get_mut(&page.page_id).expect("loaded page");
                 // Numeric labels and color fields can be reused by a later manual assignment.
                 let same_pixels = scope.source_sha256 == page.canonical_sha256
-                    && (scope.target.labels_sha256 == loaded.labels_sha256
+                    && (loaded
+                        .targets
+                        .get(&label)
+                        .is_some_and(|t| t.labels_sha256 == scope.target.labels_sha256)
                         || scope
                             .membership_sha256
                             .as_ref()

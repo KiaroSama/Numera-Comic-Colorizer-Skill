@@ -1,8 +1,6 @@
 use crate::store::{path, read_bounded, read_json};
 use colorizer_ir::*;
-use image::{ColorType, ImageDecoder, ImageFormat, ImageReader};
 use serde::Deserialize;
-use std::io::Cursor;
 
 #[derive(Deserialize, PartialEq, Eq)]
 struct Identity {
@@ -147,17 +145,7 @@ fn verify(
     if Sha256Digest::from_bytes(&support) != receipt.support_sha256 {
         return Err(conflict("projected guide support digest mismatch"));
     }
-    colorizer_vision::still::inspect_still(&support, ImageFormat::Png)?;
-    let decoder = ImageReader::with_format(Cursor::new(support), ImageFormat::Png)
-        .into_decoder()
-        .map_err(|e| conflict(&e.to_string()))?;
-    if decoder.dimensions() != (receipt.width, receipt.height)
-        || decoder.color_type() != ColorType::L8
-    {
-        return Err(conflict(
-            "projected guide support must be a native 8-bit grayscale PNG",
-        ));
-    }
+    colorizer_vision::decode_guide_mask(&support, (receipt.width, receipt.height))?;
     if let Some(hash) = &receipt.identity.mask_sha256 {
         let masks: MaskSet = read_json(&path(root, format!("masks/{}.json", job.page_id))?)?;
         if hash != &masks.mask_sha256 || masks.revision != job.mask_rev {

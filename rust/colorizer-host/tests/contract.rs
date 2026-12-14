@@ -594,3 +594,68 @@ fn split_scan_host_receipt_binds_the_original_and_the_correct_green() {
     assert_eq!(rgb.dimensions(), (16, 16));
     assert!(rgb.pixels().all(|p| p[0] <= 2 && p[1] >= 253 && p[2] <= 3));
 }
+
+#[test]
+fn ordinary_stills_keep_their_format_and_measured_bytes() {
+    use image::ImageFormat::{Jpeg, Png, Tiff, WebP};
+
+    for format in [Png, Jpeg, WebP, Tiff] {
+        let mut ex = Exchange::new();
+        let ext = format.extensions_str()[0];
+        let rel = RelativeWorkPath::new(format!("candidates/still.{ext}")).unwrap();
+        let file = ex.root.resolve(&rel).unwrap();
+        image::RgbImage::from_pixel(4, 4, image::Rgb([100, 178, 221]))
+            .save_with_format(&file, format)
+            .unwrap();
+        let digest = Sha256Digest::from_file(&file).unwrap();
+        let artifact = &mut ex.result.artifacts[0];
+        artifact.relpath = rel;
+        artifact.sha256 = None;
+        artifact.format = None;
+        let IngestOutcome::CandidateReady(receipt) = ex.ingest() else {
+            panic!("expected a single {format:?} frame");
+        };
+        assert_eq!(receipt.sha256, digest);
+        assert_eq!(receipt.artifact.format.as_deref(), Some(ext));
+        let (verified, image) = load_eligible_image(&ex.root, &ex.job.render_job_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(verified, receipt);
+        assert_eq!((image.width(), image.height()), (4, 4));
+        assert_eq!(image, image::open(&file).unwrap());
+    }
+}
+
+#[test]
+fn two_originals_for_the_same_role_do_not_choose_a_winner_by_array_order() {
+    let mut ex = Exchange::new();
+    let id = &ex.job.render_job_id;
+    let history = ex.root.path().join(format!("jobs/{id}.attempts.json"));
+    let saved = std::fs::read(&history).unwrap();
+    let attempt: RenderAttempt = load(ex.temp.path(), "attempt.json");
+    let mut other = ex.result.artifacts[0].clone();
+    other.relpath = RelativeWorkPath::new("candidates/second.png").unwrap();
+    other.sha256 = None;
+    image::RgbImage::from_pixel(4, 4, image::Rgb([19, 34, 59]))
+        .save(ex.root.resolve(&other.relpath).unwrap())
+        .unwrap();
+    ex.result.artifacts.push(other);
+    for _ in 0..2 {
+        assert!(ex.result.validate_binding(&ex.job, &attempt).is_err());
+        let IngestOutcome::Quarantined { reasons } = ex.ingest() else {
+            panic!("accepted two different host originals in the same role");
+        };
+        assert!(
+            reasons
+                .iter()
+                .any(|reason| reason.contains("multiple originals"))
+        );
+        assert!(load_eligible_candidate(&ex.root, id).unwrap().is_none());
+        assert_eq!(std::fs::read(&history).unwrap(), saved);
+        ex.result.artifacts.reverse();
+    }
+    ex.result.artifacts[1].role = ArtifactRole::PaletteSheet;
+    assert!(ex.result.validate_binding(&ex.job, &attempt).is_ok());
+    assert!(matches!(ex.ingest(), IngestOutcome::CandidateReady(_)));
+    assert_eq!(ex.state(), JobState::Validated);
+}

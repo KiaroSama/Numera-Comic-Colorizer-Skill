@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::Path,
 };
 
@@ -57,6 +57,21 @@ impl Sha256Digest {
     }
     pub fn from_file(path: impl AsRef<Path>) -> ColorizerResult<Self> {
         Self::from_reader(File::open(path)?)
+    }
+    /// Check the open handle and cap the stream in case the file grows during hashing.
+    pub fn from_bounded_file(path: impl AsRef<Path>, limit: u64) -> ColorizerResult<Self> {
+        let file = File::open(path)?;
+        let meta = file.metadata()?;
+        let exceeded = || ColorizerError::BudgetExhausted("file digest size".into());
+        if !meta.is_file() || meta.len() > limit {
+            return Err(exceeded());
+        }
+        let mut bytes = file.take(limit.saturating_add(1));
+        let digest = Self::from_reader(&mut bytes)?;
+        if bytes.limit() == 0 {
+            return Err(exceeded());
+        }
+        Ok(digest)
     }
     pub fn from_reader(mut input: impl io::Read) -> ColorizerResult<Self> {
         struct Sink(Sha256);

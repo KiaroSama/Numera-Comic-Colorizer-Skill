@@ -49,11 +49,11 @@ pub fn build_review_pack(
 ) -> ColorizerResult<ReviewPack> {
     let _lock = root.lock()?;
     let page = files::page(project, page_id)?;
-    let (report, policy) = qa::review_report(project, root, page, None)?;
+    let (report, policy, current) = qa::review_report(project, root, page, None)?;
     if &report != qa {
         return Err(invalid("review pack must use the current QA report"));
     }
-    write_pack(project, root, page, qa, policy.as_ref())
+    write_pack(&current, root, page, qa, policy.as_ref())
 }
 
 fn crop_files(id: &str) -> [String; 2] {
@@ -93,15 +93,14 @@ pub(crate) fn artifact_paths(qa: &QaReport) -> ColorizerResult<Vec<RelativeWorkP
 }
 
 pub(crate) fn write_pack(
-    project: &Project,
+    current: &Current,
     root: &WorkRoot,
     page: &Page,
     qa: &QaReport,
     policy: Option<&Sha256Digest>,
 ) -> ColorizerResult<ReviewPack> {
     let page_id = &page.page_id;
-    let current = Current::load(project, root, page)?;
-    let mut pack = expected_pack(root, page, &current, qa, true)?;
+    let mut pack = expected_pack(root, page, current, qa, true)?;
     pack.review_pack_sha256 = pack.digest(policy)?;
     files::atomic_json(&path(root, format!("review/{page_id}/pack.json"))?, &pack)?;
     Ok(pack)

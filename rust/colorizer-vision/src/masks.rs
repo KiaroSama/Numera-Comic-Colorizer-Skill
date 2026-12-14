@@ -420,53 +420,9 @@ fn validate_paths(page: &Page, masks: &MaskSet) -> ColorizerResult<()> {
     Ok(())
 }
 
-fn gray8(
-    root: &WorkRoot,
-    relative: &RelativeWorkPath,
-    size: (u32, u32),
-) -> ColorizerResult<Vec<u8>> {
-    match crate::still::mask_png(&root.resolve(relative)?, size, 8)? {
-        DynamicImage::ImageLuma8(img) => Ok(img.into_raw()),
-        _ => Err(invalid("protection masks must be grayscale PNG8")),
-    }
-}
-
-/// Read the native planes without converting color channels or label depths.
-/// Callers must also check the manifest identity and the complete mask digest.
-pub fn load_mask_buffers(root: &WorkRoot, masks: &MaskSet) -> ColorizerResult<MaskBuffers> {
-    let (width, height) = (masks.width, masks.height);
-    let read_plane = |p: &RelativeWorkPath| gray8(root, p, (width, height));
-    let r = match crate::still::mask_png(&root.resolve(&masks.r_relpath)?, (width, height), 16)? {
-        DynamicImage::ImageLuma16(img) => img.into_raw(),
-        _ => return Err(invalid("region IDs must be grayscale PNG16")),
-    };
-    let out = MaskBuffers {
-        width,
-        height,
-        p: read_plane(&masks.p_relpath)?,
-        e: read_plane(&masks.e_relpath)?,
-        u: read_plane(&masks.u_relpath)?,
-        a: read_plane(&masks.a_relpath)?,
-        r,
-    };
-    out.validate().map_err(|error| invalid(error.to_string()))?;
-    Ok(out)
-}
-
-/// Loads the optional revision-bound, 8-bit automatic protection plane.
-pub fn load_auto_protection(
-    page: &Page,
-    masks: &MaskSet,
-    root: &WorkRoot,
-) -> ColorizerResult<Option<Vec<u8>>> {
-    let Some(path) = &masks.auto_p_relpath else {
-        return Ok(None);
-    };
-    if path != &mask_path(page, masks.revision, &masks.mask_sha256, "auto-p")? {
-        return Err(invalid("invalid automatic protection artifact binding"));
-    }
-    gray8(root, path, (page.width, page.height)).map(Some)
-}
+mod snapshot;
+use snapshot::gray8;
+pub use snapshot::{load_auto_protection, load_mask_buffers, load_verified_masks};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MaskRevisionOptions<'a> {

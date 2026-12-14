@@ -41,7 +41,7 @@ pub fn planned_attachment_count(
     let mut cache = EvidenceCache::default();
     let mut max = 0;
     for page in pages_needing_jobs(project) {
-        let (references, _) = input_bindings(root, bible, page, &mut cache)?;
+        let (references, _) = input_bindings(root, project, bible, page, &mut cache)?;
         max = max.max(attachment_count(&references));
     }
     Ok(max)
@@ -62,15 +62,14 @@ pub fn select_palette_route(
 
 fn input_bindings(
     root: &WorkRoot,
+    project: &Project,
     bible: &ColorBible,
     page: &Page,
     cache: &mut EvidenceCache,
 ) -> ColorizerResult<(Vec<JobReferenceInput>, Vec<RegionColorMapping>)> {
-    let current = crate::current_regions::CurrentRegions::load(root, page, bible)?;
+    let current = crate::current_regions::CurrentRegions::load(root, project, page)?;
     let mut required = BTreeMap::<_, BTreeSet<_>>::new();
     let mut mappings = BTreeMap::new();
-    let mut masks = None;
-    let mut labels_sha256 = None;
     let mut material_entries = 0usize;
     for character in &bible.characters {
         for anchor in &character.anchors {
@@ -78,23 +77,10 @@ fn input_bindings(
                 if scope.page_id != page.page_id {
                     continue;
                 }
-                if masks.is_none() {
-                    masks = Some(read_json(&path(
-                        root,
-                        format!("masks/{}.json", page.page_id),
-                    )?)?);
-                }
-                scope.validate(page, masks.as_ref().expect("loaded mask"))?;
-                if labels_sha256.is_none() {
-                    labels_sha256 = Some(Sha256Digest::from_file(
-                        root.resolve(&scope.target.labels_relpath)?,
-                    )?);
-                }
-                if labels_sha256.as_ref() != Some(&scope.target.labels_sha256) {
-                    return Err(ColorizerError::DigestMismatch(
-                        "character target labels".into(),
-                    ));
-                }
+                current
+                    .as_ref()
+                    .ok_or_else(|| ColorizerError::MissingArtifact("current mask manifest".into()))?
+                    .validate_scope(page, scope, &anchor.target_region_id)?;
             }
             let swatch = character
                 .swatches
@@ -113,7 +99,9 @@ fn input_bindings(
                 swatch_key: swatch.key.clone(),
                 srgb: swatch.srgb,
             };
-            if current.as_ref().is_some_and(|rows| !rows.allows(&mapping)) {
+            if let Some(rows) = &current
+                && !rows.bind_anchor(&mut mapping)?
+            {
                 continue;
             }
             // Count and copy profiles only after the current page accepts the binding.
@@ -167,7 +155,10 @@ fn input_bindings(
             }
             cache.bank = Some(records);
         }
-        let records = cache.bank.as_ref().expect("loaded bank");
+        let records = cache
+            .bank
+            .as_ref()
+            .ok_or_else(|| ColorizerError::MissingArtifact("approved reference bank".into()))?;
         for (id, bindings) in required {
             let r = records
                 .get(id)
@@ -223,6 +214,9 @@ fn input_bindings(
             });
         }
         refs.sort_by_key(|r| r.priority);
+    }
+    if let Some(current) = current {
+        current.add_reviewed_colors(&bible.characters, &mut mappings)?;
     }
     Ok((refs, mappings.into_values().collect()))
 }
@@ -424,11 +418,17 @@ pub(crate) fn stale_job_context(
     })
 }
 
-fn prepared_route(root: &WorkRoot, job: &RenderJobRequest) -> ColorizerResult<RouteSelection> {
+fn prepared_route(
+    root: &WorkRoot,
+    job: &RenderJobRequest,
+    fresh: bool,
+) -> ColorizerResult<RouteSelection> {
     let job_id = &job.render_job_id;
     let prompt: PromptPack = read_json(&path(root, format!("jobs/{job_id}.prompt.json"))?)?;
     let has_materials = job.region_mappings.iter().any(|m| !m.materials.is_empty());
-    if (has_materials && build_prompt_pack(job, prompt.route)? != prompt)
+    if (prompt.route == RouteSelection::PaletteOnlyFallback)
+        != (job.expected_role == ArtifactRole::PaletteSheet)
+        || ((has_materials || fresh) && build_prompt_pack(job, prompt.route)? != prompt)
         || prompt.prompt != job.prompt_text
         || prompt.forbidden_changes != job.forbidden_changes
     {
@@ -457,7 +457,7 @@ pub(crate) fn validate_attempt_route(
     job: &RenderJobRequest,
     caps: &HostCapabilities,
 ) -> ColorizerResult<()> {
-    check_host_route(job, caps, prepared_route(root, job)?)
+    check_host_route(job, caps, prepared_route(root, job, false)?)
 }
 
 fn validate_submission_bindings(
@@ -465,49 +465,60 @@ fn validate_submission_bindings(
     project: &Project,
     job: &RenderJobRequest,
 ) -> ColorizerResult<()> {
-    let has_bound_inputs = !job.references.is_empty() || !job.region_mappings.is_empty();
-    let Some(bible) = optional_json::<ColorBible>(&path(root, "color-bible.json")?)? else {
-        // The crate API also accepts a legacy in-memory palette with no persisted archive.
-        let needs_palette = job
-            .region_mappings
-            .iter()
-            .any(|m| !m.materials.is_empty() || m.target.is_some())
-            || job
-                .references
-                .iter()
-                .any(|r| r.role == "character_material_patch")
-            || project.cast_scope_active
-            || job.cast_approval_sha256.is_some()
-            || path(root, format!("references/palette-{}.json", job.palette_rev))?.try_exists()?;
-        return if needs_palette {
-            Err(ColorizerError::MissingArtifact(
-                "current locked palette".into(),
-            ))
-        } else {
-            Ok(())
-        };
-    };
-    bible.validate_locked_revision(project.color_bible_rev)?;
-    if !has_bound_inputs
-        && !bible
-            .characters
-            .iter()
-            .flat_map(|state| &state.anchors)
-            .any(|anchor| {
-                anchor
-                    .scope
-                    .as_ref()
-                    .is_none_or(|scope| scope.page_id == job.page_id)
-            })
-    {
-        return Ok(());
-    }
     let page = project
         .pages
         .iter()
         .find(|page| page.page_id == job.page_id)
         .ok_or_else(|| ColorizerError::Conflict("job page no longer exists".into()))?;
-    let (references, current) = input_bindings(root, &bible, page, &mut EvidenceCache::default())?;
+    if job.source_dims != [page.width, page.height]
+        || (project.scene_context_rev.is_some() && !job.covers_page(page))
+    {
+        return Err(ColorizerError::Conflict(
+            "request differs from the current page geometry. Prepare a new job".into(),
+        ));
+    }
+    let (references, mut current) = if let Some(bible) =
+        optional_json::<ColorBible>(&path(root, "color-bible.json")?)?
+    {
+        bible.validate_locked_revision(project.color_bible_rev)?;
+        input_bindings(root, project, &bible, page, &mut EvidenceCache::default())?
+    } else {
+        // Library callers may provide a palette only in memory. Anonymous colors come
+        // from the reviewed masks and must still be checked, even on the palette route.
+        if project.cast_scope_active
+            || job.cast_approval_sha256.is_some()
+            || job.region_mappings.iter().any(|m| !m.materials.is_empty())
+            || job
+                .references
+                .iter()
+                .any(|r| r.role == "character_material_patch")
+            || path(root, format!("references/palette-{}.json", job.palette_rev))?.try_exists()?
+        {
+            return Err(ColorizerError::MissingArtifact(
+                "current locked palette".into(),
+            ));
+        }
+        let regions = crate::current_regions::CurrentRegions::load(root, project, page)?;
+        if regions.is_none()
+            && job
+                .region_mappings
+                .iter()
+                .all(|m| m.target.is_none() && m.swatch_key != "manual-rgb")
+        {
+            // Legacy standalone exchanges have no local mask files or direct RGB bindings.
+            return Ok(());
+        }
+        let mut mappings = BTreeMap::new();
+        regions
+            .ok_or_else(|| ColorizerError::MissingArtifact("current mask manifest".into()))?
+            .add_reviewed_colors(&[], &mut mappings)?;
+        (Vec::new(), mappings.into_values().collect())
+    };
+    if job.expected_role == ArtifactRole::PaletteSheet {
+        for mapping in &mut current {
+            mapping.target = None;
+        }
+    }
     let mut required: BTreeMap<_, _> = current
         .iter()
         .map(|mapping| (&mapping.region_id, mapping))
@@ -523,8 +534,13 @@ fn validate_submission_bindings(
             continue;
         }
         if mapping.materials.is_empty() {
+            let reason = if approved.materials.is_empty() {
+                "job differs from the approved color or target for region"
+            } else {
+                "job is missing the approved material for region"
+            };
             return Err(ColorizerError::Conflict(format!(
-                "job is missing the approved material for region {}; prepare a new job",
+                "{reason} {}; prepare a new job",
                 mapping.region_id
             )));
         }
@@ -559,9 +575,14 @@ fn validate_submission_bindings(
             )));
         }
     }
-    if let Some((region, _)) = required.first_key_value() {
+    if let Some((region, mapping)) = required.first_key_value() {
+        let missing = if mapping.materials.is_empty() {
+            "region"
+        } else {
+            "material for region"
+        };
         return Err(ColorizerError::Conflict(format!(
-            "job is missing the approved material for region {region}; prepare a new job"
+            "job is missing the approved {missing} {region}; prepare a new job"
         )));
     }
     let actual_refs: BTreeMap<_, _> = job
@@ -602,7 +623,7 @@ fn submission_route(
         return Err(error);
     }
     validate_submission_bindings(root, project, job)?;
-    let route = prepared_route(root, job)?;
+    let route = prepared_route(root, job, true)?;
     if route == RouteSelection::AwaitingHostRender {
         return Err(ColorizerError::Conflict(
             "job is waiting for a capable host; prepare a new job before submission".into(),

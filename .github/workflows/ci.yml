@@ -173,6 +173,10 @@ jobs:
             '.cases[9].status = "not_exercised" | recount' \
             '.cases[21].status = "pass" | recount' \
             '.physical_gpu = false | .cases[26].status = "pass" | recount' \
+            'if .physical_gpu then .physical_gpu = false | .cases[26].status = "pending_hardware" else .physical_gpu = true | .cases[26].status = "pass" end | recount' \
+            '.physical_gpu = true | .parity.runs[1] = "cpu" | .cases[26].status = "pass" | recount' \
+            'del(.parity.fallback_reason)' \
+            'del(.live)' \
             '.cases[3].evidence = " \t\n "' \
             'del(.cases[2].expected)' \
             '.cases[2].scenario = .cases[1].scenario' \
@@ -185,13 +189,28 @@ jobs:
               exit 1
             fi
           done
+          log INFO "Verified all 39 identities and rejected all 14 inconsistent reports."
       - name: Save offline case verdicts
+        id: verdicts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: colorizer-offline-acceptance
           path: ${{ runner.temp }}/offline-acceptance.json
           retention-days: 14
           if-no-files-found: error
+      - name: Link each verdict to the complete evidence
+        env:
+          ARTIFACT_URL: ${{ steps.verdicts.outputs.artifact-url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$ARTIFACT_URL"
+          {
+            printf '## Offline acceptance for `%s`\n\n' "$GITHUB_SHA"
+            printf 'A22 needs live host evidence. A27 requires both depths on a physical GPU.\n\n'
+            printf '| Case | Status | Evidence |\n|---|---|---|\n'
+            jq -r --arg link "$ARTIFACT_URL" '.cases[] | "| \(.id) | \(.status) | [Report](\($link)) |"' "$RUNNER_TEMP/offline-acceptance.json"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Save developer evaluator for local live verification
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -234,14 +253,29 @@ jobs:
           work=$(mktemp -d)
           trap 'rm -rf -- "$work"' EXIT
           export HOME="$work"
-          archive=claude-code-linux-x64-2.1.346.tgz
+          archive=claude-code-linux-x64-2.1.347.tgz
           curl -fsSL --retry 3 "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/$archive" -o "$work/$archive"
-          expected=43aac5c418512f8b27175884b005640d719841b4840e38246c39a6b4206114762dd4ddefd24ec007447a31915baa4501bd17255f9443f650cd7d832aacfaccf3
+          expected=d77652855330a16b626d8bd3fa0977c040d38b0905a35b1562d5d158d2a2ae0c6482dc5adbdf0ad32711d8bdb4d2acb7486429698babe3e0fb57616a00a7e649
           printf '%s  %s\n' "$expected" "$work/$archive" | sha512sum --check --strict
           tar -xzf "$work/$archive" -C "$work" --strip-components=1 package/claude
           chmod +x "$work/claude"
           "$work/claude" plugin validate .
           "$work/claude" plugin validate .claude-plugin/marketplace.json
+          export CLAUDE_CONFIG_DIR="$work/profile"
+          export NO_COLOR=1 COLUMNS=180
+          mkdir -p "$CLAUDE_CONFIG_DIR" "$work/client"
+          cd "$work/client"
+          "$work/claude" plugin marketplace add "$GITHUB_WORKSPACE"
+          name=numera-comic-colorizer
+          id="$name@numera-comic-colorizer-skill"
+          "$work/claude" plugin install "$id"
+          "$work/claude" plugin list > "$work/installed.txt"
+          grep -F -- "$id" "$work/installed.txt"
+          grep -iw enabled "$work/installed.txt"
+          "$work/claude" plugin details "$name" > "$work/details.txt"
+          grep -E '(^|[^[:alnum:]_-])numera-comic-colorizer([^[:alnum:]_-]|$)' "$work/details.txt"
+          grep -F numera-comic-colorizer-character-sheets "$work/details.txt"
+          "$work/claude" plugin uninstall "$id"
 
   workspace:
     name: Rust workspace (${{ matrix.platform }})

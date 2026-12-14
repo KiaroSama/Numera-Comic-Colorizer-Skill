@@ -11,10 +11,15 @@ use std::{
 use serde_json::Value;
 use tempfile::TempDir;
 
+// An integration-test executable can opt into the extracted release CLI before its first call.
+pub static CLI: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 pub fn run<const N: usize>(cwd: &Path, args: [&str; N]) -> Output {
     let stdout = tempfile::NamedTempFile::new_in(cwd).unwrap();
     let stderr = tempfile::NamedTempFile::new_in(cwd).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_numera-comic-colorizer"));
+    let mut command = Command::new(
+        CLI.get_or_init(|| PathBuf::from(env!("CARGO_BIN_EXE_numera-comic-colorizer"))),
+    );
     command
         .current_dir(cwd)
         .arg("--json")

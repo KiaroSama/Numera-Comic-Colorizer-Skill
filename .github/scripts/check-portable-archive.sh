@@ -29,6 +29,20 @@ else
     unzip -q "$archive_dir/$archive_name" -d portable
 fi
 cli="./portable/bin/$binary"
+log INFO "Replaying folder, CBZ and CBR metadata recovery and delivery with the extracted CLI."
+(
+    NUMERA_PORTABLE_TEST_CLI="$PWD/portable/bin/$binary"
+    if [[ "$binary" == *.exe ]]; then
+        NUMERA_PORTABLE_TEST_CLI=$(cygpath -w "$NUMERA_PORTABLE_TEST_CLI")
+    fi
+    export NUMERA_PORTABLE_TEST_CLI
+    cd "$GITHUB_WORKSPACE"
+    cargo test --workspace --all-features --locked --target "$MATRIX_TARGET" \
+        --test portable_metadata --color never -- --nocapture
+) 2>&1 | tee metadata-replay.log
+grep -Fq 'Using the extracted portable executable for all chapter operations.' metadata-replay.log
+grep -Fq 'test result: ok. 1 passed' metadata-replay.log
+log INFO "The portable CLI rejected invalid sidecars and an altered delivery. Corrected files passed."
 fixture=./portable/examples/character-correspondence
 log INFO "Installing and removing both skills through every host format."
 for host in agent-plugins agent-bundle claude-code codex cursor antigravity copilot devin hermes kimi kiro muse gemini qwen pi opencode opencode-config skills-only; do

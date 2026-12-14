@@ -2,9 +2,11 @@
 
 Run `status --project <path>` and `resume --project <path>` on the existing project. Read the journal and `work/logs/` to locate the last committed step. Preserve original files, accepted pages, and passing receipts whose evidence has not changed. Resume only missing or invalidated work.
 
+If a reviewed page appears under `unaccepted_pages`, look for its entry in `recovery.blocked_review_reasons`. Restore the matching QA, original files and review ledger. Run `qa verify-review` and check `resume` again. This also records an older approval for an unchanged color page without rendering it. Keep a missing receipt out of the host queue until the reviewer explicitly reopens the page.
+
 `ready_job_ids` contains requests whose stored route and current project inputs allow a new attempt. Read `blocked_job_reasons` for each blocked ID. Re-prepare obsolete requests after updating the palette or host. Use `reconcile_attempts` to look up an existing attempt by its original job and attempt IDs. The CLI checks the supplied host capabilities again before recording a new intent.
 
-For a locked chapter, restore a missing palette, style lock or scene context from the matching project revision. A spatial job also needs the current mask manifest, rasters, `masks/<page>.regions.json` and `regions/<page>.json`. The label counts and bounds must match the rasters. Check `resume` after restoring these files. A blocked request keeps its attempt budget. Reconcile any existing submission before starting another one.
+For a locked chapter, restore a missing palette, style lock or scene context from the matching project revision. On a masked page, both spatial and palette-only requests need the current mask manifest, rasters, `masks/<page>.regions.json` and `regions/<page>.json`. The label counts and bounds must match the rasters. Check `resume` after restoring these files. A blocked request keeps its attempt budget. Reconcile any existing submission before starting another one.
 
 | State | Action |
 | --- | --- |

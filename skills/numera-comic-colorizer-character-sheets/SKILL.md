@@ -11,6 +11,8 @@ compatibility: Requires the portable numera-comic-colorizer binary on Windows or
 
 Prepare one physical color PNG for each appearance in the chapter. Show the complete set of registered sheets to the human and wait for their explicit acceptance before coloring any page.
 
+Use the approved character and state IDs for a named region even when someone entered its color by hand. Check its swatch and RGB against the locked palette. Leave an anonymous direct color unassigned. The host marker `manual-rgb` cannot establish a character, a sheet or a reference crop.
+
 After approval, return the registered sheet IDs and the accepted packet digest to [the chapter skill](../numera-comic-colorizer/SKILL.md). If the host adds a plugin prefix, use its registered name for `numera-comic-colorizer`. Compare `metadata.version` in both loaded `SKILL.md` files with `numera-comic-colorizer --version`. If the host still shows an older copy after an update, start a new session and check again. Hand off the chapter once all three versions match and the approved packet still covers the selected pages.
 
 ## Identify the cast and sources

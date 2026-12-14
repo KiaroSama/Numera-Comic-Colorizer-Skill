@@ -1,6 +1,6 @@
 //! Checks that must agree between source images, package QA and host originals.
 use colorizer_ir::{ColorizerError, ColorizerResult, Sha256Digest};
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, metadata::Orientation};
+use image::{DynamicImage, ImageFormat, ImageReader, metadata::Orientation};
 use std::{
     fs::File,
     io::{Cursor, Read},
@@ -167,7 +167,7 @@ fn cmyk_to_rgb(data: &mut Vec<u8>) {
     data.truncate(3 * pixels);
 }
 
-fn png_bytes(path: &Path, limit: u64) -> ColorizerResult<Vec<u8>> {
+pub(crate) fn png_bytes(path: &Path, limit: u64) -> ColorizerResult<Vec<u8>> {
     let file = File::open(path)?;
     let info = file.metadata()?;
     if !info.is_file() || info.len() > limit {
@@ -181,7 +181,7 @@ fn png_bytes(path: &Path, limit: u64) -> ColorizerResult<Vec<u8>> {
     Ok(bytes)
 }
 
-fn decode_png(bytes: &[u8], size: (u32, u32)) -> ColorizerResult<DynamicImage> {
+fn decode_png(bytes: &[u8], size: (u32, u32), max_alloc: u64) -> ColorizerResult<DynamicImage> {
     if u64::from(size.0) * u64::from(size.1) > 64 << 20 {
         return Err(ColorizerError::BudgetExhausted("PNG pixel limit".into()));
     }
@@ -189,14 +189,15 @@ fn decode_png(bytes: &[u8], size: (u32, u32)) -> ColorizerResult<DynamicImage> {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(size.0);
     limits.max_image_height = Some(size.1);
-    limits.max_alloc = Some(512 << 20);
+    limits.max_alloc = Some(max_alloc);
     reader.limits(limits);
-    let decoder = reader.into_decoder().map_err(invalid)?;
-    if decoder.dimensions() != size {
+    inspect_still(bytes, ImageFormat::Png)?;
+    // ImageReader::decode applies limits to PNG metadata and reserves the pixel buffer.
+    let image = reader.decode().map_err(invalid)?;
+    if (image.width(), image.height()) != size {
         return Err(invalid("PNG dimensions do not match the page"));
     }
-    inspect_still(bytes, ImageFormat::Png)?;
-    DynamicImage::from_decoder(decoder).map_err(invalid)
+    Ok(image)
 }
 
 /// Read, hash and decode one snapshot. Never reopen a checked path to obtain pixels.
@@ -210,23 +211,38 @@ pub fn verified_png(
     if Sha256Digest::from_bytes(&bytes) != *expected {
         return Err(ColorizerError::DigestMismatch("page PNG".into()));
     }
-    decode_png(&bytes, size)
+    decode_png(&bytes, size, 512 << 20)
 }
 
-pub(crate) fn mask_png(path: &Path, size: (u32, u32), depth: u8) -> ColorizerResult<DynamicImage> {
-    let bytes = png_bytes(path, 256 << 20)?;
+pub(crate) fn mask_png(bytes: &[u8], size: (u32, u32), depth: u8) -> ColorizerResult<DynamicImage> {
     // Image decoders can expand palettes and sub-byte grayscale. Require native samples.
     if bytes.get(24..26) != Some(&[depth, 0]) {
-        return Err(invalid(
-            "expected a native grayscale mask with the required bit depth",
-        ));
+        return Err(invalid(format!(
+            "expected a native grayscale PNG{depth} mask"
+        )));
     }
-    decode_png(&bytes, size)
+    decode_png(bytes, size, 256 << 20).map_err(|error| match error {
+        ColorizerError::UnsupportedInput(_) => invalid("masks require a still PNG image"),
+        other => other,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn png_headers_do_not_bypass_the_decoded_byte_budget() {
+        let mut png = Cursor::new(Vec::new());
+        image::GrayImage::new(64, 64)
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        let bytes = png.into_inner();
+        assert!(bytes.len() < 4096);
+        assert!(!png_declarations(&bytes).unwrap().animated);
+        assert!(decode_png(&bytes, (64, 64), 4095).is_err());
+        assert!(decode_png(&bytes, (64, 64), 128 << 20).is_ok());
+    }
 
     #[test]
     fn png_inspection_skips_payloads_and_rejects_truncated_headers() {

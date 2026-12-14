@@ -1,6 +1,6 @@
 use crate::invalid;
 use colorizer_ir::{ChapterMetadata, ColorizerError, ColorizerResult, Project};
-use std::{collections::HashSet, fmt::Write as _};
+use std::collections::HashSet;
 
 pub(crate) const NAME: &str = "ComicInfo.xml";
 pub(crate) const MAX_BYTES: u64 = 256 << 10;
@@ -19,7 +19,7 @@ pub(crate) fn is_comic_info(path: &str) -> bool {
 pub(crate) fn check_size(size: u64) -> ColorizerResult<()> {
     if size > MAX_BYTES {
         return Err(ColorizerError::BudgetExhausted(
-            "ComicInfo.xml byte limit".into(),
+            "ComicInfo.xml exceeds 256 KiB. Shorten the metadata and retry.".into(),
         ));
     }
     Ok(())
@@ -54,7 +54,7 @@ impl ComicInfo {
 }
 
 fn malformed() -> ColorizerError {
-    invalid("invalid ComicInfo.xml")
+    invalid("Invalid ComicInfo.xml. Correct the XML 1.0 markup, save as UTF-8 and retry.")
 }
 
 fn xml_char(c: char) -> bool {
@@ -158,7 +158,7 @@ fn declaration(mut rest: &str, ascii: bool) -> ColorizerResult<()> {
                     || ascii && value.eq_ignore_ascii_case("US-ASCII"))
                 {
                     return Err(invalid(
-                        "ComicInfo.xml encoding does not match the supported UTF-8 input",
+                        "ComicInfo.xml encoding does not match the input. Save as UTF-8, update the declaration and retry.",
                     ));
                 }
                 encoding = true;
@@ -350,7 +350,9 @@ fn export_chapter(project: &Project) -> Option<ChapterMetadata> {
 }
 
 fn element(xml: &mut String, tag: &str, value: &str) -> ColorizerResult<()> {
-    write!(xml, "  <{tag}>").expect("writing to String");
+    xml.push_str("  <");
+    xml.push_str(tag);
+    xml.push('>');
     for c in value.chars() {
         match c {
             '&' => xml.push_str("&amp;"),
@@ -364,7 +366,9 @@ fn element(xml: &mut String, tag: &str, value: &str) -> ColorizerResult<()> {
         }
         check_size(xml.len() as u64)?;
     }
-    writeln!(xml, "</{tag}>").expect("writing to String");
+    xml.push_str("</");
+    xml.push_str(tag);
+    xml.push_str(">\n");
     Ok(())
 }
 

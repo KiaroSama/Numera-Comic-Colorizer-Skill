@@ -363,9 +363,15 @@ pub(crate) fn run(
         Ok(report) => json!(report),
         Err(error) => json!({"status":"fail","local_export":"fail","evidence":error.to_string()}),
     });
-    let physical_gpu = raster.as_ref().is_ok_and(|(_, physical)| *physical);
+    let parity = raster.as_ref().ok();
     emit(
-        &json!({"counts":counts,"cases":evidence,"live":live_status,"physical_gpu":physical_gpu}),
+        &json!({
+            "counts": counts,
+            "cases": evidence,
+            "live": live_status,
+            "physical_gpu": parity.is_some_and(parity::Parity::confirmed),
+            "parity": parity.map(parity::Parity::report),
+        }),
         out,
     )?;
     require(
@@ -418,12 +424,14 @@ fn evidence_for(result: &Result<String>) -> (&'static str, String) {
     }
 }
 fn raster_evidence(
-    result: &Result<(String, bool)>,
+    result: &Result<parity::Parity>,
     needs_hardware: bool,
 ) -> (&'static str, String) {
     match result {
-        Ok((s, false)) if needs_hardware => ("pending_hardware", s.clone()),
-        Ok((s, _)) => ("pass", s.clone()),
+        Ok(proof) if needs_hardware && !proof.confirmed() => {
+            ("pending_hardware", proof.details.clone())
+        }
+        Ok(proof) => ("pass", proof.details.clone()),
         Err(e) => ("fail", e.to_string()),
     }
 }

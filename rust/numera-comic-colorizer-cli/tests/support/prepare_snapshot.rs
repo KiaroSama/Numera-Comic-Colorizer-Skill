@@ -66,6 +66,8 @@ fn palette_can_advance_while_prepare_waits_for_an_external_observation() {
             "cloth.base=0099AA",
         ]);
         assert_eq!(revised["palette"]["revision"], 2);
+        // Bring the reviewed manual binding forward with its approved swatch.
+        f.resolve_masks(f.project().pages[0].page_id.as_str(), "character-1");
         observation
             .write_all(&fs::read(dir.join("capabilities.json")).unwrap())
             .unwrap();
@@ -80,6 +82,7 @@ fn palette_can_advance_while_prepare_waits_for_an_external_observation() {
     let jobs: Vec<colorizer_ir::RenderJobRequest> = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].palette_rev, 2);
+    assert_eq!(jobs[0].region_mappings[0].srgb, [0, 153, 170]);
     let status = f.ok(["status", "--project", project]);
     assert_eq!(
         status["recovery"]["ready_job_ids"],

@@ -243,23 +243,20 @@ mod tests {
             .read_to_string(&mut provenance)
             .unwrap();
         assert_eq!(provenance, format!("version={version}\nsource_sha={sha}\n"));
-        let mut readme = String::new();
-        zip.by_name("README.md")
-            .unwrap()
-            .read_to_string(&mut readme)
-            .unwrap();
-        let entries: BTreeSet<_> = zip.file_names().map(|name| name.unwrap()).collect();
-        for link in readme.split("](").skip(1) {
-            let target = link.split(')').next().unwrap().split('#').next().unwrap();
-            if target.is_empty() || target.contains("://") {
-                continue;
-            }
-            assert!(
-                entries.contains(target)
-                    || (target.ends_with('/')
-                        && entries.iter().any(|name| name.starts_with(target))),
-                "README links to missing portable resource {target}"
-            );
+        let names: Vec<_> = zip
+            .file_names()
+            .map(|name| name.unwrap().into_owned())
+            .collect();
+        let entries = names.iter().map(String::as_str).collect::<BTreeSet<_>>();
+        assert!(entries.contains("README.md"));
+        for &file in entries.iter().filter(|name| name.ends_with(".md")) {
+            let mut markdown = String::new();
+            zip.by_name(file)
+                .unwrap()
+                .read_to_string(&mut markdown)
+                .unwrap();
+            colorizer_install::verify_package_links(file, &markdown, &entries)
+                .unwrap_or_else(|error| panic!("{file}: {error}"));
         }
         for name in [
             "docs/character-correspondence-acceptance.md",
@@ -280,6 +277,19 @@ mod tests {
             assert_eq!(bytes, fs::read(root.join(name)).unwrap(), "{name}");
         }
     }
+    #[test]
+    fn packaged_guides_resolve_relative_paths_inside_the_archive() {
+        let entries =
+            BTreeSet::from(["docs/verification.md", "examples/one/page.png", "README.md"]);
+        let check =
+            |text| colorizer_install::verify_package_links("docs/verification.md", text, &entries);
+        check("[Home](../README.md#usage) and [examples](../examples/one/)").unwrap();
+        check("`[Code](absent.md)` and [online](https://example.org/info)").unwrap();
+        assert!(check("[missing](../tests/fixtures/rasters/README.md)").is_err());
+        assert!(check("[outside](../../README.md)").is_err());
+        assert!(check("![image](../examples/two/page.png)").is_err());
+    }
+
     #[test]
     fn standalone_plugins_exclude_the_cli_and_keep_strict_loader_isolation() {
         // On Windows the canonical asset and its root must share the extended path prefix.

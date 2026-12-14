@@ -3,6 +3,8 @@ mod approved_appearance;
 #[allow(dead_code)]
 #[path = "support/flow.rs"]
 mod flow;
+#[path = "support/mask_png_formats.rs"]
+mod mask_png_formats;
 mod support;
 
 use approved_appearance::{approve_appearance, saved_files};
@@ -201,6 +203,26 @@ fn region_flat_consumes_a_tiny_reviewed_accent_and_rejects_stale_input() {
     assert!(!new_receipt.exists());
 
     manifest["prior_mask_sha256"] = json!(current.mask_sha256);
+    let support = directory.join("support.png");
+    let original_support = fs::read(&support).unwrap();
+    let original_receipt = fs::read(&receipt).unwrap();
+    for replacement in [
+        mask_png_formats::subbyte_gray(&original_support, 2),
+        mask_png_formats::animated(&original_support),
+    ] {
+        fs::write(&support, replacement).unwrap();
+        let mut changed = projected.clone();
+        changed["support_sha256"] = json!(Sha256Digest::from_file(&support).unwrap());
+        write(&receipt, &changed);
+        manifest["guide_receipt_sha256"] = json!(Sha256Digest::from_file(&receipt).unwrap());
+        write(&manifest_path, &manifest);
+        assert!(!run(f.temp.path(), args).status.success());
+        assert_eq!(snapshots(), before);
+        assert!(!new_receipt.exists());
+    }
+    fs::write(&support, original_support).unwrap();
+    fs::write(&receipt, original_receipt).unwrap();
+    manifest["guide_receipt_sha256"] = json!(Sha256Digest::from_file(&receipt).unwrap());
     write(&manifest_path, &manifest);
     let good = fs::read(&candidate).unwrap();
     fs::write(&candidate, b"tampered guide").unwrap();

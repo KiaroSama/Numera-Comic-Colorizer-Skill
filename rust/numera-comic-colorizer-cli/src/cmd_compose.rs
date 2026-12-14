@@ -138,32 +138,102 @@ fn colors(
     }
     Ok(plan)
 }
+#[derive(Default)]
+struct ReviewedColors<'a> {
+    rows: BTreeMap<u16, &'a colorizer_review::RequiredRegion>,
+    targets: BTreeMap<u16, RegionTarget>,
+}
+
+impl<'a> ReviewedColors<'a> {
+    fn from_masks(
+        regions: &'a RegionEvidence,
+        buffers: &colorizer_vision::MaskBuffers,
+        masks: &MaskSet,
+        labels_sha256: &Sha256Digest,
+    ) -> ColorizerResult<Self> {
+        let targets = colorizer_vision::region_targets(buffers, &masks.r_relpath, labels_sha256)?;
+        let rows: BTreeMap<_, _> = regions.regions.iter().map(|row| (row.label, row)).collect();
+        if rows.len() != regions.regions.len()
+            || rows.len() != targets.len()
+            || targets.iter().any(|(label, target)| {
+                rows.get(label)
+                    .is_none_or(|row| row.bounds != target.bounds)
+            })
+        {
+            return Err(invalid(
+                "reviewed regions differ from the current label raster",
+            ));
+        }
+        Ok(Self { rows, targets })
+    }
+
+    // Older requests can omit colors or targets. Every location or color that
+    // was supplied must still describe this exact region of the page.
+    fn matches(&self, job: &RenderJobRequest) -> bool {
+        job.region_mappings.iter().all(|mapping| {
+            let id = mapping.region_id.as_str();
+            let Ok(label) = id.parse::<u16>() else {
+                return mapping.target.is_none() && !id.bytes().all(|b| b.is_ascii_digit());
+            };
+            (mapping.target.is_none() || id == label.to_string())
+                && self.rows.get(&label).is_some_and(|row| {
+                    row.resolved
+                        && row.srgb == Some(mapping.srgb)
+                        && row.character_id == mapping.character_id
+                        && row.state_id == mapping.state_id
+                        && row.swatch_key.as_deref().unwrap_or("manual-rgb") == mapping.swatch_key
+                        && mapping
+                            .target
+                            .as_ref()
+                            .is_none_or(|t| self.targets.get(&label) == Some(t))
+                })
+        })
+    }
+}
+
 fn host_input(
     root: &WorkRoot,
     page: &Page,
     masks: &MaskSet,
+    colors: &ReviewedColors<'_>,
     requests: &[RenderJobRequest],
     revisions: [u64; 3],
     cast_approval: Option<&Sha256Digest>,
 ) -> ColorizerResult<(CanonicalImage, ValidatedCandidate)> {
     let selected = requests.iter().filter(|job| {
-        job.page_id == page.page_id
+        job.covers_page(page)
             && job.source_sha256 == page.canonical_sha256
             && job.mask_rev == masks.revision
             && [job.palette_rev, job.style_rev, job.scene_rev] == revisions
             && job.cast_approval_sha256.as_ref() == cast_approval
             && job.mode == ColorMode::SmoothField
             && job.expected_role != ArtifactRole::PaletteSheet
-            && job.crop_rect == [0, 0, page.width, page.height]
+            && colors.matches(job)
+    });
+    // Prefer a verified result covering every resolved label. An older request can
+    // omit targets, so retain it only when no complete result is ready.
+    let required = colors.rows.values().filter(|row| row.resolved).count();
+    let (complete, legacy): (Vec<_>, Vec<_>) = selected.partition(|job| {
+        job.region_mappings
+            .iter()
+            .filter(|m| m.target.is_some())
+            .count()
+            == required
     });
     let mut matched = None;
-    for request in selected {
-        if let Some(candidate) = colorizer_host::load_eligible_image(root, &request.render_job_id)?
-            && matched.replace((request, candidate)).is_some()
-        {
-            return Err(invalid(
-                "multiple current verified candidates for this page",
-            ));
+    for group in [complete, legacy] {
+        for request in group {
+            if let Some(candidate) =
+                colorizer_host::load_eligible_image(root, &request.render_job_id)?
+                && matched.replace((request, candidate)).is_some()
+            {
+                return Err(invalid(
+                    "multiple current verified candidates for this page",
+                ));
+            }
+        }
+        if matched.is_some() {
+            break;
         }
     }
     let (request, (candidate, img)) = matched.ok_or_else(|| {
@@ -277,7 +347,7 @@ pub(crate) fn run(
             {
                 continue;
             }
-            let (masks, buffers, regions) = cmd_masks::load(&root, page)?;
+            let (masks, buffers, regions, labels_sha256) = cmd_masks::load_snapshot(&root, page)?;
             let mut has_material_targets = false;
             for scope in bible
                 .characters
@@ -306,6 +376,7 @@ pub(crate) fn run(
                         &root,
                         page,
                         &masks,
+                        &ReviewedColors::from_masks(&regions, &buffers, &masks, &labels_sha256)?,
                         &requests,
                         revisions,
                         approved_cast.as_ref().map(|cast| cast.packet_sha256()),
@@ -448,14 +519,16 @@ mod tests {
         assert_eq!(masks.revision, request.mask_rev);
         let revisions = [request.palette_rev, request.style_rev, request.scene_rev];
         let jobs = std::slice::from_ref(&request);
+        let colors = ReviewedColors::default();
         colorizer_host::ingest_result(&root, &result).unwrap();
-        assert!(host_input(&root, page, &masks, jobs, revisions, None).is_ok());
+        assert!(host_input(&root, page, &masks, &colors, jobs, revisions, None).is_ok());
         let changed_approval = Sha256Digest::from_bytes(b"new cast approval");
         assert!(
             host_input(
                 &root,
                 page,
                 &masks,
+                &colors,
                 jobs,
                 revisions,
                 Some(&changed_approval)
@@ -475,7 +548,7 @@ mod tests {
             attempt.events.last_mut().unwrap().state = state;
             bytes(&history_file, &serde_json::to_vec(&history).unwrap()).unwrap();
             assert!(
-                host_input(&root, page, &masks, jobs, revisions, None).is_err(),
+                host_input(&root, page, &masks, &colors, jobs, revisions, None).is_err(),
                 "{state:?}"
             );
         }

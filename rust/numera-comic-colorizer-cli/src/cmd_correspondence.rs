@@ -129,7 +129,7 @@ fn page_snapshot(
     }
     let raster = source(root, page)?;
     let dimensions = [page.width, page.height];
-    let (masks, buffers, evidence) = cmd_masks::load(root, page)?;
+    let (masks, buffers, evidence, labels_sha256) = cmd_masks::load_snapshot(root, page)?;
     let known: BTreeSet<_> = evidence.regions.iter().map(|r| r.label).collect();
     let mut editable = BTreeSet::new();
     let mut excluded = BTreeSet::new();
@@ -168,11 +168,11 @@ fn page_snapshot(
     }
     let labels = CorrespondenceAsset {
         path: masks.r_relpath.clone(),
-        sha256: Sha256Digest::from_file(root.resolve(&masks.r_relpath)?)?,
+        sha256: labels_sha256.clone(),
     };
     let mask_rev = masks.revision;
     let mask_sha256 = masks.mask_sha256.clone();
-    let scoped = ScopedPage::from_buffers(root, page, masks, &buffers, evidence)?;
+    let scoped = ScopedPage::from_buffers(masks, &buffers, evidence, labels_sha256)?;
     let mut regions = Vec::new();
     for &label in &editable {
         let batch = selection.visited / selection.batch_size + 1;

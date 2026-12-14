@@ -16,27 +16,16 @@ pub(crate) fn load(
     root: &WorkRoot,
     page: &Page,
 ) -> ColorizerResult<(MaskSet, MaskBuffers, RegionEvidence)> {
+    let (masks, buffers, regions, _) = load_snapshot(root, page)?;
+    Ok((masks, buffers, regions))
+}
+
+pub(crate) fn load_snapshot(
+    root: &WorkRoot,
+    page: &Page,
+) -> ColorizerResult<(MaskSet, MaskBuffers, RegionEvidence, Sha256Digest)> {
     let masks: MaskSet = read(&path(root, format!("masks/{}.json", page.page_id))?)?;
-    if masks.schema_version != SCHEMA_VERSION
-        || masks.page_id != page.page_id
-        || Some(masks.revision) != page.mask_rev
-        || masks.source_sha256 != page.canonical_sha256
-        || (masks.width, masks.height) != (page.width, page.height)
-    {
-        return Err(invalid("stale mask identity"));
-    }
-    let b = colorizer_vision::masks::load_mask_buffers(root, &masks)?;
-    let auto_p = colorizer_vision::load_auto_protection(page, &masks, root)?;
-    masks.verify_digest(
-        root,
-        colorizer_ir::mask_digest(
-            page,
-            masks.revision,
-            [&b.p, &b.e, &b.u, &b.a],
-            &b.r,
-            auto_p.as_deref(),
-        )?,
-    )?;
+    let (b, labels_sha256) = colorizer_vision::masks::load_verified_masks(root, page, &masks)?;
     let regions: RegionEvidence =
         read(&path(root, format!("masks/{}.regions.json", page.page_id))?)?;
     if regions.schema_version != SCHEMA_VERSION
@@ -49,7 +38,7 @@ pub(crate) fn load(
     {
         return Err(invalid("stale region evidence"));
     }
-    Ok((masks, b, regions))
+    Ok((masks, b, regions, labels_sha256))
 }
 
 #[derive(Deserialize)]

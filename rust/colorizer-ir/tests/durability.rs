@@ -312,3 +312,19 @@ fn recovery_finishes_intent_before_and_after_promotion() {
         assert!(!root.path().join("project.intent.json").exists());
     }
 }
+
+#[test]
+fn bounded_file_digest_rejects_excess_bytes_instead_of_hashing_a_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("candidate.png");
+    fs::write(&path, b"pixel").unwrap();
+    let expected = Sha256Digest::from_bytes(b"pixel");
+    assert_eq!(Sha256Digest::from_bounded_file(&path, 5).unwrap(), expected);
+    fs::write(&path, b"pixels").unwrap();
+    assert!(matches!(
+        Sha256Digest::from_bounded_file(&path, 5),
+        Err(ColorizerError::BudgetExhausted(_))
+    ));
+    fs::write(&path, b"pixel").unwrap();
+    assert_eq!(Sha256Digest::from_bounded_file(&path, 5).unwrap(), expected);
+}

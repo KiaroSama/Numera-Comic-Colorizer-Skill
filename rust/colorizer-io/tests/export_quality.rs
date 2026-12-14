@@ -79,6 +79,82 @@ fn review_passthrough(project: &Project, root: &WorkRoot) {
 }
 
 #[test]
+fn cbz_passthrough_preserves_the_reviewed_pixels_across_decoder_upgrades() {
+    use colorizer_ir::{Sha256Digest, commit_project};
+    use std::io::Read;
+
+    fn member(path: &std::path::Path, name: &str) -> Vec<u8> {
+        let mut zip = zip::ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
+        let mut bytes = Vec::new();
+        zip.by_name(name).unwrap().read_to_end(&mut bytes).unwrap();
+        bytes
+    }
+
+    let original = include_bytes!("../../../tests/fixtures/rasters/split-green.jpg");
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("swatch.jpg");
+    fs::write(&input, original).unwrap();
+    let fresh = WorkRoot::create(temp.path().join("fresh")).unwrap();
+    let mut project = import_project(
+        &InputSpec::SingleImage(input),
+        &ImportOptions::default(),
+        &fresh,
+    )
+    .unwrap();
+    review_passthrough(&project, &fresh);
+    let bright = ExportSpec::new(ExportFormat::Cbz, temp.path().join("fresh.cbz"));
+    assert!(
+        export_project(&project, &fresh, &bright)
+            .unwrap()
+            .lossless_verified
+    );
+    assert_eq!(member(&bright.path, "page-00001.jpg"), original.as_slice());
+
+    // A separate workspace records what was visible to the reviewer before the decoder fix.
+    let legacy = WorkRoot::create(temp.path().join("legacy")).unwrap();
+    project.revision = 0;
+    let page = &mut project.pages[0];
+    let source_path = legacy.resolve(&page.original_relpath).unwrap();
+    let approved_path = legacy.resolve(&page.canonical_relpath).unwrap();
+    fs::write(&source_path, original).unwrap();
+    image::RgbImage::from_pixel(16, 16, image::Rgb([0, 105, 0]))
+        .save(&approved_path)
+        .unwrap();
+    let approved = fs::read(&approved_path).unwrap();
+    page.canonical_sha256 = Sha256Digest::from_bytes(&approved);
+    let project = commit_project(&legacy, &project).unwrap();
+    review_passthrough(&project, &legacy);
+    assert!(verify_package(&project, &legacy, &bright.path).is_err());
+
+    let mut spec = ExportSpec::new(ExportFormat::Cbz, temp.path().join("legacy.cbz"));
+    assert!(
+        export_project(&project, &legacy, &spec)
+            .unwrap()
+            .lossless_verified
+    );
+    assert_eq!(member(&spec.path, "page-00001.png"), approved);
+    assert!(
+        verify_package(&project, &legacy, &spec.path)
+            .unwrap()
+            .lossless_verified
+    );
+    spec.quality = ExportQuality::High;
+    spec.path = temp.path().join("legacy-lossy.cbz");
+    assert!(
+        !export_project(&project, &legacy, &spec)
+            .unwrap()
+            .lossless_verified
+    );
+    let jpg = member(&spec.path, "0001.jpg");
+    let pixels = colorizer_io::decode_character_image(&jpg)
+        .unwrap()
+        .into_rgb8();
+    assert!(pixels.pixels().all(|p| p[1].abs_diff(105) <= 3));
+    assert_eq!(fs::read(source_path).unwrap(), original.as_slice());
+    assert_eq!(fs::read(approved_path).unwrap(), approved);
+}
+
+#[test]
 fn verifies_every_quality_and_preserves_originals() {
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("color.png");

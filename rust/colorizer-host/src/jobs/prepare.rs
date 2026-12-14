@@ -100,7 +100,7 @@ fn prepare_locked(
     let mut missing = Vec::new();
     for page in pages {
         let (references, mut region_mappings) =
-            input_bindings(root, color_bible, page, &mut evidence)?;
+            input_bindings(root, project, color_bible, page, &mut evidence)?;
         if let Some(cast) = &approved_cast {
             validate_mapping_appearances(cast, &region_mappings)?;
         }

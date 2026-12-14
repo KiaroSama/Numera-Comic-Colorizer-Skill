@@ -246,6 +246,23 @@ fn skill_asset(path: &str) -> bool {
 fn skill_digest(file: &str, bytes: &[u8], files: &BTreeSet<&str>) -> InstallResult<String> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| InstallError::Invalid("bundled skill documents must be UTF-8"))?;
+    document_links(file, text, files, true)?;
+    // Hash the exact bytes we parsed, even if the bundle changes during planning.
+    Ok(digest(bytes))
+}
+
+/// Validate a portable guide against the paths in its ZIP, including images and directories.
+#[cfg(feature = "verification")]
+pub fn verify_package_links(file: &str, text: &str, files: &BTreeSet<&str>) -> InstallResult<()> {
+    document_links(file, text, files, false)
+}
+
+fn document_links(
+    file: &str,
+    text: &str,
+    files: &BTreeSet<&str>,
+    skills_only: bool,
+) -> InstallResult<()> {
     for event in Parser::new(text) {
         let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = event else {
             continue;
@@ -257,7 +274,7 @@ fn skill_digest(file: &str, bytes: &[u8], files: &BTreeSet<&str>) -> InstallResu
         let link = percent_decode_str(dest)
             .decode_utf8()
             .map_err(|_| InstallError::Invalid("skill link must be valid UTF-8"))?;
-        if !link.to_ascii_lowercase().ends_with(".md") {
+        if skills_only && !link.to_ascii_lowercase().ends_with(".md") {
             continue;
         }
         let mut parts: Vec<_> = file.split('/').collect();
@@ -274,19 +291,21 @@ fn skill_digest(file: &str, bytes: &[u8], files: &BTreeSet<&str>) -> InstallResu
             }
         }
         let target = parts.join("/");
-        if !skill_asset(&target) || safe_rel(&target).is_err() {
+        if (skills_only && !skill_asset(&target)) || safe_rel(target.trim_end_matches('/')).is_err()
+        {
             return Err(InstallError::Invalid("invalid relative skill link"));
         }
-        if !files.contains(target.as_str()) {
+        let directory = !skills_only
+            && target.ends_with('/')
+            && files.iter().any(|path| path.starts_with(&target));
+        if !directory && !files.contains(target.as_str()) {
             return Err(InstallError::MissingGuide {
                 document: file.to_owned(),
                 destination: target,
             });
         }
     }
-    // Staging verifies this digest before publishing any changes. Hash the
-    // exact bytes parsed above, even if the bundle changes during planning.
-    Ok(digest(bytes))
+    Ok(())
 }
 
 // The first five layouts predate the second skill. Classify them from the

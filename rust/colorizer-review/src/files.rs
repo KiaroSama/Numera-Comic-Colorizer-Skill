@@ -7,8 +7,7 @@ use std::{
 
 use colorcore_rs::{BitDepth, CanonicalImage};
 use colorizer_ir::{
-    ColorizerError, ColorizerResult, MaskSet, Page, PageId, RelativeWorkPath, Sha256Digest,
-    WorkRoot,
+    ColorizerError, ColorizerResult, Page, PageId, RelativeWorkPath, Sha256Digest, WorkRoot,
 };
 use image::DynamicImage;
 use serde::{Serialize, de::DeserializeOwned};
@@ -170,14 +169,6 @@ pub(crate) fn canonical(
         (BitDepth::Rgba8, img.into_rgba8().into_raw())
     };
     CanonicalImage::new(size.0, size.1, depth, bytes).map_err(|e| invalid(e.to_string()))
-}
-
-pub(crate) fn auto_protection(
-    root: &WorkRoot,
-    page: &Page,
-    masks: &MaskSet,
-) -> ColorizerResult<Option<Vec<u8>>> {
-    colorizer_vision::load_auto_protection(page, masks, root)
 }
 
 pub(crate) fn ordered_digest(values: &[Sha256Digest]) -> ColorizerResult<Sha256Digest> {

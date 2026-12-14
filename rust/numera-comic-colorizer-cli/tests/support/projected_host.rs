@@ -128,6 +128,21 @@ fn native_projected_candidates_validate_registration_and_receipts_before_renderi
         assert_eq!(submit(&f, &result)["kind"], "quarantined", "{field}");
     }
     fs::write(&receipt, &original).unwrap();
+    let support = f.work.join(guide["support_relpath"].as_str().unwrap());
+    let support_bytes = fs::read(&support).unwrap();
+    for bytes in [
+        mask_png_formats::subbyte_gray(&support_bytes, 4),
+        mask_png_formats::animated(&support_bytes),
+        support_bytes[..support_bytes.len() / 2].to_vec(),
+    ] {
+        fs::write(&support, &bytes).unwrap();
+        let mut modified = guide.clone();
+        modified["support_sha256"] = json!(Sha256Digest::from_bytes(&bytes));
+        write(&receipt, &modified);
+        assert_eq!(submit(&f, &result)["kind"], "quarantined");
+    }
+    fs::write(&support, &support_bytes).unwrap();
+    fs::write(&receipt, &original).unwrap();
     let mut t = serde_json::to_value(&job.transform).unwrap();
     t["kind"] = json!("uniform_scale_pad");
     t["scale_x"] = json!(0.5);
@@ -145,8 +160,6 @@ fn native_projected_candidates_validate_registration_and_receipts_before_renderi
         accepted["data"]["guide_provenance"]["request_sha256"],
         guide["request_sha256"]
     );
-    let support = f.work.join(guide["support_relpath"].as_str().unwrap());
-    let support_bytes = fs::read(&support).unwrap();
     fs::remove_file(&support).unwrap();
     remains_unrendered(&f);
     fs::write(&support, b"changed projected support").unwrap();
@@ -159,9 +172,29 @@ fn native_projected_candidates_validate_registration_and_receipts_before_renderi
     fs::remove_file(&receipt).unwrap();
     remains_unrendered(&f);
     fs::write(&receipt, &original).unwrap();
+    let root = colorizer_ir::WorkRoot::open(f.temp.path().join(f.project_arg())).unwrap();
+    let active = f
+        .work
+        .join(format!("jobs/{}.candidate.json", job.render_job_id));
+    let archived = f.work.join(format!(
+        "jobs/{}.attempt-0001.candidate.json",
+        job.render_job_id
+    ));
+    let archived_bytes = fs::read(&archived).unwrap();
+    fs::remove_file(&archived).unwrap();
+    remains_unrendered(&f);
+    assert!(colorizer_host::verify_render_ingestion(&root, &f.project(), &job).is_err());
+    fs::write(&archived, archived_bytes).unwrap();
     compose(&f);
     assert!(f.project().pages[0].rendered_rev.is_some());
+    let active_bytes = fs::read(&active).unwrap();
+    fs::remove_file(&active).unwrap();
+    colorizer_host::verify_render_ingestion(&root, &f.project(), &job).unwrap();
+    fs::write(active, active_bytes).unwrap();
 }
+
+#[path = "mask_png_formats.rs"]
+mod mask_png_formats;
 #[test]
 fn palette_sheet_cannot_receive_an_already_projected_original() {
     let f = configured_flow(1);
