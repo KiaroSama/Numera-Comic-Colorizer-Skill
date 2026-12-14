@@ -117,7 +117,11 @@ pub(crate) fn decode(bytes: &[u8], max: u64) -> ColorizerResult<Decoded> {
     } else {
         "assume_srgb"
     };
-    let mut image = DynamicImage::from_decoder(decoder).map_err(image_error)?;
+    let mut image =
+        match colorizer_vision::still::split_jpeg_pixels(bytes, fmt, decoder.dimensions())? {
+            Some(pixels) => pixels,
+            None => DynamicImage::from_decoder(decoder).map_err(image_error)?,
+        };
     if let Some(value) = orientation {
         image.apply_orientation(value);
     }
@@ -131,27 +135,6 @@ pub(crate) fn decode(bytes: &[u8], max: u64) -> ColorizerResult<Decoded> {
         orientation: orientation.map(Orientation::to_exif),
         icc_policy,
     })
-}
-
-// The PNG decoder tolerates unreadable iCCP chunks. Check their declarations
-// so that PDF export can distinguish broken or ambiguous metadata from no ICC.
-fn png_profile_chunks(mut bytes: &[u8]) -> (usize, bool) {
-    bytes = &bytes[8..];
-    let (mut profiles, mut srgb) = (0, false);
-    while let Some((header, data)) = bytes.split_first_chunk::<8>() {
-        let kind = &header[4..];
-        if matches!(kind, b"IDAT" | b"IEND") {
-            break;
-        }
-        profiles += usize::from(kind == b"iCCP");
-        srgb |= kind == b"sRGB";
-        let size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
-        let Some(next) = size.checked_add(4).and_then(|end| data.get(end..)) else {
-            break;
-        };
-        bytes = next;
-    }
-    (profiles, srgb)
 }
 
 fn valid_icc_tag_table(profile: &[u8]) -> bool {
@@ -187,8 +170,9 @@ pub(crate) fn embedded_rgb_icc(bytes: &[u8]) -> ColorizerResult<Option<Vec<u8>>>
     let (format, mut decoder) = open_decoder(bytes, MAX_PIXELS)?;
     let profile = decoder.icc_profile().map_err(image_error)?;
     if format == ImageFormat::Png {
-        let (profiles, srgb) = png_profile_chunks(bytes);
-        if profiles > 1 || (profiles == 1 && (srgb || profile.is_none())) {
+        // The PNG decoder can discard malformed profiles. Check the declarations, too.
+        let chunks = colorizer_vision::still::png_declarations(bytes)?;
+        if chunks.icc_count > 1 || (chunks.icc_count == 1 && (chunks.srgb || profile.is_none())) {
             return Err(invalid("malformed or conflicting PNG ICC color metadata"));
         }
     }

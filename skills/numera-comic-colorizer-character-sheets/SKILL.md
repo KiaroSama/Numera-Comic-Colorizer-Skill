@@ -23,7 +23,7 @@ Give `cast scope` a roster with `schema_version: 1` and an `appearances` array o
 
 ## Reuse the angles you have
 
-Use a single still image for each reference. If a JPEG has separate component scans, check its colors in a reliable decoder and save the intended image as PNG. Recalculate the file hash and check the view rectangles before planning the sheet.
+Use one still image per reference. Supply the original JPEG even if it stores components in separate scans. If an older import changed a known color, reimport from the original and check its colors, file hash and view rectangles before planning the sheet.
 
 For `cast plan`, write a JSON manifest with `schema_version: 1`, `character_id`, `state_id` and `sources`. For each original source, record `path`, the file's `sha256`, a verifiable `locator` (edition and physical page or original URL), `rights_basis`, `rights` and `views`. Use `user_authorized`, `original_creation`, `licensed` or `public_domain` as the rights basis and record the actual permission or license in `rights`. Each `views` entry has a `view` name and a measured `rect` containing integer pixel `[x, y, width, height]` from the upper left after image orientation. Measure only angles the source actually shows.
 

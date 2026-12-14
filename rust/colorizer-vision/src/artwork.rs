@@ -40,7 +40,7 @@ pub fn decode_gray_plane(
         )));
     }
     // The PNG decoder expands sub-byte samples. Check the original IHDR, too.
-    if img.color() != image::ColorType::L8 || bytes.get(24) != Some(&8) {
+    if img.color() != image::ColorType::L8 || bytes.get(24..26) != Some(&[8, 0]) {
         return Err(invalid(format!(
             "mask override plane {name} PNG must be 8-bit grayscale"
         )));

@@ -29,7 +29,7 @@ Installer validation reads CommonMark link events using [pulldown-cmark](https:/
 | --- | --- |
 | Try a conflicting encoding, then a corrected XML declaration in a folder, CBZ or CBR | The failed import publishes no project. Retry in the same workspace preserves the Unicode title and direction. Changing only the declaration in an exported CBZ must fail package review. |
 | Submit an animation or a multipage scan | The attempt stays open for a valid still image. Replacing stored pixels or changing an attempt receipt blocks composition until the verified original and receipt agree again. |
-| Load the [solid green JPEG](../tests/fixtures/rasters/README.md) | The decoder must never silently import a darker page. References, page imports and delivery checks explain how to convert the original. |
+| Load the [solid green JPEG](../tests/fixtures/rasters/README.md) | All 256 pixels stay near RGB (0, 255, 0) in the reference, canonical page and verified host image. The original bytes stay intact. Package QA accepts the JPEG against an independent green PNG, reports lossy delivery and rejects a dark replacement. |
 | Store a protection plane as RGB or a label map as PNG8 | Reject the file even when implicit conversion would produce the same mask values. Restoring the original planes restores the operation. |
 | Inspect the offline CI artifact | Each of the 39 rows must match its fixture and explain the outcome. A22 stays pending without a live exchange. A27 can only pass when the evaluator reports physical GPU use for both sample depths. |
 

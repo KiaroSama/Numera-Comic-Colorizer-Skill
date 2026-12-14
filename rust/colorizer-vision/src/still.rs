@@ -11,15 +11,46 @@ fn invalid(error: impl std::fmt::Display) -> ColorizerError {
     ColorizerError::Validation(format!("image decode: {error}"))
 }
 
+/// Header declarations needed by the still-image and PDF profile checks.
+#[derive(Default)]
+pub struct PngDeclarations {
+    pub animated: bool,
+    pub icc_count: usize,
+    pub srgb: bool,
+}
+
+/// Inspect only chunk boundaries. The bounded pixel decoder validates the PNG.
+/// In particular, never inflate profiles or text again to look for acTL.
+pub fn png_declarations(bytes: &[u8]) -> ColorizerResult<PngDeclarations> {
+    let malformed = || invalid("invalid PNG chunk header");
+    let mut rest = bytes
+        .strip_prefix(b"\x89PNG\r\n\x1a\n")
+        .ok_or_else(malformed)?;
+    let mut result = PngDeclarations::default();
+    loop {
+        let (header, tail) = rest.split_first_chunk::<8>().ok_or_else(malformed)?;
+        let length = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+        rest = length
+            .checked_add(4)
+            .and_then(|end| tail.get(end..))
+            .ok_or_else(malformed)?;
+        match &header[4..] {
+            b"IDAT" => return Ok(result),
+            b"IEND" => return Err(malformed()),
+            b"acTL" => result.animated = true,
+            b"iCCP" => result.icc_count += 1,
+            b"sRGB" => result.srgb = true,
+            _ => {}
+        }
+    }
+}
+
 /// Inspect a dimension-checked raster before decoding its pixels.
 /// TIFF stores display orientation in the first image directory.
 pub fn inspect_still(bytes: &[u8], format: ImageFormat) -> ColorizerResult<Option<Orientation>> {
     let mut orientation = None;
     let multiple = match format {
-        ImageFormat::Png => image::codecs::png::PngDecoder::new(Cursor::new(bytes))
-            .map_err(invalid)?
-            .is_apng()
-            .map_err(invalid)?,
+        ImageFormat::Png => png_declarations(bytes)?.animated,
         ImageFormat::WebP => image::codecs::webp::WebPDecoder::new(Cursor::new(bytes))
             .map_err(invalid)?
             .has_animation(),
@@ -32,14 +63,7 @@ pub fn inspect_still(bytes: &[u8], format: ImageFormat) -> ColorizerResult<Optio
                 .and_then(Orientation::from_exif);
             tiff.more_images()
         }
-        ImageFormat::Jpeg => {
-            if separate_scans(bytes).ok_or_else(|| invalid("invalid JPEG scan header"))? {
-                return Err(ColorizerError::UnsupportedInput(
-                    "sequential JPEG with separate scans can decode with incorrect colors. Convert the original to PNG with a trusted decoder and retry".into(),
-                ));
-            }
-            false
-        }
+        ImageFormat::Jpeg => false,
         _ => {
             return Err(ColorizerError::UnsupportedInput(
                 "expected a still PNG, JPEG, WebP, or TIFF image".into(),
@@ -84,6 +108,63 @@ fn separate_scans(bytes: &[u8]) -> Option<bool> {
         }
         rest = next;
     }
+}
+
+/// Decode only sequential JPEGs whose first scan omits frame components.
+/// Call after checking the original dimensions against the caller's pixel budget.
+pub fn split_jpeg_pixels(
+    bytes: &[u8],
+    format: ImageFormat,
+    size: (u32, u32),
+) -> ColorizerResult<Option<DynamicImage>> {
+    if format != ImageFormat::Jpeg
+        || !separate_scans(bytes).ok_or_else(|| invalid("invalid JPEG scan header"))?
+    {
+        return Ok(None);
+    }
+    decode_separate_scans(bytes, size).map(Some)
+}
+
+fn decode_separate_scans(bytes: &[u8], size: (u32, u32)) -> ColorizerResult<DynamicImage> {
+    let pixels = u64::from(size.0) * u64::from(size.1);
+    if pixels == 0 || pixels > 32 << 20 {
+        return Err(ColorizerError::BudgetExhausted("JPEG pixel limit".into()));
+    }
+    let mut decoder = jpeg_decoder::Decoder::new(bytes);
+    decoder.read_info().map_err(invalid)?;
+    let info = decoder
+        .info()
+        .ok_or_else(|| invalid("missing JPEG frame"))?;
+    if (u32::from(info.width), u32::from(info.height)) != size {
+        return Err(invalid("JPEG decoders disagree on the image dimensions"));
+    }
+    let expected = pixels as usize * info.pixel_format.pixel_bytes();
+    decoder.set_max_decoding_buffer_size(expected);
+    let mut data = decoder.decode().map_err(invalid)?;
+    if data.len() != expected {
+        return Err(invalid("unexpected JPEG sample count"));
+    }
+    match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => {}
+        jpeg_decoder::PixelFormat::CMYK32 => cmyk_to_rgb(&mut data),
+        _ => return Err(invalid("unexpected separate-scan JPEG color format")),
+    }
+    image::RgbImage::from_raw(size.0, size.1, data)
+        .map(DynamicImage::ImageRgb8)
+        .ok_or_else(|| invalid("invalid JPEG dimensions"))
+}
+
+// jpeg-decoder returns non-inverted CMYK. Compact it to RGB in place.
+fn cmyk_to_rgb(data: &mut Vec<u8>) {
+    let pixels = data.len() / 4;
+    for i in 0..pixels {
+        let k = 255 - u16::from(data[4 * i + 3]);
+        for channel in 0..3 {
+            let ink = u16::from(data[4 * i + channel]);
+            data[3 * i + channel] = ((255 - ink) * k / 255) as u8;
+        }
+    }
+    data.truncate(3 * pixels);
 }
 
 fn png_bytes(path: &Path, limit: u64) -> ColorizerResult<Vec<u8>> {
@@ -146,6 +227,42 @@ pub(crate) fn mask_png(path: &Path, size: (u32, u32), depth: u8) -> ColorizerRes
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn png_inspection_skips_payloads_and_rejects_truncated_headers() {
+        let mut header = b"\x89PNG\r\n\x1a\n".to_vec();
+        // An animation marker inside another chunk is just data. The real
+        // decoder owns checksums and profiles, so this probe needs neither.
+        header.extend_from_slice(b"\x00\x00\x00\x04iCCPacTL\x00\x00\x00\x00");
+        header.extend_from_slice(b"\x00\x00\x00\x00IDAT\x00\x00\x00\x00");
+        let chunks = png_declarations(&header).unwrap();
+        assert!(!chunks.animated);
+        assert_eq!(chunks.icc_count, 1);
+        assert!(png_declarations(&header[..18]).is_err());
+        header[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(png_declarations(&header).is_err());
+        assert!(
+            png_declarations(include_bytes!(
+                "../../../tests/fixtures/rasters/animated.png"
+            ))
+            .unwrap()
+            .animated
+        );
+    }
+
+    #[test]
+    fn cmyk_conversion_keeps_neighbors_and_black_levels() {
+        let mut data = vec![0, 0, 0, 0, 255, 0, 255, 0, 0, 0, 0, 255, 0, 0, 0, 128];
+        cmyk_to_rgb(&mut data);
+        assert_eq!(data, [255, 255, 255, 0, 255, 0, 0, 0, 0, 127, 127, 127]);
+    }
+
+    #[test]
+    fn jpeg_fallback_rejects_a_mismatched_frame_or_missing_scan_data() {
+        let bytes = include_bytes!("../../../tests/fixtures/rasters/split-green.jpg");
+        assert!(decode_separate_scans(bytes, (15, 16)).is_err());
+        assert!(decode_separate_scans(&bytes[..200], (16, 16)).is_err());
+    }
 
     #[test]
     fn jpeg_scan_check_skips_marker_fill_and_embedded_thumbnails() {

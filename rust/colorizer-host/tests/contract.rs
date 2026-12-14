@@ -568,3 +568,29 @@ fn eligibility_rechecks_stored_pixels_and_rejects_disagreeing_receipts() {
     assert_eq!(image, image::load_from_memory(&original).unwrap());
     assert_eq!(ex.state(), JobState::Validated);
 }
+
+#[test]
+fn split_scan_host_receipt_binds_the_original_and_the_correct_green() {
+    let mut ex = Exchange::new();
+    let bytes = include_bytes!("../../../tests/fixtures/rasters/split-green.jpg");
+    let artifact = &mut ex.result.artifacts[0];
+    artifact.relpath = RelativeWorkPath::new("candidates/green.jpg").unwrap();
+    artifact.sha256 = Some(Sha256Digest::from_bytes(bytes));
+    artifact.width = Some(16);
+    artifact.height = Some(16);
+    artifact.format = Some("jpg".into());
+    std::fs::write(ex.root.resolve(&artifact.relpath).unwrap(), bytes).unwrap();
+    ex.result.declared_transform =
+        Some(CoordinateTransform::uniform_scale_pad(4, 4, 16, 16).unwrap());
+    let IngestOutcome::CandidateReady(candidate) = ex.ingest() else {
+        panic!("expected a verified separate-scan host image");
+    };
+    let (receipt, pixels) = load_eligible_image(&ex.root, &ex.job.render_job_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt, candidate);
+    assert_eq!(receipt.sha256, Sha256Digest::from_bytes(bytes));
+    let rgb = pixels.into_rgb8();
+    assert_eq!(rgb.dimensions(), (16, 16));
+    assert!(rgb.pixels().all(|p| p[0] <= 2 && p[1] >= 253 && p[2] <= 3));
+}

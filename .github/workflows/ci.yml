@@ -246,7 +246,8 @@ jobs:
   workspace:
     name: Rust workspace (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    # ARM64 Windows needs headroom after serialized CLI tests and portable replay.
+    timeout-minutes: ${{ matrix.platform == 'windows-arm64' && 60 || 40 }}
     strategy:
       fail-fast: false
       matrix:
@@ -299,7 +300,12 @@ jobs:
             # Each integration test launches real CLI processes and writes its own workspace.
             export RUST_TEST_THREADS=1
           fi
-          cargo test --workspace --all-targets --all-features --locked --target "$MATRIX_TARGET" --no-fail-fast
+          extra=()
+          if [[ "$MATRIX_TARGET" == "x86_64-unknown-linux-gnu" ]]; then
+            # Include the separate-scan swatch comparison in one native log.
+            extra=(-- --show-output)
+          fi
+          cargo test --workspace --all-targets --all-features --locked --target "$MATRIX_TARGET" --no-fail-fast "${extra[@]}"
       - name: Run both CPU timing entry points
         if: ${{ !cancelled() && matrix.platform == 'linux-x64' && steps.toolchain.outcome == 'success' }}
         shell: bash

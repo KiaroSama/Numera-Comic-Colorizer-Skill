@@ -467,7 +467,10 @@ fn verify_artifact(
     }
     colorizer_vision::still::inspect_still(&bytes, format)?;
     reader.limits(limits);
-    let image = reader.decode().map_err(image_error)?;
+    let image = match colorizer_vision::still::split_jpeg_pixels(&bytes, format, (w, h))? {
+        Some(pixels) => pixels,
+        None => reader.decode().map_err(image_error)?,
+    };
     if image.dimensions() != (w, h)
         || artifact.role == ArtifactRole::ColorLayer && !image.color().has_alpha()
     {

@@ -38,7 +38,7 @@ Give `import --out` the project base directory. The CLI creates `work/` inside i
 
 Save the live evidence manifest beside the project folder and the export. Set `project_dir` and `package` relative to the manifest's directory. Use paths relative to `work/` for rendered pages. For example, if `manifest.json`, `Book/` and `Book.cbz` are in the same directory, use `"project_dir": "Book"`, `"package": "Book.cbz"` and `"path": "rendered/p00001.png"`. The evaluator rejects absolute paths and `..` components. Use forward slashes on every platform.
 
-Use one still image per page and per host original. If the CLI reports a JPEG with separate scans, convert the original to PNG with a decoder that displays its colors correctly. Keep the original and check the swatches before retrying. Use UTF-8 for `ComicInfo.xml` and XML 1.0 if it has a declaration.
+Use one still image per page and per host original. Supply JPEGs with separate component scans directly. If an older import changed a known color, keep the existing workspace and reimport the original in a fresh one. Use UTF-8 for `ComicInfo.xml` and XML 1.0 if it has a declaration.
 
 Use `import --reading-direction ltr` or `--reading-direction rtl` to override the direction. Otherwise import reads `ComicInfo.xml` from a CBZ, CBR, or folder, and `<Manga>YesAndRightToLeft</Manga>` selects right-to-left.
 

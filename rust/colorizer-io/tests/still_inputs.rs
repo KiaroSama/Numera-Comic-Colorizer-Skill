@@ -6,40 +6,68 @@ use std::{fs, io::Cursor};
 
 const GREEN: &[u8] = include_bytes!("../../../tests/fixtures/rasters/split-green.jpg");
 
-fn rejects_split_scans<T>(result: Result<T, ColorizerError>) {
-    assert!(
-        matches!(result, Err(ColorizerError::UnsupportedInput(s)) if s.contains("separate scans") && s.contains("PNG"))
-    );
+fn assert_green(image: image::DynamicImage) {
+    let rgb = image.into_rgb8();
+    assert_eq!(rgb.dimensions(), (16, 16));
+    for pixel in rgb.pixels() {
+        let [r, g, b] = pixel.0;
+        assert!(r <= 2 && g >= 253 && b <= 3, "unexpected green {pixel:?}");
+    }
 }
 
 #[test]
-fn split_scan_jpeg_cannot_silently_change_approved_green() {
+fn split_scan_jpeg_preserves_all_green_pixels_and_original_bytes() {
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("page.jpg");
     let root = WorkRoot::create(temp.path()).unwrap();
     fs::write(&input, GREEN).unwrap();
-    rejects_split_scans(decode_character_image(GREEN));
-    rejects_split_scans(import_project(
-        &InputSpec::SingleImage(input),
-        &ImportOptions::default(),
-        &root,
+
+    let reference = decode_character_image(GREEN).unwrap();
+    let comparison = image::load_from_memory(GREEN).unwrap().into_rgb8();
+    println!(
+        "Split-scan swatch at (8,8), original RGB [0, 255, 0], default decoder {:?}, selected decoder {:?}",
+        comparison.get_pixel(8, 8).0,
+        reference.to_rgb8().get_pixel(8, 8).0,
+    );
+    assert_green(reference);
+
+    let input = InputSpec::SingleImage(input);
+    let small = ImportOptions {
+        max_pixels_per_page: 255,
+        ..ImportOptions::default()
+    };
+    assert!(matches!(
+        import_project(&input, &small, &root),
+        Err(ColorizerError::BudgetExhausted(_))
     ));
     assert!(!root.path().join("project.json").exists());
+    let project = import_project(&input, &ImportOptions::default(), &root).unwrap();
+    let page = &project.pages[0];
+    assert_eq!(
+        fs::read(root.resolve(&page.original_relpath).unwrap()).unwrap(),
+        GREEN
+    );
+    assert_green(image::open(root.resolve(&page.canonical_relpath).unwrap()).unwrap());
 
-    let corrected = temp.path().join("page.png");
-    image::RgbImage::from_pixel(16, 16, image::Rgb([0, 255, 1]))
-        .save(&corrected)
+    let expected = temp.path().join("reference.png");
+    image::RgbImage::from_pixel(16, 16, image::Rgb([0, 255, 0]))
+        .save(&expected)
         .unwrap();
-    let project = import_project(
-        &InputSpec::SingleImage(corrected),
+    let reference_root = WorkRoot::create(temp.path().join("independent")).unwrap();
+    let reference_project = import_project(
+        &InputSpec::SingleImage(expected),
         &ImportOptions::default(),
-        &root,
+        &reference_root,
     )
     .unwrap();
     let package = temp.path().join("delivery");
     fs::create_dir(&package).unwrap();
     fs::write(package.join("0001.jpg"), GREEN).unwrap();
-    rejects_split_scans(verify_package(&project, &root, &package));
+    let report = verify_package(&reference_project, &reference_root, &package).unwrap();
+    assert!(!report.lossless_verified);
+    let dark = image::RgbImage::from_pixel(16, 16, image::Rgb([0, 105, 0]));
+    dark.save(package.join("0001.jpg")).unwrap();
+    assert!(verify_package(&reference_project, &reference_root, &package).is_err());
 }
 
 #[test]
