@@ -75,7 +75,12 @@ jobs:
               exit 1
             fi
           done
-          for index in .claude-plugin/marketplace.json .cursor-plugin/marketplace.json .muse-plugin/marketplace.json; do
+          if ! jq -e --arg version "$VERSION" --slurpfile host .cursor-plugin/plugin.json \
+            -f .github/scripts/check-cursor.jq .cursor-plugin/marketplace.json >/dev/null; then
+            printf 'Invalid Cursor catalog or plugin for release %s.\n' "$VERSION" >&2
+            exit 1
+          fi
+          for index in .claude-plugin/marketplace.json .muse-plugin/marketplace.json; do
             if ! jq -e --arg version "$VERSION" '.plugins[0].version == $version' "$index" >/dev/null; then
               printf 'Release version %s does not match %s.\n' "$VERSION" "$index" >&2
               exit 1

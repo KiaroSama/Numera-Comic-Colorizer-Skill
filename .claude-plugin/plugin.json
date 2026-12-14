@@ -2,7 +2,7 @@
   "name": "numera-comic-colorizer",
   "displayName": "Numera Comic Colorizer",
   "version": "1.2.3",
-  "description": "Color manga, manhwa, manhua, and comics. Approve six-view character sheets, check each page against the original ink, text, and screentones, then export PNG, CBZ, or PDF.",
+  "description": "Color manga, manhwa, manhua, and comics while keeping the original ink, text, and screentones. Approve six-view character sheets and review each page before exporting PNG, CBZ, or PDF.",
   "author": {
     "name": "KiaroSama",
     "url": "https://github.com/KiaroSama",

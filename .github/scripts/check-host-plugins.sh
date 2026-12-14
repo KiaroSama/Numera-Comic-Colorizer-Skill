@@ -16,7 +16,9 @@ for file in plugin.json .*-plugin/plugin.json .hermes-plugin/plugin.yaml gemini-
         [.name,.version,.license,.description] == ($base[0] | [.name,.version,.license,.description])
     ' "$file" >/dev/null
 done
-for file in .claude-plugin/marketplace.json .cursor-plugin/marketplace.json .muse-plugin/marketplace.json; do
+jq -e --arg version "$version" --slurpfile host .cursor-plugin/plugin.json \
+    -f "$(dirname "$0")/check-cursor.jq" .cursor-plugin/marketplace.json >/dev/null
+for file in .claude-plugin/marketplace.json .muse-plugin/marketplace.json; do
     jq -e --slurpfile base plugin.json '
         (.plugins | length) == 1 and .plugins[0].source == "./" and
         (.plugins[0] | [.name,.version,.description]) == ($base[0] | [.name,.version,.description])

@@ -55,7 +55,7 @@ Run the commands from the extracted archive or a clean checkout when a command u
 | --- | --- |
 | Claude Code | Use [the Claude marketplace commands](../README.md#install). |
 | Codex app | Add this repository as a marketplace. Its `.agents/plugins/marketplace.json` lists `numera-comic-colorizer`. |
-| Cursor | Import the repository marketplace in `.cursor-plugin/marketplace.json` or open the directory containing `.cursor-plugin/plugin.json`. |
+| Cursor | Import `.cursor-plugin/marketplace.json` or open the directory containing `.cursor-plugin/plugin.json`. Check `version` in the plugin manifest. The [catalog schema](https://github.com/cursor/plugins/blob/main/schemas/marketplace.schema.json) allows the release number in `metadata.version`. |
 | Antigravity | Use the dedicated ZIP above. The `antigravity` installer format retains the hidden manifest for clients that read it. |
 | Devin CLI | Sign in first, including for a local install. Run `devin plugins install KiaroSama/Numera-Comic-Colorizer-Skill`. |
 | Factory Droid | Run `droid plugin marketplace add https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill` and `droid plugin marketplace list`. Use the value in the `MARKETPLACE` column in `droid plugin install numera-comic-colorizer@<marketplace> --scope user`. A local directory can have a different display name. |

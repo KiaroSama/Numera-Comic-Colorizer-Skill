@@ -149,6 +149,33 @@ pub(crate) fn schemas(root: &Path) -> Result<Vec<String>> {
     Ok(paths)
 }
 
+fn catalog_version_matches(name: &str, market: &Value, version: &str) -> bool {
+    let entry = &market["plugins"][0];
+    if name == CURSOR_MARKET {
+        market["metadata"]["version"] == version && entry.get("version").is_none()
+    } else {
+        entry["version"] == version
+    }
+}
+
+#[test]
+fn cursor_keeps_catalog_versions_out_of_plugin_entries() {
+    let version = env!("CARGO_PKG_VERSION");
+    let mut catalog: Value =
+        serde_json::from_str(include_str!("../../.cursor-plugin/marketplace.json")).unwrap();
+    assert!(catalog_version_matches(CURSOR_MARKET, &catalog, version));
+    assert!(!catalog_version_matches(CLAUDE_MARKET, &catalog, version));
+    catalog["plugins"][0]["version"] = json!(version);
+    assert!(!catalog_version_matches(CURSOR_MARKET, &catalog, version));
+    assert!(catalog_version_matches(CLAUDE_MARKET, &catalog, version));
+    catalog["plugins"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("version");
+    catalog["metadata"]["version"] = json!("0.0.0");
+    assert!(!catalog_version_matches(CURSOR_MARKET, &catalog, version));
+}
+
 pub(crate) fn plugins(root: &Path) -> Result<()> {
     let workspace: toml::Value = toml::from_str(&fs::read_to_string(root.join("Cargo.toml"))?)?;
     let version = workspace["workspace"]["package"]["version"]
@@ -187,8 +214,12 @@ pub(crate) fn plugins(root: &Path) -> Result<()> {
                     SKILL_FILES.map(|path| format!("./{}", path.trim_end_matches("SKILL.md")));
                 doc["skills"] == json!(expected)
             }
+            ".cursor-plugin/plugin.json" => {
+                doc["skills"] == "./skills/"
+                    && doc["author"]["name"] == portable["author"]["name"]
+                    && doc["author"].get("url").is_none()
+            }
             ".codex-plugin/plugin.json"
-            | ".cursor-plugin/plugin.json"
             | ".copilot-plugin/plugin.json"
             | ".kimi-plugin/plugin.json" => doc["skills"] == "./skills/",
             ".antigravity-plugin/plugin.json" => {
@@ -257,7 +288,7 @@ pub(crate) fn plugins(root: &Path) -> Result<()> {
         if entries.len() != 1
             || entries[0]["name"] != portable["name"]
             || entries[0]["source"] != "./"
-            || entries[0]["version"] != version
+            || !catalog_version_matches(name, &market, version)
             || entries[0]["description"] != description
             || market["name"] != "numera-comic-colorizer-skill"
             || (name == CLAUDE_MARKET

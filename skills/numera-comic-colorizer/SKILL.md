@@ -9,13 +9,13 @@ compatibility: Requires the portable numera-comic-colorizer binary on Windows or
 
 # Numera Comic Colorizer
 
-Colorize from the imported source. Keep each page's exact pixel dimensions (`width x height`). Do not resize or crop the page or distort its aspect ratio. Apply color only; leave line art, textures, screentones, hatching, and object shapes untouched. Never redraw or restyle the art.
+Colorize from the imported source. Keep each page's exact pixel dimensions (`width x height`). Do not resize or crop the page or distort its aspect ratio. Apply color only. Leave line art, textures, screentones, hatching, and object shapes untouched. Never redraw or restyle the art.
 
 The Rust CLI owns local import, exchange validation, composition, and QA. A host image tool or artist can propose color; a proposal is never the final page. Do not overwrite input art or send it outside the workspace without authorization for the actual destination.
 
 ## Start or resume
 
-Check that the host can find the signed `numera-comic-colorizer` CLI and the companion `numera-comic-colorizer-character-sheets` skill. Run `doctor` and open the [recovery guide](references/recovery.md) before resuming. If the host prefixes skill names, use its registered names. Load one copy of each skill. Check `metadata.version` at the top of each `SKILL.md` against `numera-comic-colorizer --version`. If they differ, update the pair and the CLI from the same signed release.
+Check that the host can find the signed `numera-comic-colorizer` CLI and the companion `numera-comic-colorizer-character-sheets` skill. Run `doctor` and open the [recovery guide](references/recovery.md) before resuming. If the host prefixes skill names, use its registered names. Load one copy of each skill. Read `metadata.version` from each loaded `SKILL.md` and compare both values with `numera-comic-colorizer --version`. A catalog can list a newer release than the one your host loaded. If they differ, update the pair and the CLI from the same signed release.
 
 Get the source, output location and format (page folder, CBZ, or raster PDF), and any user-locked colors or approved references. Use lossless delivery unless the user requests a JPEG quality level. Keep originals, working files, and exports separate. For an existing project, run `status` and `resume` before starting work. Run sequentially unless parallel mode is authorized for this workflow; [parallel coordination](references/parallel-workflow.md) governs workers and merges.
 

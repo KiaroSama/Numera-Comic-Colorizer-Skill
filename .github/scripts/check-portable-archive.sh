@@ -47,7 +47,10 @@ for host in agent-plugins agent-bundle claude-code codex cursor antigravity copi
     done < portable/install/skill-files.txt
     case "$host" in
         agent-bundle) cmp portable/plugin.json "$dest/plugin.json"; test ! -e "$dest/commands" ;;
-        cursor) cmp portable/.cursor-plugin/marketplace.json "$dest/.cursor-plugin/marketplace.json" ;;
+        cursor)
+            cmp portable/.cursor-plugin/plugin.json "$dest/.cursor-plugin/plugin.json"
+            cmp portable/.cursor-plugin/marketplace.json "$dest/.cursor-plugin/marketplace.json"
+            ;;
         antigravity) test ! -e "$dest/plugin.json"; cmp portable/.antigravity-plugin/plugin.json "$dest/.antigravity-plugin/plugin.json" ;;
         kiro) cmp portable/dev.kiro/INSTRUCTIONS.md "$dest/dev.kiro/INSTRUCTIONS.md" ;;
         muse)
