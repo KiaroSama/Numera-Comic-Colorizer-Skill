@@ -1,4 +1,5 @@
 use colorizer_ir::{ColorizerError, ColorizerResult, LogLevel, RunLog, WorkRoot};
+use std::io::{self, Write};
 use time::{OffsetDateTime, format_description::FormatItem, macros::format_description};
 
 const UTC_FORMAT: &[FormatItem<'_>] =
@@ -17,12 +18,23 @@ fn console_line(level: LogLevel, event: &str) -> ColorizerResult<String> {
     Ok(format!("[{utc}] [{tag}] [cli] {event}"))
 }
 
-pub(crate) fn record(root: Option<&WorkRoot>, level: LogLevel, event: &str) -> ColorizerResult<()> {
-    eprintln!("{}", console_line(level, event)?);
-    if let Some(root) = root {
-        RunLog::new(root, 1024 * 1024, 3)?.write(level, "cli", event, &[])?;
+fn console(level: LogLevel, event: &str) {
+    let line = console_line(level, event).unwrap_or_else(|_| format!("[cli] {event}"));
+    let _ = writeln!(io::stderr().lock(), "{line}");
+}
+
+// A command may already have committed a reservation when the final log write fails.
+pub(crate) fn record(root: Option<&WorkRoot>, level: LogLevel, event: &str) {
+    console(level, event);
+    if let Some(root) = root
+        && let Err(error) =
+            RunLog::new(root, 1024 * 1024, 3).and_then(|log| log.write(level, "cli", event, &[]))
+    {
+        console(
+            LogLevel::Warning,
+            &format!("Could not write the command log ({})", error.code()),
+        );
     }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -96,16 +96,12 @@ fn workspace(command: &Command) -> Option<&Path> {
 pub fn run(cli: Cli) -> ColorizerResult<Value> {
     let root = workspace(&cli.command).map(Path::to_path_buf);
     let logger = root.as_deref().and_then(|p| files::open(p).ok());
-    logging::record(logger.as_ref(), LogLevel::Debug, "Command started")?;
+    logging::record(logger.as_ref(), LogLevel::Debug, "Command started");
     let result = execute(cli.command);
     let logger = logger.or_else(|| root.as_deref().and_then(|p| files::open(p).ok()));
     match &result {
-        Ok(_) => logging::record(logger.as_ref(), LogLevel::Info, "Command finished")?,
-        Err(error) => {
-            if logging::record(logger.as_ref(), LogLevel::Error, error.code()).is_err() {
-                eprintln!("[WARNING] Could not write the command log.");
-            }
-        }
+        Ok(_) => logging::record(logger.as_ref(), LogLevel::Info, "Command finished"),
+        Err(error) => logging::record(logger.as_ref(), LogLevel::Error, error.code()),
     }
     result
 }

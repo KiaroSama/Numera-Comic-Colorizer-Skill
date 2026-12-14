@@ -211,7 +211,9 @@ The host and local renderer exchange files. The CLI checks the canonical source 
 
 ## Logging
 
-The CLI timestamps console diagnostics and project logs in UTC. Project logs live in `work/logs/`: `run.log` for reading and `run.jsonl` for tools. Records use `YYYY-MM-DD HH:mm:ss UTC` timestamps and one of four levels: `DEBUG`, `INFO`, `WARNING`, or `ERROR`. When a file reaches the rotation limit, the logger keeps a bounded set of numbered backups.
+The CLI timestamps console diagnostics and project logs in UTC. In `work/logs/`, read `run.log` directly or use `run.jsonl` with other tools. Each record includes a `YYYY-MM-DD HH:mm:ss UTC` timestamp and a level (`DEBUG`, `INFO`, `WARNING` or `ERROR`). When a log reaches 1 MiB, the logger rotates it and keeps up to three numbered backups.
+
+If the log is busy or unavailable, the CLI warns on standard error and returns the command's actual result. A log warning alone is no reason to submit a second request. If you lost the response, run `resume --project <book>` and reconcile any pending attempt. A busy `project.lock` still blocks a competing reservation.
 
 The logger redacts credentials, authorization headers, credentialed URLs, and raw image payloads. Check the log before sharing it. For support, attach the relevant log or excerpt and include the command, exit status, and time of the failure. Leave out source art and private data.
 

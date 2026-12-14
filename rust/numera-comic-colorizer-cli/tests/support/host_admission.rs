@@ -4,6 +4,76 @@ use serde_json::{Value, json};
 use std::fs;
 
 #[test]
+fn only_the_project_lock_can_block_a_ready_reservation() -> Result<(), Box<dyn std::error::Error>> {
+    let f = Flow::new(1);
+    f.lock_palette(1);
+    f.build_masks(1);
+    capabilities(&f, "supported", Some(0));
+    let job = prepare(&f).remove(0);
+    let id = job.render_job_id.as_str();
+    let begin = [
+        "jobs",
+        "begin-attempt",
+        "--project",
+        f.project_arg(),
+        "--job",
+        id,
+        "--capabilities",
+        "capabilities.json",
+    ];
+    let history = f.work.join(format!("jobs/{id}.attempts.json"));
+    let hold = |name: &str| -> std::io::Result<fs::File> {
+        let file = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(f.work.join(name))?;
+        file.lock()?;
+        Ok(file)
+    };
+    let log_lock = hold("logs/.run.lock")?;
+    let project_lock = hold("project.lock")?;
+    let blocked = run(f.temp.path(), begin);
+    let error: Value = serde_json::from_slice(&blocked.stdout)?;
+    assert!(!blocked.status.success());
+    assert_eq!(error["code"], "LOCK_HELD");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("project.lock"))
+    );
+    assert!(!history.exists());
+    drop(project_lock);
+
+    let started = run(f.temp.path(), begin);
+    let attempt: Value = serde_json::from_slice(&started.stdout)?;
+    assert!(started.status.success(), "{attempt}");
+    let diagnostics = String::from_utf8(started.stderr)?;
+    assert!(diagnostics.contains("[WARNING] [cli]"));
+    assert!(diagnostics.contains("Command finished"));
+    assert_eq!(attempt["attempt_id"], "attempt-0001");
+    let saved = fs::read(&history)?;
+    assert_eq!(serde_json::from_slice::<Value>(&saved)?, json!([attempt]));
+
+    let duplicate = run(f.temp.path(), begin);
+    assert!(!duplicate.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&duplicate.stdout)?["code"],
+        "CONFLICT"
+    );
+    assert_eq!(fs::read(&history)?, saved);
+    drop(log_lock);
+    let log = f.work.join("logs/run.jsonl");
+    let previous_size = fs::metadata(&log)?.len();
+    let recovery = f.ok(["resume", "--project", f.project_arg()]);
+    assert_eq!(
+        recovery["recovery"]["reconcile_attempts"][0]["attempt_id"],
+        "attempt-0001"
+    );
+    assert!(fs::metadata(log)?.len() > previous_size);
+    Ok(())
+}
+
+#[test]
 fn native_job_without_bindings_requires_current_workspace_inputs_before_spending_an_attempt() {
     let f = Flow::new(1);
     f.lock_palette(1);
