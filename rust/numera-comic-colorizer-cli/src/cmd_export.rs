@@ -175,7 +175,7 @@ pub(crate) fn qa(action: Qa) -> ColorizerResult<Value> {
                         .find(|e| {
                             e.page_id == page.page_id
                                 && e.item_id == "full_page"
-                                && Some(e.artifact_rev) == page.rendered_rev
+                                && Some(e.artifact_rev) == page.review_artifact_revision()
                         })
                         .map(|e| e.artifact_rev);
                 }

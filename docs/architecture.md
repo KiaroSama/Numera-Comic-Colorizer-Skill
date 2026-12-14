@@ -57,6 +57,8 @@ Run maintenance commands with `cargo run --locked -p xtask -- <command>`. The wo
 
 For a fresh host submission, `status`, `resume` and `jobs begin-attempt` apply the same checks to the saved request. A locked workspace needs the current palette, style and scene even if a request has no reference attachments. Spatial jobs also verify the mask rasters, labels and region bounds against both region files. Restore a missing input before retrying. An already submitted attempt keeps its identity throughout reconciliation. A late reply cannot reopen a reviewed page.
 
+An unchanged colored page has no color layer or rendered revision. After `qa verify-review` validates its original-source review, the project records `review_rev: 0` and recovery includes it in `accepted_pages`. Import alone never marks a page accepted. `repair reopen` clears this progress marker, and final export still verifies the current QA, review ledger and original bytes. For projects reviewed by older versions, run `qa verify-review` once with the existing valid ledger to record this state without rendering again.
+
 The coordinator issues `parallel/plan.json` and `batch-generation.json` in one transaction. Restoring a previous `parallel/` directory cannot revive old receipts. Merge reconstructs the partition in source order, checks live dependencies, then compares each receipt with its assignment, including any worker ID specified at issue time. A failure leaves `parallel/merged.json` unchanged.
 
 ## Artifact transactions

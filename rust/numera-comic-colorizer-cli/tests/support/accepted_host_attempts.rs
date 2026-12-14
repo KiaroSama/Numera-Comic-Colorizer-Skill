@@ -78,7 +78,17 @@ fn accepted_local_pages_keep_outstanding_host_attempts_reconcilable() {
                 assert_eq!(recovery["reconcile_attempts"], unresolved);
                 assert_eq!(recovery["ready_job_ids"], json!([]));
                 assert_eq!(recovery["blocked_job_ids"], json!([]));
-                assert_eq!(recovery["accepted_pages"], json!([job.page_id]));
+                assert_eq!(
+                    recovery["accepted_pages"],
+                    json!(
+                        before
+                            .pages
+                            .iter()
+                            .map(|page| &page.page_id)
+                            .collect::<Vec<_>>()
+                    )
+                );
+                assert_eq!(recovery["unaccepted_pages"], json!([]));
             }
         };
         check(true);

@@ -147,9 +147,19 @@ pub struct Page {
 }
 
 impl Page {
-    /// Whether this page has a review for its current rendered revision.
+    /// The artifact revision a review must bind to. An unchanged colored page
+    /// uses revision zero without creating a layer or a rendered copy.
+    pub fn review_artifact_revision(&self) -> Option<u64> {
+        self.rendered_rev.or_else(|| {
+            (self.classification == PageClassification::Colored && self.layer_rev.is_none())
+                .then_some(0)
+        })
+    }
+
+    /// Whether the current render or unchanged colored source has been reviewed.
     pub fn has_current_review(&self) -> bool {
-        self.rendered_rev.is_some() && self.review_rev == self.rendered_rev
+        self.review_artifact_revision()
+            .is_some_and(|revision| self.review_rev == Some(revision))
     }
 
     pub fn invalidate_color(&mut self) {

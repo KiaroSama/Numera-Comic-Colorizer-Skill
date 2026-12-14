@@ -211,18 +211,18 @@ impl PublicationGate {
         }
         for page in &project.pages {
             let report = current.get(&page.page_id);
-            if report
-                .is_none_or(|r| !r.clears_hard_gates() || r.source_sha256 != page.canonical_sha256)
-                || !expected.iter().any(|e| {
-                    e.page_id == page.page_id
-                        && e.item_id == "page"
-                        && Some(e.artifact_rev) == page.rendered_rev
-                        && report.is_some_and(|r| {
-                            e.rendered_sha256 == r.rendered_sha256
-                                && e.source_sha256 == r.source_sha256
-                        })
-                })
-            {
+            if report.is_none_or(|r| {
+                !r.clears_hard_gates()
+                    || r.source_sha256 != page.canonical_sha256
+                    || page.rendered_rev.is_none() && r.rendered_sha256 != page.canonical_sha256
+            }) || !expected.iter().any(|e| {
+                e.page_id == page.page_id
+                    && e.item_id == "page"
+                    && Some(e.artifact_rev) == page.review_artifact_revision()
+                    && report.is_some_and(|r| {
+                        e.rendered_sha256 == r.rendered_sha256 && e.source_sha256 == r.source_sha256
+                    })
+            }) {
                 blockers.push(format!(
                     "missing current QA or page review for {}",
                     page.page_id
