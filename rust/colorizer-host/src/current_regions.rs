@@ -4,7 +4,7 @@ use colorizer_ir::{
     ColorBible, ColorizerError, ColorizerResult, MaskSet, Page, PageId, RegionColorMapping,
     RegionId, RegionTarget, RelativeWorkPath, ReviewStatus, SCHEMA_VERSION, Sha256Digest, WorkRoot,
 };
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
+use image::{DynamicImage, ImageDecoder, codecs::png::PngDecoder};
 use serde::Deserialize;
 use std::{collections::BTreeMap, io::Cursor};
 
@@ -182,7 +182,7 @@ impl CurrentRegions {
                 "invalid host region raster geometry".into(),
             ));
         }
-        let (labels, digest) = raster(root, &masks.r_relpath, size)?;
+        let (labels, digest) = raster(root, &masks.r_relpath, size, 16)?;
         let DynamicImage::ImageLuma16(labels) = labels else {
             return Err(ColorizerError::Validation(
                 "host region IDs require grayscale PNG16".into(),
@@ -191,7 +191,7 @@ impl CurrentRegions {
         // Bounds alone cannot establish unchanged label membership. Verify the accepted
         // mask revision even when this public host API has no CLI preflight callback.
         {
-            let plane = |path: &RelativeWorkPath| match raster(root, path, size)?.0 {
+            let plane = |path: &RelativeWorkPath| match raster(root, path, size, 8)?.0 {
                 DynamicImage::ImageLuma8(image) => Ok(image.into_raw()),
                 _ => Err(ColorizerError::Validation(
                     "host protection masks require grayscale PNG8".into(),
@@ -246,20 +246,30 @@ fn raster(
     root: &WorkRoot,
     path: &RelativeWorkPath,
     size: (u32, u32),
+    depth: u8,
 ) -> ColorizerResult<(DynamicImage, Sha256Digest)> {
     let bytes = read_bounded(&root.resolve(path)?, 256 * 1024 * 1024)?;
+    // PNG decoders expand sub-byte grayscale; inspect native samples before conversion.
+    if bytes.get(24..26) != Some(&[depth, 0]) {
+        return Err(ColorizerError::Validation(format!(
+            "host masks require native grayscale PNG{depth}"
+        )));
+    }
     let digest = Sha256Digest::from_bytes(&bytes);
-    let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(size.0);
     limits.max_image_height = Some(size.1);
     limits.max_alloc = Some(8 * PIXEL_LIMIT);
-    reader.limits(limits);
     let invalid = |e| ColorizerError::Validation(format!("host region PNG: {e}"));
-    let decoder = reader.into_decoder().map_err(invalid)?;
+    let decoder = PngDecoder::with_limits(Cursor::new(bytes), limits).map_err(invalid)?;
     if decoder.dimensions() != size {
         return Err(ColorizerError::Validation(
             "host mask dimensions differ from the page".into(),
+        ));
+    }
+    if decoder.is_apng().map_err(invalid)? {
+        return Err(ColorizerError::Validation(
+            "host masks require a still PNG image".into(),
         ));
     }
     Ok((

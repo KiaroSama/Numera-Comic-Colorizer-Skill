@@ -4,6 +4,8 @@ mod approved_appearance;
 #[allow(dead_code)]
 #[path = "support/flow.rs"]
 mod flow;
+#[path = "support/mask_png_formats.rs"]
+mod mask_png_formats;
 mod support;
 
 use approved_appearance::{approve_appearance, saved_files};
@@ -486,6 +488,86 @@ fn manual_host_targets_require_the_accepted_mask_pixels_even_when_bounds_are_unc
     assert_eq!(saved_files(&f.work.join("jobs")), before);
     fs::write(raster, original).unwrap();
     assert_eq!(prepare(&f)[0].region_mappings.len(), 2);
+}
+
+fn reject_mask_format(
+    f: &Flow,
+    relative: &colorizer_ir::RelativeWorkPath,
+    changed: &[u8],
+    reason: &str,
+) {
+    let root = colorizer_ir::WorkRoot::open(f.temp.path().join(f.project_arg())).unwrap();
+    let project = f.project();
+    let palette = read(f.work.join("color-bible.json"));
+    let style = read(f.work.join("style-lock.json"));
+    let caps = read(f.temp.path().join("caps.json"));
+    let path = f.work.join(relative.as_str());
+    let original = fs::read(&path).unwrap();
+    assert_eq!(
+        image::load_from_memory(changed).unwrap(),
+        image::load_from_memory(&original).unwrap(),
+        "the format test must preserve every decoded sample"
+    );
+    let snapshot = || {
+        (
+            fs::read(f.work.join("project.json")).unwrap(),
+            saved_files(&f.work.join("jobs")),
+        )
+    };
+    let before = snapshot();
+    fs::write(&path, changed).unwrap();
+    let result = colorizer_host::prepare_jobs(
+        &project,
+        &root,
+        &caps,
+        &palette,
+        &style,
+        colorizer_ir::ColorMode::SmoothField,
+    );
+    fs::write(path, original).unwrap();
+    assert!(
+        result.is_err(),
+        "host preparation must reject this mask format"
+    );
+    assert!(result.unwrap_err().to_string().contains(reason));
+    assert_eq!(snapshot(), before);
+    assert_eq!(prepare(f)[0].region_mappings.len(), 2);
+}
+
+#[test]
+fn host_api_rejects_subbyte_protection_even_when_decoded_samples_match() {
+    let f = unbound();
+    let project = f.project();
+    let masks: MaskSet = read(
+        f.work
+            .join(format!("masks/{}.json", project.pages[0].page_id)),
+    );
+    let original = fs::read(f.work.join(masks.p_relpath.as_str())).unwrap();
+    for depth in [1, 2, 4] {
+        reject_mask_format(
+            &f,
+            &masks.p_relpath,
+            &mask_png_formats::subbyte_gray(&original, depth),
+            "native grayscale PNG",
+        );
+    }
+}
+
+#[test]
+fn host_api_rejects_animated_masks_even_when_default_samples_match() {
+    let f = unbound();
+    let project = f.project();
+    let masks: MaskSet = read(
+        f.work
+            .join(format!("masks/{}.json", project.pages[0].page_id)),
+    );
+    for relative in [&masks.p_relpath, &masks.r_relpath] {
+        let original = fs::read(f.work.join(relative.as_str())).unwrap();
+        let animated = mask_png_formats::animated(&original);
+        let decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(&animated)).unwrap();
+        assert!(decoder.is_apng().unwrap());
+        reject_mask_format(&f, relative, &animated, "still PNG");
+    }
 }
 
 fn legacy_empty_request(f: &Flow) -> RenderJobRequest {
