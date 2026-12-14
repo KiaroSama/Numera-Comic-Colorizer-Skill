@@ -3,7 +3,7 @@
   "name": "numera-comic-colorizer",
   "displayName": "Numera Comic Colorizer",
   "version": "1.2.3",
-  "description": "Color manga, manhwa, manhua, and comics while preserving ink, text, and screentones. Approve six-view character sheets, review each page, and verify PNG, CBZ, or PDF exports.",
+  "description": "Color manga, manhwa, manhua, and comics with approved six-view character sheets. Preserve ink, text, and screentones, resume interrupted work, and verify PNG, CBZ, or PDF exports.",
   "suggestedPrompts": [
     "Colorize chapter-01.cbz and preserve the original ink and text.",
     "Show me the six-view cast sheets for approval before coloring this chapter.",
