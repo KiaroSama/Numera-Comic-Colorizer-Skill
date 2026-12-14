@@ -372,6 +372,33 @@ fn recovery_only_removes_a_new_target_linked_to_its_staged_file() {
 }
 
 #[test]
+fn saving_an_in_place_edit_outside_the_target_allows_pending_rollback() -> InstallResult<()> {
+    let temp = tempfile::tempdir()?;
+    let parent = temp.path().canonicalize()?;
+    let root = parent.join("installed");
+    fs::create_dir(&root)?;
+    let tx = interrupted_fixture(&root);
+    tx.publish_one(0, &tx.journal.swaps[0])?;
+    let target = root.join("a.txt");
+    fs::write(&target, b"personal edit")?;
+    assert_eq!(fs::read(tx.stage(0))?, b"personal edit");
+    for _ in 0..2 {
+        assert!(matches!(recover(&root), Err(InstallError::Changed(p)) if p == target));
+        assert_eq!(fs::read(&target)?, b"personal edit");
+        assert_eq!(fs::read(tx.backup(0))?, b"v1");
+        assert!(tx.dir().join(PENDING).is_file());
+    }
+
+    let saved = parent.join("saved.txt");
+    fs::rename(&target, &saved)?;
+    recover(&root)?;
+    recover(&root)?;
+    assert_restored(&root);
+    assert_eq!(fs::read(saved)?, b"personal edit");
+    Ok(())
+}
+
+#[test]
 fn recovery_preserves_independent_replacements_and_the_original_backup() {
     for (replacement, remove_stage) in [
         (b"v1", false),

@@ -531,6 +531,42 @@ mod tests {
     }
 
     #[test]
+    fn live_manifest_paths_must_stay_under_their_base_directory() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let base = temp.path();
+        live_fixture(base, Exchange::Local)?;
+        let path = base.join("live.json");
+        let valid: serde_json::Value = read_json(&path)?;
+        let nested = base.join("evidence");
+        fs::create_dir(&nested)?;
+        let misplaced = nested.join("live.json");
+        let mut bundle = valid.clone();
+        bundle["project_dir"] = json!("../offline");
+        bundle["package"] = json!("../fixture.cbz");
+        save(&misplaced, &bundle)?;
+        let result = live(&misplaced);
+        let error = result.as_ref().err().expect("project path uses a parent");
+        assert!(
+            error
+                .to_string()
+                .contains("invalid relative path: ../offline")
+        );
+
+        bundle["project_dir"] = json!("offline");
+        save(&path, &bundle)?;
+        let result = live(&path);
+        let error = result.as_ref().err().expect("package path uses a parent");
+        assert!(
+            error
+                .to_string()
+                .contains("invalid relative path: ../fixture.cbz")
+        );
+
+        save(&path, &valid)?;
+        assert_live(base, "pending_live_host")
+    }
+
+    #[test]
     fn local_export_without_host_jobs_does_not_pass_a22() -> Result<()> {
         let temp = tempfile::tempdir()?;
         live_fixture(temp.path(), Exchange::Local)?;

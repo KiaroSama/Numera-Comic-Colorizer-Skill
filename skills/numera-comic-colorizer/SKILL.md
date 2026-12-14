@@ -34,7 +34,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Import failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'Status failed.' }
 ```
 
-Give `import --out` the project base directory. The CLI creates `work/` inside it. In a live evidence manifest, set `project_dir` to the relative path from the manifest to that base directory. Record rendered page paths relative to `work/`. Use `--project $ProjectFile` for later steps. Use `--json` for machine output and read diagnostics separately.
+Give `import --out` the project base directory. The CLI creates `work/` inside it. Use `--project $ProjectFile` for later steps. Use `--json` for machine output and read diagnostics separately.
+
+Save the live evidence manifest beside the project folder and the export. Set `project_dir` and `package` relative to the manifest's directory. Use paths relative to `work/` for rendered pages. For example, if `manifest.json`, `Book/` and `Book.cbz` are in the same directory, use `"project_dir": "Book"`, `"package": "Book.cbz"` and `"path": "rendered/p00001.png"`. The evaluator rejects absolute paths and `..` components. Use forward slashes on every platform.
 
 Use `import --reading-direction ltr` or `--reading-direction rtl` to override the direction. Otherwise import reads `ComicInfo.xml` from a CBZ, CBR, or folder, and `<Manga>YesAndRightToLeft</Manga>` selects right-to-left.
 
