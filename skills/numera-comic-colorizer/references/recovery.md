@@ -4,6 +4,8 @@ Run `status --project <path>` and `resume --project <path>` on the existing proj
 
 `ready_job_ids` contains requests whose stored route and current project inputs allow a new attempt. Read `blocked_job_reasons` for each blocked ID. Re-prepare obsolete requests after updating the palette or host. Use `reconcile_attempts` to look up an existing attempt by its original job and attempt IDs. The CLI checks the supplied host capabilities again before recording a new intent.
 
+For a locked chapter, restore a missing palette, style lock or scene context from the matching project revision. A spatial job also needs the current mask manifest, rasters, `masks/<page>.regions.json` and `regions/<page>.json`. The label counts and bounds must match the rasters. Check `resume` after restoring these files. A blocked request keeps its attempt budget. Reconcile any existing submission before starting another one.
+
 | State | Action |
 | --- | --- |
 | Intent persisted, outcome unknown | Look up the same attempt ID and existing external handle if present. Do not automatically send another submission. If the host cannot settle the outcome, report it and seek a deliberate decision within the remaining budget. |
@@ -13,6 +15,8 @@ Run `status --project <path>` and `resume --project <path>` on the existing proj
 | Partial or quarantined | Keep the evidence outside the accepted composite. Confirm role, digest, dimensions, crop identity, and transform; inspect missing or rejected components. |
 | Merge interrupted | Reconcile the project journal and receipts. Reject stale generations, refresh changed inputs, and let only the coordinator commit the merge. |
 | Review evidence changed | Rebuild affected reports and packs. Obtain fresh Stage 5a receipts, then run `qa verify-review` before export. |
+
+A reviewed page can still have an outstanding host request when the accepted render came from a different source. Reconcile that submission by its existing IDs, including partial and unknown outcomes. The page keeps its approved render and review while you record the terminal result. After the attempt settles, `resume` omits it. A manual `jobs begin-attempt` also stops on a reviewed page. Run `repair reopen --project <path> --page <id>` only if you intend to replace the reviewed work. The existing attempt budget still applies.
 
 ```powershell
 $colorizerRoot = 'G:\Program Files\Numera Comic Colorizer Skill'

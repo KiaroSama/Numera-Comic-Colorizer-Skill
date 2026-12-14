@@ -178,6 +178,10 @@ impl Flow {
             qa.as_array().unwrap().iter().all(|r| r["passed"] == true),
             "{qa}"
         );
+        self.review_current_qa();
+    }
+
+    pub fn review_current_qa(&self) {
         let packs: Vec<ReviewPack> =
             serde_json::from_value(self.ok(["qa", "review-pack", "--project", self.project_arg()]))
                 .unwrap();

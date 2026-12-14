@@ -15,7 +15,7 @@ Numera Comic Colorizer Skill (`numera-comic-colorizer` / `numera-comic-colorizer
 | --- | --- | --- |
 | R01 | Keep Python, Node.js, OpenCV, local diffusion and C codecs out of the Rust CLI and installer. Hermes and OpenCode load their own registration modules | Workspace root, `xtask` |
 | R02 | Selective Revayat Rust module reuse with recorded provenance and retained attribution | `docs/upstream-provenance.md`, `LICENSE` |
-| R03 | Fourteen installation layouts share the two skills | Twelve manifests, three marketplace indexes, `install/skill-files.txt` |
+| R03 | Eighteen installation formats share the two skills, with separate project and direct directory options | Thirteen manifests, four marketplace indexes, `install/skill-files.txt` and the [host guide](plugin-installation.md) |
 | R04 | Six-stage, seven-role logical workflow (1, 2, 3, 4, 5a, 5b, 6) and default worker policy | `skills/numera-comic-colorizer/references/`, `colorizer-ir` |
 | R05 | Detect and prioritize user locks and local colored pages or covers before external search | `colorizer-io`, `colorizer-vision`, `colorizer-ir` |
 | R06 | Bounded external anime and web reference ingestion with source provenance and conflict tracking | `colorizer-ir`, `references/reference-research.md` |
@@ -71,6 +71,7 @@ Final protected-pixel restoration runs in canonical encoded representation after
 - `jobs begin-attempt` and `jobs ingest` hash the current canonical PNG on disk under the workspace lock. A missing, unreadable, or changed source costs no attempt and causes ingestion to quarantine the result without replacing accepted work.
 - `masks revise --override <file>` accepts inline arrays or `p_png`, `e_png`, `u_png`, `a_png`, and `r_png` paths relative to the override JSON. PNG planes must be non-symlink 8-bit grayscale files at the exact page dimensions. Both representations enforce the same protection and reason rules. The JSON manifest remains limited to 16 MiB.
 - `jobs prepare --target-size <WIDTHxHEIGHT>` can declare a fixed host preset. An optional `RenderJobResult.declared_transform` records an explicit `UniformScalePad` for the returned original. The larger scale divided by the smaller must be at most `1.01`. Ingestion quarantines undeclared size mismatches or invalid mappings. Composition registers validated candidates to `(page.width, page.height)` and leaves the source unchanged.
+- In a locked workspace, starting an attempt requires the current palette, style, scene and, for a spatial proposal, valid mask and region files. Review blocks new attempts until an explicit reopen. Reconcile outstanding attempts even on a reviewed page.
 - Job-bound reference images are rehashed at attempt creation, ingestion, candidate selection, and evidence verification. A changed or missing reference cannot consume an attempt or validate a result. Partial output remains recorded but cannot be composed until the same attempt succeeds.
 - Mask, palette, composition, review acceptance, and repair commands retain the workspace lock through project publication. Their mutable artifacts have a rollback intent: ordinary failure restores the prior accepted state, and project loading recovers an interrupted transaction before reading the project journal. Generated next-revision mask files are included in recovery, so a corrected retry can use a different explanation. Successful publication flushes files and supported directory metadata before removing the intent. Export retains the lock from its gate through verified publication.
 - CBZ, CBR, and folder imports carry `ComicInfo.xml` chapter metadata across 10 supported fields (`Title`, `Series`, `Number`, `Volume`, `Summary`, `Writer`, `Penciller`, `Colorist`, `LanguageISO`, and `Manga`); unsupported fields (such as `Publisher`) and XML comments are not preserved. `<Manga>YesAndRightToLeft</Manga>` selects right-to-left if `--reading-direction <ltr|rtl>` is absent. CBZ export writes `<BlackAndWhite>No</BlackAndWhite>` and the delivered `<PageCount>`; `qa package` verifies the metadata.
@@ -116,15 +117,15 @@ Live evaluation reports `local_export` separately from `host_ingestion`. Host in
 | A24 | Timeout, cancellation, late completion, or unknown outcome | Reconcile the recorded attempt without submitting a duplicate. |
 | A25 | Same artifact ingested twice, then changed bytes submitted | Accept the identical result again and require a new revision for different bytes. |
 | A26 | GPU unavailable, lost, software-only, or short of memory | Report the actual backend, respect resource limits, and fall back or fail according to device policy. |
-| A27 | CPU and hardware GPU compose the same approved layer | Keep protected samples exact on both. Editable samples must meet the documented tolerance. |
+| A27 | CPU and hardware GPU compose the same approved layer | Use a physical DX12 or Vulkan adapter for tiled RGBA8 and RGBA16. Preserve alpha and protected samples exactly. Allow at most one unit of editable RGB difference. |
 | A28 | Crash during import, merge, export, or update | Recover without changing original or accepted data. |
-| A29 | Parallel result uses an old palette, mask, or scene context | Reject stale work and keep current canonical state. |
+| A29 | Parallel work is incomplete, out of order, unauthorized or from an older plan | Recheck the live inputs and the issued plan. Accept only a complete current partition and preserve the last valid merge on error. |
 | A30 | Repair changes a reviewed page | Invalidate the old review and require a fresh review in the declared mode. |
 | A31 | Review row is absent or duplicated, or a repair is approved without a fresh Stage 5a pass | Block final export. A fresh Stage 5a pass in declared sequential mode remains valid. |
 | A32 | Attempt or repair limit reached | Report the blocker without looping or marking the work complete. |
 | A33 | Folder, CBZ, and PDF round trips with spreads and natural page sorting | Reopen the delivery and verify page count, order, dimensions, and decoding. Require exact pixels for lossless export and bounded RGB fidelity for JPEG export. |
 | A34 | Windows, WSL, or remote paths contain spaces or Unicode | Transfer artifacts to the correct local environment and report paths that cannot be used. |
-| A35 | Exercise all fourteen skill layouts with Revayat Comic present | Use distinct package identity and assets. Leave Revayat Comic files untouched. |
+| A35 | Exercise all eighteen skill formats with Revayat Comic present | Use distinct package identity and assets. Leave Revayat Comic files untouched. |
 | A36 | Core workflow runs with networking disabled and no MCP server | Complete the workflow using a valid local fixture exchange. |
 | A37 | Already-colored page or unrelated palette edit | Skip unnecessary recoloring and image-tool calls. |
 | A38 | Protection mask covers artwork that still needs color | Report insufficient coverage and block acceptance. |

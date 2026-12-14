@@ -1,18 +1,11 @@
 use crate::{Result, emit, local, read_json, verify};
-use colorcore_rs::{
-    BitDepth, CanonicalImage, ComposeOptions, CpuComputeKernel, MaskBuffers, RegionColor,
-    RegionColorPlan, build_region_flat_field, compose_page,
-};
-use colorizer_gpu::{
-    AdapterKind, DevicePreference, MemoryBudget, compute_tile_plan, select_backend,
-};
 use colorizer_io::{
     ExportFormat, ExportSpec, ImportOptions, InputSpec, export_project, import_project,
     verify_package,
 };
 use colorizer_ir::{
     ColorLayer, ColorMode, IngestOutcome, JobState, Project, RenderJobRequest, RenderJobResult,
-    Sha256Digest, WorkRoot, load_project, load_project_unlocked,
+    Sha256Digest, WorkRoot,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -53,6 +46,7 @@ fn require(condition: bool, message: &str) -> Result<()> {
 
 mod fixture;
 mod installer;
+mod parity;
 
 fn io_case() -> Result<String> {
     let temp = tempfile::tempdir()?;
@@ -163,80 +157,6 @@ fn exchange_case(root: &Path) -> Result<String> {
     Ok("Provider-free fixture resolved the same unknown attempt with local original bytes, then ingested the identical result again.".into())
 }
 
-fn raster_case(device: Device) -> Result<(String, bool)> {
-    let source = CanonicalImage::new(
-        4,
-        1,
-        BitDepth::Rgba8,
-        vec![
-            0, 0, 0, 255, 128, 128, 128, 255, 255, 255, 255, 255, 220, 220, 220, 255,
-        ],
-    )?;
-    let masks = MaskBuffers {
-        width: 4,
-        height: 1,
-        p: vec![1, 1, 0, 0],
-        e: vec![0, 0, 1, 0],
-        u: vec![0, 0, 0, 1],
-        a: vec![0, 0, 255, 0],
-        r: vec![0, 0, 1, 0],
-    };
-    let mut plan = RegionColorPlan::default();
-    plan.regions
-        .insert(1, RegionColor::from_srgb([200, 35, 60]));
-    let field = build_region_flat_field(&masks, &plan)?;
-    let cpu = compose_page(
-        &source,
-        &masks,
-        &field,
-        &ComposeOptions::default(),
-        &CpuComputeKernel,
-    )?;
-    let preference = match device {
-        Device::Auto => DevicePreference::Auto,
-        Device::Gpu => DevicePreference::Gpu,
-        Device::Cpu => DevicePreference::Cpu,
-    };
-    let (backend, info) = select_backend(preference, MemoryBudget::default())?;
-    let other = compose_page(
-        &source,
-        &masks,
-        &field,
-        &ComposeOptions::default(),
-        &backend,
-    )?;
-    require(
-        cpu.image.bytes()[..8] == source.bytes()[..8]
-            && other.image.bytes()[..8] == source.bytes()[..8]
-            && cpu.image.bytes()[12..] == source.bytes()[12..]
-            && other.image.bytes()[12..] == source.bytes()[12..]
-            && cpu.image.bytes()[8..12] != source.bytes()[8..12],
-        "protected samples changed or white interior was not colored",
-    )?;
-    require(
-        cpu.image.bytes()[8..12]
-            .iter()
-            .zip(&other.image.bytes()[8..12])
-            .all(|(&a, &b)| a.abs_diff(b) <= 2),
-        "editable output differs by more than two channel values",
-    )?;
-    require(
-        compute_tile_plan(4, 1, 8, MemoryBudget { bytes: 7 }).is_err(),
-        "tile budget accepted less than one pixel",
-    )?;
-    Ok((
-        format!(
-            "Source samples and editable color verified; backend {} ({:?}); {}.",
-            info.backend,
-            info.kind,
-            info.fallback_reason
-                .as_deref()
-                .unwrap_or("hardware parity checked")
-        ),
-        info.kind == AdapterKind::Hardware,
-    ))
-}
-
 #[derive(Deserialize)]
 struct LiveBundle {
     project_dir: String,
@@ -264,11 +184,11 @@ struct LiveEvidence {
     evidence: String,
 }
 
-fn host_ingestion(root: &WorkRoot, project: &Project) -> Result<()> {
-    let _lock = root.lock()?;
-    if load_project_unlocked(root)? != *project {
-        return Err("project changed during evaluation".into());
-    }
+fn host_ingestion(
+    root: &WorkRoot,
+    approval: &colorizer_review::PublicationApproval<'_>,
+) -> Result<()> {
+    let project = approval.project();
     for entry in fs::read_dir(local(root.path(), "jobs")?)? {
         let name = entry?.file_name();
         if let Some(name) = name.to_str().filter(|name| name.ends_with(".json"))
@@ -326,8 +246,10 @@ fn live(path: &Path) -> Result<LiveEvidence> {
     let path = path.canonicalize()?;
     let bundle: LiveBundle = read_json(&path)?;
     let base = path.parent().ok_or("live bundle has no parent")?;
-    let root = WorkRoot::open(local(base, &bundle.project_dir)?)?;
-    let project = load_project(&root)?;
+    let root = WorkRoot::open(local(base, &bundle.project_dir)?)
+        .map_err(|error| format!("project_dir must contain a real work/ directory: {error}"))?;
+    let approval = colorizer_review::PublicationApproval::acquire(&root, None)?;
+    let project = approval.project();
     let rendered: std::collections::BTreeSet<_> = project
         .pages
         .iter()
@@ -351,17 +273,9 @@ fn live(path: &Path) -> Result<LiveEvidence> {
             "live artifact digest or dimensions differ",
         )?;
     }
-    let gate = colorizer_review::publication_gate(&project, &root)?;
-    require(
-        gate.allowed,
-        &format!(
-            "live QA or review blocked publication: {}",
-            gate.blockers.join("; ")
-        ),
-    )?;
-    verify_package(&project, &root, &local(base, &bundle.package)?)?;
+    verify_package(project, &root, &local(base, &bundle.package)?)?;
     let (status, host_ingestion, provider_attribution, detail) =
-        match host_ingestion(&root, &project) {
+        match host_ingestion(&root, &approval) {
             Ok(()) => (
                 "pass",
                 "host_attested_ingestion",
@@ -375,6 +289,7 @@ fn live(path: &Path) -> Result<LiveEvidence> {
                 format!("Host ingestion evidence is insufficient: {error}"),
             ),
         };
+    approval.check_current()?;
     Ok(LiveEvidence {
         status,
         local_export: "pass",
@@ -403,7 +318,7 @@ pub(crate) fn run(
     let io = io_case();
     let exchange = exchange_case(root);
     let install = installer::verify_in_isolation(root);
-    let raster = raster_case(device);
+    let raster = parity::raster_case(device);
     let live = live_path.map(live);
     let mut evidence = Vec::new();
     let mut counts = BTreeMap::<&str, usize>::new();
@@ -533,7 +448,14 @@ mod tests {
     use super::*;
     use colorizer_ir::{CapabilitySupport, HostCapabilities, ValidatedCandidate};
 
-    fn live_fixture(base: &Path, host: bool) -> Result<(WorkRoot, RenderJobRequest, Project)> {
+    enum Exchange {
+        Local,
+        Original,
+        OriginalWithPendingTool,
+    }
+
+    fn live_fixture(base: &Path, exchange: Exchange) -> Result<(WorkRoot, RenderJobRequest)> {
+        let host = !matches!(exchange, Exchange::Local);
         let staging = base.join("fixture");
         colorizer_host::generate_exchange_examples(&staging)?;
         let fixture = WorkRoot::open(&staging)?;
@@ -542,9 +464,8 @@ mod tests {
         } else {
             WorkRoot::create(base.join("offline"))?
         };
-        let mut project = load_project(&fixture)?;
-        let before_review = project.clone();
-        let job = read_json(&staging.join("request.json"))?;
+        let mut project = colorizer_ir::load_project(&fixture)?;
+        let job: RenderJobRequest = read_json(&staging.join("request.json"))?;
         let candidate = if host {
             let result = read_json(&staging.join("result.json"))?;
             let IngestOutcome::CandidateReady(candidate) =
@@ -562,6 +483,10 @@ mod tests {
             None
         };
 
+        if matches!(exchange, Exchange::OriginalWithPendingTool) {
+            // Only a request reserved before local approval may remain in flight.
+            start_other_tool(&root, &project, &staging, &job)?;
+        }
         let (project, evidence) =
             fixture::review_edited_page(&root, project, 0, &staging, candidate.as_ref())?;
         let page = &project.pages[0];
@@ -578,7 +503,7 @@ mod tests {
                 "artifacts": [{ "path": evidence.rendered_relpath, "sha256": evidence.rendered_sha256, "width": page.width, "height": page.height }]
             }),
         )?;
-        Ok((root, job, before_review))
+        Ok((root, job))
     }
 
     fn assert_live(base: &Path, expected: &str) -> Result<()> {
@@ -594,29 +519,82 @@ mod tests {
             .as_ref()
             .err()
             .expect("invalid host provenance must block publication");
-        assert!(error.to_string().contains("blocked publication"), "{error}");
+        assert!(
+            matches!(
+                error.downcast_ref::<colorizer_ir::ColorizerError>(),
+                Some(colorizer_ir::ColorizerError::Conflict(reason))
+                    if reason.starts_with("publication blocked:") && reason.contains("page-1")
+            ),
+            "{error}"
+        );
         assert_eq!(live_case(String::new(), Some(&result)).0, "fail");
+    }
+
+    #[test]
+    fn live_manifest_paths_must_stay_under_their_base_directory() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let base = temp.path();
+        live_fixture(base, Exchange::Local)?;
+        let path = base.join("live.json");
+        let valid: serde_json::Value = read_json(&path)?;
+        let nested = base.join("evidence");
+        fs::create_dir(&nested)?;
+        let misplaced = nested.join("live.json");
+        let mut bundle = valid.clone();
+        bundle["project_dir"] = json!("../offline");
+        bundle["package"] = json!("../fixture.cbz");
+        save(&misplaced, &bundle)?;
+        let result = live(&misplaced);
+        let error = result.as_ref().err().expect("project path uses a parent");
+        assert!(
+            error
+                .to_string()
+                .contains("invalid relative path: ../offline")
+        );
+
+        bundle["project_dir"] = json!("offline");
+        save(&path, &bundle)?;
+        let result = live(&path);
+        let error = result.as_ref().err().expect("package path uses a parent");
+        assert!(
+            error
+                .to_string()
+                .contains("invalid relative path: ../fixture.cbz")
+        );
+
+        save(&path, &valid)?;
+        assert_live(base, "pending_live_host")
     }
 
     #[test]
     fn local_export_without_host_jobs_does_not_pass_a22() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        live_fixture(temp.path(), false)?;
+        live_fixture(temp.path(), Exchange::Local)?;
+        let path = temp.path().join("live.json");
+        let mut bundle: serde_json::Value = read_json(&path)?;
+        bundle["project_dir"] = json!("offline/work");
+        save(&path, &bundle)?;
+        let result = live(&path);
+        let error = result.as_ref().err().expect("work/ is inside the project");
+        assert!(error.to_string().contains("project_dir"), "{error}");
+        assert_eq!(live_case(String::new(), Some(&result)).0, "fail");
+        bundle["project_dir"] = json!("offline");
+        save(&path, &bundle)?;
         assert_live(temp.path(), "pending_live_host")
     }
 
-    #[test]
-    fn a22_keeps_passing_after_another_tool_starts() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let (root, job, before_review) = live_fixture(temp.path(), true)?;
-        assert_live(temp.path(), "pass")?;
+    fn start_other_tool(
+        root: &WorkRoot,
+        project: &Project,
+        staging: &Path,
+        job: &RenderJobRequest,
+    ) -> Result<()> {
         let mut tool_b: HostCapabilities = read_json(&root.path().join("host-capabilities.json"))?;
         tool_b.tool_identity = "tool B".into();
         tool_b.native_mask = CapabilitySupport::Supported;
-        let staging = temp.path().join("fixture");
         let later = colorizer_host::prepare_jobs(
-            &before_review,
-            &root,
+            project,
+            root,
             &tool_b,
             &read_json(&staging.join("palette.json"))?,
             &read_json(&staging.join("style.json"))?,
@@ -624,14 +602,23 @@ mod tests {
         )?;
         let later = later.first().ok_or("missing alternate host job")?;
         assert_ne!(later.render_job_id, job.render_job_id);
-        colorizer_host::begin_attempt(&root, &later.render_job_id, &tool_b)?;
+        colorizer_host::begin_attempt(root, &later.render_job_id, &tool_b)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a22_keeps_passing_after_another_tool_starts() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (root, _) = live_fixture(temp.path(), Exchange::OriginalWithPendingTool)?;
+        let caps: HostCapabilities = read_json(&root.path().join("host-capabilities.json"))?;
+        assert_eq!(caps.tool_identity, "tool B");
         assert_live(temp.path(), "pass")
     }
 
     #[test]
     fn a22_requires_current_successful_original_ingestion() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let (root, job, _) = live_fixture(temp.path(), true)?;
+        let (root, job) = live_fixture(temp.path(), Exchange::Original)?;
         assert_live(temp.path(), "pass")?;
         let job_path = |suffix| {
             root.path()

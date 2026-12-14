@@ -369,3 +369,326 @@ fn repair_requires_current_qa_and_keeps_custom_policy_across_rechecks() {
     let plan = f.ok(["qa", "repair", "--project", project]);
     assert!(!plan["plans"][0]["items"].as_array().unwrap().is_empty());
 }
+
+fn strict_repair_fixture() -> Flow {
+    strict_repair_pages(1)
+}
+
+fn strict_repair_pages(count: usize) -> Flow {
+    let f = Flow::new(count);
+    f.lock_palette(count);
+    f.build_masks(count);
+    f.compose();
+    let mut policy: Value =
+        serde_json::from_str(include_str!("../../../config/qa-policy.json")).unwrap();
+    policy["thresholds"]["max_palette_oklab_distance"]["value"] = json!(0.0);
+    write(f.temp.path().join("strict.json"), &policy);
+    let qa = f.ok([
+        "qa",
+        "check",
+        "--project",
+        f.project_arg(),
+        "--policy",
+        "strict.json",
+    ]);
+    assert_eq!(qa[0]["passed"], false, "{qa}");
+    f
+}
+
+#[test]
+fn identical_recomposition_requires_fresh_qa_before_planning() {
+    let f = strict_repair_fixture();
+    let project = f.project_arg();
+    let plan = ["repair", "plan", "--project", project];
+    assert_eq!(f.ok(plan)["plans"][0]["items"][0]["round"], 1);
+    let page = f.project().pages[0].clone();
+    let rendered = f.work.join(format!("rendered/{}.png", page.page_id));
+    let before = fs::read(&rendered).unwrap();
+    let review = f.work.join("review");
+    let report = review.join(format!("{}.qa.json", page.page_id));
+    let rounds = review.join(format!("{}.repair-rounds.json", page.page_id));
+    let pending = fs::read(&rounds).unwrap();
+    let prior_plan = fs::read(review.join("repair-plan.json")).unwrap();
+    f.compose();
+    assert_ne!(f.project().pages[0].rendered_rev, page.rendered_rev);
+    assert_eq!(fs::read(rendered).unwrap(), before);
+    for args in [plan, ["qa", "repair", "--project", project]] {
+        let result = run(f.temp.path(), args);
+        let diagnostic: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert!(!result.status.success(), "{diagnostic}");
+        assert!(
+            diagnostic["message"]
+                .as_str()
+                .unwrap()
+                .contains("run qa check")
+        );
+        assert_eq!(fs::read(&rounds).unwrap(), pending);
+        assert_eq!(
+            fs::read(review.join("repair-plan.json")).unwrap(),
+            prior_plan
+        );
+    }
+    // Older reports have pixel hashes but cannot prove which render revision was checked.
+    let mut legacy: Value = read(&report);
+    legacy.as_object_mut().unwrap().remove("rendered_rev");
+    write(&report, &legacy);
+    assert!(!run(f.temp.path(), plan).status.success());
+    f.ok([
+        "qa",
+        "check",
+        "--project",
+        project,
+        "--policy",
+        "strict.json",
+    ]);
+    assert_eq!(f.ok(plan)["plans"][0]["items"][0]["round"], 2);
+    let current: Value = read(report);
+    assert_eq!(
+        current["rendered_rev"],
+        f.project().pages[0].rendered_rev.unwrap()
+    );
+}
+
+#[test]
+fn review_pack_recheck_honors_the_persistent_repair_limit() {
+    let f = strict_repair_fixture();
+    let project = f.project_arg();
+    let plan = ["repair", "plan", "--project", project];
+    let refresh = ["qa", "review-pack", "--project", project];
+    for round in 1..=3 {
+        let planned = f.ok(plan);
+        assert_eq!(planned["plans"][0]["items"][0]["round"], round, "{planned}");
+        f.compose();
+        f.ok(refresh);
+        f.ok(refresh);
+        f.ok(["resume", "--project", project]);
+    }
+    assert_eq!(f.ok(plan)["blocked"], true);
+}
+
+#[test]
+fn a_visual_pass_cannot_waive_the_current_custom_qa_failure() {
+    let f = strict_repair_fixture();
+    let project = f.project_arg();
+    f.review_current_qa();
+    let output = run(
+        f.temp.path(),
+        ["export", "--project", project, "--out", "strict.cbz"],
+    );
+    assert!(
+        !output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let diagnostic: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .contains("PALETTE_DRIFT"),
+        "{diagnostic}"
+    );
+    assert!(!f.temp.path().join("strict.cbz").exists());
+    // Resetting the check cannot reuse the visual pass for the old set of flagged crops.
+    let export = ["export", "--project", project, "--out", "checked.cbz"];
+    assert_eq!(
+        f.ok(["qa", "check", "--project", project])[0]["passed"],
+        true
+    );
+    assert!(!run(f.temp.path(), export).status.success());
+    f.ok(["qa", "review-pack", "--project", project]);
+    assert!(!run(f.temp.path(), export).status.success());
+    f.review();
+    f.ok(export);
+}
+
+#[test]
+fn removing_a_strict_policy_cannot_turn_a_reviewed_failure_into_a_pass() {
+    let f = strict_repair_fixture();
+    let project = f.project_arg();
+    f.review_current_qa();
+    let report = f.work.join("review/p00001.qa.json");
+    let mut altered: Value = read(&report);
+    assert!(
+        altered
+            .as_object_mut()
+            .unwrap()
+            .remove("repair_policy")
+            .is_some()
+    );
+    write(&report, &altered);
+    let before = fs::read(&report).unwrap();
+    let export = ["export", "--project", project, "--out", "book.cbz"];
+    assert!(!run(f.temp.path(), export).status.success());
+    assert!(!f.temp.path().join("book.cbz").exists());
+    for command in ["verify-review", "review-pack"] {
+        assert!(
+            !run(f.temp.path(), ["qa", command, "--project", project])
+                .status
+                .success()
+        );
+    }
+    assert_eq!(fs::read(&report).unwrap(), before);
+
+    // A report from before policy hashes must also match a fresh measurement.
+    altered
+        .as_object_mut()
+        .unwrap()
+        .remove("repair_policy_sha256");
+    write(&report, &altered);
+    assert!(!run(f.temp.path(), export).status.success());
+    assert!(
+        !run(f.temp.path(), ["qa", "verify-review", "--project", project])
+            .status
+            .success()
+    );
+    assert!(
+        !run(f.temp.path(), ["qa", "review-pack", "--project", project])
+            .status
+            .success()
+    );
+
+    // Early reports have neither a policy digest nor a render revision.
+    altered.as_object_mut().unwrap().remove("rendered_rev");
+    write(&report, &altered);
+    let before = fs::read(&report).unwrap();
+    let pack = f.work.join("review/p00001/pack.json");
+    let prior_pack = fs::read(&pack).unwrap();
+    let refresh = ["qa", "review-pack", "--project", project];
+    assert!(!run(f.temp.path(), refresh).status.success());
+    assert_eq!(fs::read(&report).unwrap(), before);
+    assert_eq!(fs::read(&pack).unwrap(), prior_pack);
+
+    // With the original policy restored the same finding can be refreshed.
+    altered["repair_policy"] = read::<Value>(f.temp.path().join("strict.json"));
+    write(&report, &altered);
+    f.ok(refresh);
+    let refreshed: Value = read(&report);
+    assert_eq!(refreshed["passed"], false);
+    assert!(refreshed["rendered_rev"].is_u64());
+    assert!(refreshed["repair_policy_sha256"].is_string());
+
+    // A previously reviewed pack cannot supply the missing policy by itself.
+    fs::remove_file(&report).unwrap();
+    assert!(
+        !run(f.temp.path(), ["qa", "review-pack", "--project", project])
+            .status
+            .success()
+    );
+    assert!(!report.exists());
+
+    // An explicit check selects the built-in policy again.
+    f.review();
+    f.ok(export);
+}
+
+#[test]
+fn a_failed_receipt_update_cannot_leave_a_new_report_with_an_old_round() {
+    let f = strict_repair_fixture();
+    let project = f.project_arg();
+    let plan = ["repair", "plan", "--project", project];
+    assert_eq!(f.ok(plan)["plans"][0]["items"][0]["round"], 1);
+    let report = f.work.join("review/p00001.qa.json");
+    let rounds = f.work.join("review/p00001.repair-rounds.json");
+    let old_report = fs::read(&report).unwrap();
+    let pending = fs::read(&rounds).unwrap();
+    f.compose();
+    fs::write(&rounds, b"{").unwrap();
+    let check = [
+        "qa",
+        "check",
+        "--project",
+        project,
+        "--policy",
+        "strict.json",
+    ];
+    assert!(!run(f.temp.path(), check).status.success());
+    assert_eq!(fs::read(&rounds).unwrap(), b"{");
+    assert_eq!(fs::read(&report).unwrap(), old_report);
+    fs::write(&rounds, &pending).unwrap();
+    assert!(!run(f.temp.path(), plan).status.success());
+    f.ok(check);
+    let completed = fs::read(&rounds).unwrap();
+    // A previous version could stop between saving the report and retiring the round.
+    fs::write(&rounds, &pending).unwrap();
+    assert!(!run(f.temp.path(), plan).status.success());
+    assert_eq!(fs::read(&rounds).unwrap(), pending);
+    f.ok(check);
+    assert_eq!(fs::read(&rounds).unwrap(), completed);
+    assert_eq!(f.ok(plan)["plans"][0]["items"][0]["round"], 2);
+}
+
+#[test]
+fn a_failed_review_pack_preserves_pending_repairs_until_a_valid_retry() {
+    let f = strict_repair_fixture();
+    let project = f.project_arg();
+    let plan = ["repair", "plan", "--project", project];
+    let refresh = ["qa", "review-pack", "--project", project];
+    assert_eq!(f.ok(plan)["plans"][0]["items"][0]["round"], 1);
+    let report = f.work.join("review/p00001.qa.json");
+    let rounds = f.work.join("review/p00001.repair-rounds.json");
+    let old_report = fs::read(&report).unwrap();
+    let pending = fs::read(&rounds).unwrap();
+    f.compose();
+    let mask = f.work.join("masks/p00001.json");
+    let original = fs::read(&mask).unwrap();
+    fs::remove_file(&mask).unwrap();
+    assert!(!run(f.temp.path(), refresh).status.success());
+    assert_eq!(fs::read(&rounds).unwrap(), pending);
+    assert_eq!(fs::read(&report).unwrap(), old_report);
+
+    let checked = f.ok([
+        "qa",
+        "check",
+        "--project",
+        project,
+        "--policy",
+        "strict.json",
+    ]);
+    assert_eq!(checked[0]["hard_gate_failures"][0]["code"], "STALE_RECEIPT");
+    assert_eq!(fs::read(&rounds).unwrap(), pending);
+    fs::write(&mask, original).unwrap();
+    f.ok(refresh);
+    let completed = fs::read(&rounds).unwrap();
+    let receipt: Value = serde_json::from_slice(&completed).unwrap();
+    assert!(receipt["pending"].is_null());
+    assert_eq!(receipt["completed"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        receipt["completed"][0]["qa_report_sha256"],
+        json!(Sha256Digest::from_file(&report).unwrap())
+    );
+    f.ok(refresh);
+    assert_eq!(fs::read(&rounds).unwrap(), completed);
+    assert_eq!(f.ok(plan)["plans"][0]["items"][0]["round"], 2);
+}
+
+#[test]
+fn a_later_pack_failure_rolls_back_earlier_images_and_receipts() {
+    let f = strict_repair_pages(2);
+    let project = f.project_arg();
+    let refresh = ["qa", "review-pack", "--project", project];
+    f.ok(["repair", "plan", "--project", project]);
+    f.compose();
+    let review = f.work.join("review");
+    let report = review.join("p00001.qa.json");
+    let rounds = review.join("p00001.repair-rounds.json");
+    let old_report = fs::read(&report).unwrap();
+    let pending = fs::read(&rounds).unwrap();
+    let comparison = review.join("p00001/comparison.png");
+    fs::create_dir_all(review.join("p00001")).unwrap();
+    fs::write(&comparison, b"earlier comparison").unwrap();
+    let mask = f.work.join("masks/p00002.json");
+    let original = fs::read(&mask).unwrap();
+    fs::remove_file(&mask).unwrap();
+    assert!(!run(f.temp.path(), refresh).status.success());
+    assert_eq!(fs::read(&rounds).unwrap(), pending);
+    assert_eq!(fs::read(&report).unwrap(), old_report);
+    assert_eq!(fs::read(&comparison).unwrap(), b"earlier comparison");
+    assert!(!review.join("p00001/pack.json").exists());
+    assert!(!review.join("p00001/flag-0001.png").exists());
+    fs::write(&mask, original).unwrap();
+    f.ok(refresh);
+    assert!(review.join("p00001/pack.json").is_file());
+    let receipts: Value = read(&rounds);
+    assert_eq!(receipts["completed"].as_array().unwrap().len(), 1);
+}

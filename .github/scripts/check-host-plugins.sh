@@ -2,6 +2,36 @@
 # Exercise registration without starting a session or invoking an image provider.
 set -euo pipefail
 
+log() {
+    printf '%s [%s] %s\n' "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" "$1" "$2" >&2
+}
+trap 'status=$?; log ERROR "Plugin checks failed at line $LINENO (exit $status)."; exit "$status"' ERR
+log INFO "Checking the local host descriptors and both skill paths."
+version=$(jq -er '.version' plugin.json)
+for name in numera-comic-colorizer numera-comic-colorizer-character-sheets; do
+    grep -Fxq "  version: \"$version\"" "skills/$name/SKILL.md"
+done
+for file in plugin.json .*-plugin/plugin.json .hermes-plugin/plugin.yaml gemini-extension.json qwen-extension.json package.json; do
+    jq -e --slurpfile base plugin.json '
+        [.name,.version,.license,.description] == ($base[0] | [.name,.version,.license,.description])
+    ' "$file" >/dev/null
+done
+jq -e --arg version "$version" --slurpfile host .cursor-plugin/plugin.json \
+    -f "$(dirname "$0")/check-cursor.jq" .cursor-plugin/marketplace.json >/dev/null
+for file in .claude-plugin/marketplace.json .muse-plugin/marketplace.json; do
+    jq -e --slurpfile base plugin.json '
+        (.plugins | length) == 1 and .plugins[0].source == "./" and
+        (.plugins[0] | [.name,.version,.description]) == ($base[0] | [.name,.version,.description])
+    ' "$file" >/dev/null
+done
+jq -e 'has("category") == false and .["$schema"] == "https://antigravity.google/schemas/v1/plugin.json"' .antigravity-plugin/plugin.json >/dev/null
+jq -e '. == {"$schema":"https://opencode.ai/config.json","skills":["./skills"]}' .opencode/opencode.json >/dev/null
+for file in .hermes-plugin/INSTALL.md .pi/extensions/INSTALL.md .opencode/INSTALL.md dev.kiro/INSTRUCTIONS.md; do
+    grep -Fq '`numera-comic-colorizer`' "$file"
+    grep -Fq '`numera-comic-colorizer-character-sheets`' "$file"
+done
+log DEBUG "Exercising Hermes registration and the OpenCode entry points."
+
 python3 -IB - <<'PY'
 import json
 import runpy
@@ -55,6 +85,18 @@ const codex = JSON.parse(readFileSync(".codex-plugin/plugin.json", "utf8"));
 assert.equal(market.name, "numera-comic-colorizer-skill");
 assert.deepEqual(market.plugins.map(entry => entry.name), [codex.name]);
 assert.equal(codex.name, pkg.name);
+const bundle = JSON.parse(readFileSync("plugin.json", "utf8"));
+const { displayName, defaultPrompt, category, brandColor } = codex.interface;
+assert.equal(market.plugins[0].description, bundle.description);
+assert.equal(bundle.extensions["com.openai"].skills, codex.skills);
+assert.deepEqual(bundle.extensions["ai.mistral.vibe"], {
+  schemaVersion: 1,
+  displayName,
+  starterPrompt: { prompt: { en: defaultPrompt[1] }, submit: false }
+});
+assert.deepEqual(bundle.extensions["dev.nanobot"], {
+  displayName, category, accentColor: brandColor
+});
 const { installation, authentication } = market.plugins[0].policy;
 assert.equal(installation, "AVAILABLE");
 assert.ok(["ON_INSTALL", "ON_USE"].includes(authentication), "Unsupported Codex authentication policy");
@@ -82,3 +124,4 @@ for (const record of seen) {
   assert(record.content.trim().length > 0 && source.endsWith(record.content));
 }
 JS
+log INFO "Plugin checks passed."

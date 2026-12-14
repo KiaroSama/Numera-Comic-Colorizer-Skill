@@ -1,12 +1,15 @@
+use std::collections::BTreeMap;
+
 use colorizer_ir::{
-    ColorizerError, ColorizerResult, Page, PageId, Project, QaReport, ReviewEntry, ReviewLedger,
-    ReviewMode, ReviewReceipt, ReviewVerdict, Sha256Digest, StageRole, WorkRoot, WorkspaceLock,
+    ColorizerError, ColorizerResult, Page, PageId, Project, ReviewEntry, ReviewLedger, ReviewMode,
+    ReviewReceipt, ReviewVerdict, Sha256Digest, StageRole, WorkRoot, WorkspaceLock,
 };
 
 use crate::{
     evidence::{Current, valid_worker},
     files::{self, invalid, path, timestamp},
     pack::{ReviewPack, current_pack},
+    qa,
 };
 
 const LEDGER: &str = "review/ledger.json";
@@ -61,7 +64,7 @@ pub fn review_entry(
 ) -> ColorizerResult<ReviewEntry> {
     let _lock = root.lock()?;
     let page = files::page(project, page_id)?;
-    let (current, pack) = evidence(project, root, page)?;
+    let (current, pack) = evidence(project, root, page, None)?;
     if !pack.items.iter().any(|item| item.item_id == pass.item_id) {
         return Err(ColorizerError::Conflict(format!(
             "unknown review item {}",
@@ -114,7 +117,15 @@ pub fn verify_review(
     Ok(())
 }
 
-pub(crate) fn verify_ledger(project: &Project, root: &WorkRoot) -> ColorizerResult<ReviewReceipt> {
+fn verify_ledger(project: &Project, root: &WorkRoot) -> ColorizerResult<ReviewReceipt> {
+    verify_with_reports(project, root, &BTreeMap::new())
+}
+
+pub(crate) fn verify_with_reports(
+    project: &Project,
+    root: &WorkRoot,
+    reports: &BTreeMap<PageId, Sha256Digest>,
+) -> ColorizerResult<ReviewReceipt> {
     project.validate()?;
     let ledger = load_ledger(root)?;
     let mut expected = Vec::new();
@@ -127,7 +138,7 @@ pub(crate) fn verify_ledger(project: &Project, root: &WorkRoot) -> ColorizerResu
         files::page(project, &row.page_id)?;
     }
     for page in &project.pages {
-        let (current, pack) = evidence(project, root, page)?;
+        let (current, pack) = evidence(project, root, page, reports.get(&page.page_id))?;
         for entry in ledger
             .entries
             .iter()
@@ -152,18 +163,11 @@ fn evidence(
     project: &Project,
     root: &WorkRoot,
     page: &Page,
+    inspected: Option<&Sha256Digest>,
 ) -> ColorizerResult<(Current, ReviewPack)> {
+    let (qa, policy) = qa::review_report(project, root, page, inspected)?;
     let current = Current::load(project, root, page)?;
-    let qa: QaReport = files::json(&path(root, format!("review/{}.qa.json", page.page_id))?)?;
-    if qa.page_id != page.page_id
-        || qa.policy_version != "1.0.0"
-        || qa.source_sha256 != page.canonical_sha256
-    {
-        return Err(ColorizerError::DigestMismatch(
-            "QA report for review".into(),
-        ));
-    }
-    let pack = current_pack(root, page, &current, &qa)?;
+    let pack = current_pack(root, page, &current, &qa, policy.as_ref())?;
     Ok((current, pack))
 }
 

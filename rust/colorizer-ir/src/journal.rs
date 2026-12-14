@@ -19,7 +19,9 @@ struct Intent {
     next: Project,
 }
 
-pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> ColorizerResult<()> {
+/// Publish a file through a unique sibling, then sync its directory where supported.
+/// The caller validates the destination and holds the appropriate workspace lock.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> ColorizerResult<()> {
     let parent = path
         .parent()
         .ok_or_else(|| ColorizerError::InvalidPath("path has no parent".into()))?;

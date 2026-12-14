@@ -41,7 +41,7 @@ fn style_scene(root: &WorkRoot, p: &mut Project) -> ColorizerResult<()> {
     Ok(())
 }
 
-fn verify_reference_files(
+pub(crate) fn verify_reference_files(
     root: &WorkRoot,
     bible: &ColorBible,
     bank: &ReferenceBankFile,
@@ -59,15 +59,26 @@ fn verify_reference_files(
             required.extend(swatch.evidence_ids.iter().map(String::as_str));
         }
     }
+    verify_reference_records(
+        root,
+        bank.records
+            .iter()
+            .filter(|record| required.contains(record.ref_id.as_str())),
+    )
+}
+
+pub(crate) fn verify_reference_records<'a>(
+    root: &WorkRoot,
+    records: impl Iterator<Item = &'a ReferenceRecord>,
+) -> ColorizerResult<()> {
     let mut verified = BTreeSet::new();
-    for record in &bank.records {
-        if required.contains(record.ref_id.as_str())
-            && verified.insert((&record.local_relpath, &record.sha256))
+    for record in records {
+        if verified.insert((&record.local_relpath, &record.sha256))
             && (!record.local_relpath.as_str().starts_with("references/")
                 || Sha256Digest::from_file(root.resolve(&record.local_relpath)?)? != record.sha256)
         {
             return Err(ColorizerError::DigestMismatch(format!(
-                "palette evidence {}",
+                "reference evidence {}",
                 record.ref_id
             )));
         }

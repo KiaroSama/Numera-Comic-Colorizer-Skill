@@ -149,6 +149,18 @@ pub fn build_render_evidence(
     })
 }
 
+/// Check a rendered page's dependencies and author after the caller verifies
+/// the source digests. Return the decoded masks for checking the workspace census.
+pub fn verify_render_evidence(
+    project: &Project,
+    root: &WorkRoot,
+    page: &Page,
+) -> ColorizerResult<(RenderEvidence, MaskBuffers, RegionEvidence)> {
+    let inputs = EditInputs::load(project, root, page)?;
+    let author = inputs.author(project, root, page)?;
+    Ok((author, inputs.masks, inputs.regions))
+}
+
 pub(crate) struct EditInputs {
     mode: ColorMode,
     pub masks: MaskBuffers,
@@ -557,13 +569,13 @@ impl EditInputs {
                 matches.insert((candidate.render_job_id, candidate.attempt_id), job);
             }
         }
-        if matches.len() != 1 {
-            return Err(invalid(
+        let mut unique = matches.into_iter();
+        match (unique.next(), unique.next()) {
+            (Some(((_, attempt_id), job)), None) => Ok((job, attempt_id)),
+            _ => Err(invalid(
                 "legacy render requires one unambiguous host original receipt; recompose the page",
-            ));
+            )),
         }
-        let ((_, attempt_id), job) = matches.into_iter().next().expect("one checked match");
-        Ok((job, attempt_id))
     }
 }
 

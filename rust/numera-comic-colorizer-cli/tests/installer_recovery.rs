@@ -1,3 +1,5 @@
+mod support;
+
 use std::{fs, process::Command};
 
 use colorizer_install::{
@@ -5,6 +7,75 @@ use colorizer_install::{
 };
 use colorizer_ir::Sha256Digest;
 use serde_json::json;
+
+#[test]
+fn retry_rolls_back_then_installs_the_updated_file() -> Result<(), Box<dyn std::error::Error>> {
+    const SKILL: &str = "skills/numera-comic-colorizer/SKILL.md";
+    const SHEET: &str = "skills/numera-comic-colorizer-character-sheets/SKILL.md";
+    let (temp, source) = support::chapter()?;
+    let dir = temp.path();
+    let src = source.file_name().unwrap().to_str().unwrap();
+    for file in [SKILL, SHEET, "install/skill-files.txt"] {
+        fs::create_dir_all(source.join(file).parent().unwrap())?;
+    }
+    fs::write(
+        source.join("install/skill-files.txt"),
+        format!("{SKILL}\n{SHEET}\n"),
+    )?;
+    fs::write(source.join(SKILL), b"old skill")?;
+    fs::write(source.join(SHEET), b"sheet")?;
+    let args = |op, target| {
+        [
+            op,
+            "--source",
+            src,
+            "--target",
+            target,
+            "--format",
+            "skills-only",
+        ]
+    };
+    support::ok(dir, args("install", "installed"));
+    fs::write(source.join(SKILL), b"new skill")?;
+    support::ok(dir, args("install", "clean"));
+
+    let root = dir.join("installed");
+    let target = root.join(SKILL);
+    let tx = root.join(".numera-comic-colorizer-transaction");
+    fs::create_dir(&tx)?;
+    let old = fs::read(root.join(OWNERSHIP_MANIFEST))?;
+    let new = fs::read(dir.join("clean").join(OWNERSHIP_MANIFEST))?;
+    let journal = json!({
+        "ownership": OWNERSHIP_MARKER, "linked_staging": true,
+        "swaps": [
+            {"relpath": SKILL, "before": Sha256Digest::from_bytes(b"old skill"),
+             "after": Sha256Digest::from_bytes(b"new skill")},
+            {"relpath": OWNERSHIP_MANIFEST, "before": Sha256Digest::from_bytes(&old),
+             "after": Sha256Digest::from_bytes(&new)}
+        ],
+        "create_dirs": [], "retire_dirs": []
+    });
+    fs::write(tx.join("pending.json"), serde_json::to_vec(&journal)?)?;
+    fs::rename(&target, tx.join("b0"))?;
+    fs::write(tx.join("s0"), b"new skill")?;
+    fs::hard_link(tx.join("s0"), &target)?;
+    fs::write(&target, b"personal edit")?;
+
+    let retry = args("update", "installed");
+    assert!(!support::run(dir, retry).status.success());
+    assert_eq!(fs::read(tx.join("b0"))?, b"old skill");
+    let saved = dir.join("saved.md");
+    fs::rename(&target, &saved)?;
+    for _ in 0..2 {
+        support::ok(dir, retry);
+        assert_eq!(fs::read(&target)?, b"new skill");
+        assert_eq!(fs::read(&saved)?, b"personal edit");
+        assert!(!tx.exists());
+        let actual: serde_json::Value = support::read(root.join(OWNERSHIP_MANIFEST));
+        assert_eq!(actual, serde_json::from_slice::<serde_json::Value>(&new)?);
+    }
+    Ok(())
+}
 
 #[test]
 fn uninstall_recovers_an_interrupted_update_without_its_source_bundle() {

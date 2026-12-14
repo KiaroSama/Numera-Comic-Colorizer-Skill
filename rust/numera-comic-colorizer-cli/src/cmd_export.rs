@@ -7,10 +7,14 @@ use colorizer_io::{
 };
 use colorizer_ir::*;
 use colorizer_review::{
-    QaPolicy, build_review_pack, check_page, record_review_with_lock, review_receipt_with_lock,
+    PublicationApproval, QaPolicy, QaUpdate, record_review_with_lock, review_receipt_with_lock,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 #[derive(Default, Deserialize, Serialize)]
 struct RepairRounds {
@@ -52,11 +56,11 @@ fn complete_repair_round(
     project: &Project,
     page: &Page,
     report: &QaReport,
+    digest: &Sha256Digest,
 ) -> ColorizerResult<()> {
     let Some(rendered_rev) = page.rendered_rev else {
         return Ok(());
     };
-    let _lock = root.lock()?;
     let file = repair_rounds_file(&page.page_id);
     let Some(mut rounds) = optional::<RepairRounds>(&path(root, &file)?)? else {
         return Ok(());
@@ -64,30 +68,28 @@ fn complete_repair_round(
     let Some(pending) = rounds.pending.take() else {
         return Ok(());
     };
-    if pending.source_sha256 != page.canonical_sha256
-        || pending
-            .rendered_rev
-            .is_some_and(|before| before >= rendered_rev)
+    if pending.source_sha256 != page.canonical_sha256 {
+        return Err(ColorizerError::DigestMismatch(
+            "pending repair source".into(),
+        ));
+    }
+    if pending
+        .rendered_rev
+        .is_some_and(|before| before >= rendered_rev)
     {
         return Ok(());
     }
-    let current = load_project_unlocked(root)?;
     let qa_file = path(root, format!("review/{}.qa.json", page.page_id))?;
-    if current.revision != project.revision || read::<QaReport>(&qa_file)? != *report {
-        return Ok(());
-    }
-    let evidence: colorizer_review::RenderEvidence = read(&path(
-        root,
-        format!("rendered/{}.evidence.json", page.page_id),
-    )?)?;
-    if evidence.page_id != page.page_id
-        || evidence.rendered_rev != rendered_rev
-        || evidence.canonical_sha256 != page.canonical_sha256
+    let evidence = crate::cmd_masks::verify_render_inputs(project, root, page)?;
+    if !evidence.verified_original
         || evidence.rendered_sha256 != report.rendered_sha256
+        || Sha256Digest::from_file(qa_file)? != *digest
     {
-        return Ok(());
+        return Err(ColorizerError::Conflict(format!(
+            "repair evidence changed while checking {}",
+            page.page_id
+        )));
     }
-    let digest = Sha256Digest::from_file(qa_file)?;
     let counts = rounds.counts();
     for region_id in pending.regions {
         if counts.get(&region_id).copied().unwrap_or(0) < DEFAULT_MAX_REPAIR_ROUNDS
@@ -105,10 +107,40 @@ fn complete_repair_round(
     }
     crate::files::json(root, &file, &rounds)
 }
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
+
+fn refresh_qa(
+    project_path: &Path,
+    selected: Option<&str>,
+    policy: Option<&QaPolicy>,
+) -> ColorizerResult<Value> {
+    let root = open(project_path)?;
+    let lock = root.lock()?;
+    let project = load_project_unlocked(&root)?;
+    let mut paths = Vec::new();
+    let mut updates = Vec::new();
+    for page in pages(&project, selected)? {
+        let update = QaUpdate::prepare(&project, &root, &page.page_id, policy, &lock)?;
+        paths.extend(update.paths()?);
+        if page.rendered_rev.is_some() {
+            paths.push(RelativeWorkPath::new(repair_rounds_file(&page.page_id))?);
+        }
+        updates.push((page, update));
+    }
+    with_artifact_transaction(&root, &lock, &paths, || {
+        let mut results = Vec::with_capacity(updates.len());
+        for (page, update) in updates {
+            let (report, digest, pack) = update.save()?;
+            if let Some(digest) = digest {
+                complete_repair_round(&root, &project, page, &report, &digest)?;
+            }
+            results.push(match pack {
+                Some(pack) => value(pack)?,
+                None => value(report)?,
+            });
+        }
+        Ok(Value::Array(results))
+    })
+}
 
 pub(crate) fn qa(action: Qa) -> ColorizerResult<Value> {
     match action {
@@ -119,28 +151,13 @@ pub(crate) fn qa(action: Qa) -> ColorizerResult<Value> {
             policy,
             ..
         } => {
-            let (root, p) = project(&p)?;
             let policy = match policy {
                 Some(path) => QaPolicy::load(path)?,
                 None => QaPolicy::builtin()?,
             };
-            let mut reports = Vec::new();
-            for page in pages(&p, page.as_deref())? {
-                let report = check_page(&p, &root, &page.page_id, &policy)?;
-                complete_repair_round(&root, &p, page, &report)?;
-                reports.push(report);
-            }
-            value(reports)
+            refresh_qa(&p, page.as_deref(), Some(&policy))
         }
-        Qa::ReviewPack { project: p, page } => {
-            let (root, p) = project(&p)?;
-            let mut packs = Vec::new();
-            for page in pages(&p, page.as_deref())? {
-                let report = colorizer_review::check_page_for_review(&p, &root, &page.page_id)?;
-                packs.push(build_review_pack(&p, &root, &page.page_id, &report)?);
-            }
-            value(packs)
-        }
+        Qa::ReviewPack { project: p, page } => refresh_qa(&p, page.as_deref(), None),
         Qa::VerifyReview { project: p, ledger } => {
             let root = open(&p)?;
             let lock = root.lock()?;
@@ -171,9 +188,10 @@ pub(crate) fn qa(action: Qa) -> ColorizerResult<Value> {
             package,
         } => {
             let root = open(&p)?;
-            let _lock = root.lock()?;
-            let p = load_project_unlocked(&root)?;
-            value(verify_package(&p, &root, &package)?)
+            let approval = PublicationApproval::acquire(&root, None)?;
+            let report = verify_package(approval.project(), &root, &package)?;
+            approval.check_current()?;
+            value(report)
         }
     }
 }
@@ -257,6 +275,15 @@ pub(crate) fn repair(project_path: &Path) -> ColorizerResult<Value> {
             let file = repair_rounds_file(&page.page_id);
             let prior = optional::<RepairRounds>(&path(&root, &file)?)?;
             let mut rounds = prior.unwrap_or_default();
+            if let Some(pending) = &rounds.pending
+                && (pending.source_sha256 != page.canonical_sha256
+                    || page.rendered_rev > pending.rendered_rev)
+            {
+                return Err(ColorizerError::Conflict(format!(
+                    "repair for {} needs a completed recheck. Restore its inputs and run qa check with the original policy",
+                    page.page_id
+                )));
+            }
             let plan = plan_repairs(&p, &report, &rounds.counts())?;
             let regions: Vec<_> = plan
                 .items

@@ -7,6 +7,9 @@ use colorizer_install::{
 };
 use tempfile::TempDir;
 
+#[path = "support/bundles.rs"]
+mod bundles;
+
 struct Fixture {
     _temp: TempDir,
     source: PathBuf,
@@ -192,7 +195,7 @@ fn default_inventory_selects_only_the_requested_plugin_format() {
         "skills/numera/SKILL.md",
     ];
     for name in assets {
-        write(&fixture.source, name, name.as_bytes());
+        write(&fixture.source, name, b"{}");
     }
     write(
         &fixture.source,
@@ -271,23 +274,33 @@ fn every_host_has_both_skills_and_only_its_own_entry_points() {
         use PluginFormat::*;
         let expected: &[&str] = match format {
             AgentPlugins => &[".agents/plugins/marketplace.json", "plugin.json"],
+            AgentBundle => &["plugin.json"],
             ClaudeCode => &[
                 ".claude-plugin/marketplace.json",
                 ".claude-plugin/plugin.json",
             ],
             Codex => &[".codex-plugin/plugin.json"],
-            Cursor => &[".cursor-plugin/plugin.json"],
+            Cursor => &[
+                ".cursor-plugin/marketplace.json",
+                ".cursor-plugin/plugin.json",
+            ],
             Antigravity => &[".antigravity-plugin/plugin.json"],
             Copilot => &["plugin.json"],
             Devin => &[".devin-plugin/plugin.json"],
             Hermes => &["__init__.py", "plugin.yaml"],
             Kimi => &[".kimi-plugin/plugin.json"],
-            Muse => &[".muse-plugin/marketplace.json", ".muse-plugin/plugin.json"],
+            Kiro => &["dev.kiro/INSTRUCTIONS.md", "plugin.json"],
+            Muse => &[
+                ".claude-plugin/marketplace.json",
+                ".muse-plugin/plugin.json",
+            ],
             Gemini => &["gemini-extension.json"],
+            Qwen => &["qwen-extension.json"],
             Pi => &["index.js", "package.json"],
             OpenCode => &[".opencode/v1.js", "index.js", "package.json"],
+            OpenCodeConfig => &[".opencode/opencode.json"],
             SkillsOnly => &[],
-            PortableBinary => panic!("binary listed as a skill format"),
+            DirectSkills | PortableBinary => panic!("unexpected plugin layout"),
         };
         assert_eq!(loaders, expected, "{format:?}");
         if format == Copilot {
@@ -296,7 +309,10 @@ fn every_host_has_both_skills_and_only_its_own_entry_points() {
                 fs::read(root.join(".copilot-plugin/plugin.json")).unwrap()
             );
         }
-        if format == SkillsOnly {
+        if matches!(
+            format,
+            SkillsOnly | AgentBundle | Kiro | Qwen | OpenCodeConfig
+        ) {
             assert!(!target.join("commands").exists());
         }
         apply_update(&plan(InstallMode::Update)).unwrap();
@@ -351,4 +367,199 @@ fn native_host_rejects_an_incomplete_bundle_and_rechecks_mapped_sources() {
     apply_install(&plan().unwrap()).unwrap();
     assert_eq!(fs::read(target.join("__init__.py")).unwrap(), b"restored");
     assert!(!target.join(".hermes-plugin").exists());
+}
+
+#[test]
+fn a_broken_inventory_cannot_remove_modern_skills_or_linked_guides() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let list = "install/skill-files.txt";
+    let guide = "skills/numera-comic-colorizer/references/recovery.md";
+    let inventory = fs::read_to_string(root.join(list)).unwrap();
+    let bundle = Fixture::new();
+    for name in inventory.lines() {
+        write(&bundle.source, name, &fs::read(root.join(name)).unwrap());
+    }
+    for format in PluginFormat::SKILL_FORMATS
+        .into_iter()
+        .chain([PluginFormat::DirectSkills])
+    {
+        let target = bundle.target.join(format!("{format:?}"));
+        let plan = |mode| plan_install(&bundle.source, &target, format, mode, None, false);
+        write(&bundle.source, list, inventory.as_bytes());
+        apply_install(&plan(InstallMode::Install).unwrap()).unwrap();
+        write(&target, "personal.txt", b"untouched");
+        let manifest = fs::read(target.join(OWNERSHIP_MANIFEST)).unwrap();
+        let omissions = [vec![COLOR], vec![SHEETS], vec![COLOR, SHEETS]]
+            .into_iter()
+            .chain(
+                inventory
+                    .lines()
+                    .filter(|name| name.contains("/references/"))
+                    .map(|name| vec![name]),
+            );
+        for missing in omissions {
+            let broken = inventory
+                .lines()
+                .filter(|row| !missing.contains(row))
+                .collect::<Vec<_>>()
+                .join("\n");
+            write(&bundle.source, list, broken.as_bytes());
+            assert!(plan(InstallMode::Update).is_err(), "{format:?} {missing:?}");
+            assert_eq!(fs::read(target.join(OWNERSHIP_MANIFEST)).unwrap(), manifest);
+            for name in [COLOR, SHEETS, guide].into_iter().chain(missing) {
+                let installed = if format == PluginFormat::DirectSkills {
+                    name.strip_prefix("skills/").unwrap()
+                } else {
+                    name
+                };
+                assert_eq!(
+                    fs::read(target.join(installed)).unwrap(),
+                    fs::read(root.join(name)).unwrap()
+                );
+            }
+        }
+        write(&bundle.source, list, inventory.as_bytes());
+        apply_update(&plan(InstallMode::Update).unwrap()).unwrap();
+        apply_uninstall(&plan(InstallMode::Uninstall).unwrap()).unwrap();
+        assert_eq!(fs::read(target.join("personal.txt")).unwrap(), b"untouched");
+    }
+}
+
+#[test]
+fn a_legacy_manifest_cannot_downgrade_a_modern_target() {
+    let f = Fixture::new();
+    let list = "install/skill-files.txt";
+    let loader = ".codex-plugin/plugin.json";
+    let guide = "skills/numera-comic-colorizer/references/recovery.md";
+    write(&f.source, loader, b"{}");
+    write(&f.source, COLOR, b"[Resume](references/recovery.md#review)");
+    write(&f.source, SHEETS, b"Character sheets");
+    let plan = |mode| plan_install(&f.source, &f.target, PluginFormat::Codex, mode, None, false);
+    let modern = format!("{loader}\n{COLOR}\n{SHEETS}\n");
+    write(&f.source, list, modern.as_bytes());
+    assert!(plan(InstallMode::Install).is_err());
+    write(&f.source, guide, b"Recovery");
+    write(&f.source, list, format!("{modern}{guide}\n").as_bytes());
+    apply_install(&plan(InstallMode::Install).unwrap()).unwrap();
+    fs::remove_dir_all(f.source.join("skills")).unwrap();
+    write(&f.source, list, loader.as_bytes());
+    assert!(plan(InstallMode::Update).is_err());
+    assert_eq!(fs::read(f.target.join(guide)).unwrap(), b"Recovery");
+}
+
+#[test]
+fn markdown_destinations_are_checked_independently_of_titles_and_formatting() {
+    let f = Fixture::new();
+    let list = "install/skill-files.txt";
+    let target = &f.target;
+    let plan = |mode| {
+        plan_install(
+            &f.source,
+            target,
+            PluginFormat::SkillsOnly,
+            mode,
+            None,
+            false,
+        )
+    };
+    write(
+        &f.source,
+        SHEETS,
+        b"[Main](../numera-comic-colorizer/SKILL.md)",
+    );
+    for (name, link) in [
+        (
+            "recovery.md",
+            r#"[Resume](references/recovery.md "Recovery")"#,
+        ),
+        ("recovery.md", "[Resume](<references/recovery.md>)"),
+        (
+            "recovery.md",
+            r#"[Resume](  <references/recovery.md#again> "Recovery" )"#,
+        ),
+        (
+            "recovery.md",
+            "[Resume][how]\n\n[how]: references/recovery.md 'Recovery'",
+        ),
+        ("recovery.md", "[Resume](references/recovery.md\n  'Title')"),
+        (
+            "guide with spaces.md",
+            "[Read](<references/guide with spaces.md> 'Title')",
+        ),
+        (
+            "guide with spaces.md",
+            "[Read](references/guide%20with%20spaces.md)",
+        ),
+        ("page(2).md", "[Page](references/page(2).md 'Next')"),
+        (
+            "recovery.md",
+            "[Resume](./references/recovery.md?view=1#retry)",
+        ),
+    ] {
+        let guide = format!("skills/numera-comic-colorizer/references/{name}");
+        let skill =
+            format!("{link}\n\n[Remote](https://example.org/read.md)\n\n`[Example](example.md)`");
+        write(&f.source, COLOR, skill.as_bytes());
+        write(&f.source, &guide, b"Restore");
+        let pair = format!("{COLOR}\n{SHEETS}\n");
+        write(&f.source, list, format!("{pair}{guide}\n").as_bytes());
+        apply_install(&plan(InstallMode::Install).unwrap()).unwrap();
+        apply_update(&plan(InstallMode::Update).unwrap()).unwrap();
+        let before = fs::read(target.join(OWNERSHIP_MANIFEST)).unwrap();
+        write(&f.source, list, pair.as_bytes());
+        assert!(plan(InstallMode::Update).is_err(), "{link}");
+        assert_eq!(fs::read(target.join(&guide)).unwrap(), b"Restore");
+        assert_eq!(fs::read(target.join(OWNERSHIP_MANIFEST)).unwrap(), before);
+        apply_uninstall(&plan(InstallMode::Uninstall).unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn changing_a_validated_document_cannot_retire_its_guide_during_update() {
+    let f = Fixture::new();
+    let guide = "skills/numera-comic-colorizer/references/recovery.md";
+    let list = "install/skill-files.txt";
+    let pair = format!("{COLOR}\n{SHEETS}\n");
+    let plan = |mode| {
+        plan_install(
+            &f.source,
+            &f.target,
+            PluginFormat::SkillsOnly,
+            mode,
+            None,
+            false,
+        )
+        .unwrap()
+    };
+    write(&f.source, COLOR, b"[Original](references/recovery.md)");
+    write(&f.source, SHEETS, b"Sheets");
+    write(&f.source, guide, b"Recovery");
+    write(&f.source, list, format!("{pair}{guide}\n").as_bytes());
+    apply_install(&plan(InstallMode::Install)).unwrap();
+    let manifest = fs::read(f.target.join(OWNERSHIP_MANIFEST)).unwrap();
+
+    // A genuine retirement is allowed only with the exact document that dropped the link.
+    let replacement = "New instructions for 章\r\n".as_bytes();
+    write(&f.source, COLOR, replacement);
+    write(&f.source, list, pair.as_bytes());
+    let update = plan(InstallMode::Update);
+    write(&f.source, COLOR, b"[Replacement](references/recovery.md)");
+    assert!(matches!(
+        apply_update(&update),
+        Err(InstallError::Changed(_))
+    ));
+    assert_eq!(
+        fs::read(f.target.join(OWNERSHIP_MANIFEST)).unwrap(),
+        manifest
+    );
+    assert_eq!(
+        fs::read(f.target.join(COLOR)).unwrap(),
+        b"[Original](references/recovery.md)"
+    );
+    assert_eq!(fs::read(f.target.join(guide)).unwrap(), b"Recovery");
+
+    write(&f.source, COLOR, replacement);
+    apply_update(&update).unwrap();
+    assert_eq!(fs::read(f.target.join(COLOR)).unwrap(), replacement);
+    assert!(!f.target.join(guide).exists());
 }

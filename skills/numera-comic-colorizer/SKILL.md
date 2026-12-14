@@ -1,19 +1,21 @@
 ---
 name: numera-comic-colorizer
-description: Use when colorizing black-and-white manga, manhwa, manhua, or comics; using supplied character images as color and material references; researching character colors; recoloring a costume across pages; or reviewing, repairing, and exporting a colorization while preserving the original ink, text, and screentones.
+description: Use when colorizing black-and-white manga, manhwa, manhua, or comics while preserving the original ink, text, and screentones. Covers character color research, supplied image and material references, costume changes across pages, review, repair, and export.
 license: GPL-3.0-or-later
-compatibility: Requires the portable numera-comic-colorizer binary on Windows or Linux (x64 or arm64). A compatible host image tool is optional; local color proposals work offline.
+metadata:
+  version: "1.2.3"
+compatibility: Requires the portable numera-comic-colorizer binary on Windows or Linux (x64 or arm64). Local color proposals work offline. A compatible host image tool is optional.
 ---
 
 # Numera Comic Colorizer
 
-Colorize from the imported source. Keep each page's exact pixel dimensions (`width x height`). Do not resize or crop the page or distort its aspect ratio. Apply color only; leave line art, textures, screentones, hatching, and object shapes untouched. Never redraw or restyle the art.
+Colorize from the imported source. Keep each page's exact pixel dimensions (`width x height`). Do not resize or crop the page or distort its aspect ratio. Apply color only. Leave line art, textures, screentones, hatching, and object shapes untouched. Never redraw or restyle the art.
 
 The Rust CLI owns local import, exchange validation, composition, and QA. A host image tool or artist can propose color; a proposal is never the final page. Do not overwrite input art or send it outside the workspace without authorization for the actual destination.
 
 ## Start or resume
 
-Check that the host can find the signed `numera-comic-colorizer` CLI and the companion `numera-comic-colorizer-character-sheets` skill. Use the host's registered skill name if it adds a plugin prefix.
+Check that the host can find the signed `numera-comic-colorizer` CLI and the companion `numera-comic-colorizer-character-sheets` skill. Run `doctor` and open the [recovery guide](references/recovery.md) before resuming. If the host prefixes skill names, use its registered names. Load one copy of each skill. Read `metadata.version` from each loaded `SKILL.md` and compare both values with `numera-comic-colorizer --version`. A catalog can list a newer release than the one your host loaded. If they differ, update the pair and the CLI from the same signed release. Once the update finishes, reload the plugin and check the versions again before resuming a chapter.
 
 Get the source, output location and format (page folder, CBZ, or raster PDF), and any user-locked colors or approved references. Use lossless delivery unless the user requests a JPEG quality level. Keep originals, working files, and exports separate. For an existing project, run `status` and `resume` before starting work. Run sequentially unless parallel mode is authorized for this workflow; [parallel coordination](references/parallel-workflow.md) governs workers and merges.
 
@@ -32,7 +34,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Import failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'Status failed.' }
 ```
 
-Give `import --out` the project base directory; the CLI creates `work/` inside it. Use `--project $ProjectFile` for later steps. Use `--json` for machine output and read diagnostics separately.
+Give `import --out` the project base directory. The CLI creates `work/` inside it. Use `--project $ProjectFile` for later steps. Use `--json` for machine output and read diagnostics separately.
+
+Save the live evidence manifest beside the project folder and the export. Set `project_dir` and `package` relative to the manifest's directory. Use paths relative to `work/` for rendered pages. For example, if `manifest.json`, `Book/` and `Book.cbz` are in the same directory, use `"project_dir": "Book"`, `"package": "Book.cbz"` and `"path": "rendered/p00001.png"`. The evaluator rejects absolute paths and `..` components. Use forward slashes on every platform.
 
 Use `import --reading-direction ltr` or `--reading-direction rtl` to override the direction. Otherwise import reads `ComicInfo.xml` from a CBZ, CBR, or folder, and `<Manga>YesAndRightToLeft</Manga>` selects right-to-left.
 

@@ -43,8 +43,21 @@ pub fn prepare_workspace_jobs(
     mode: ColorMode,
     target_size: Option<(u32, u32)>,
 ) -> ColorizerResult<Vec<RenderJobRequest>> {
+    prepare_workspace_jobs_with_check(root, caps, mode, target_size, |_| Ok(()))
+}
+
+/// Validate additional workspace inputs while holding the same lock used to
+/// publish the immutable requests. An invalid page prevents the entire batch.
+pub fn prepare_workspace_jobs_with_check(
+    root: &WorkRoot,
+    caps: &HostCapabilities,
+    mode: ColorMode,
+    target_size: Option<(u32, u32)>,
+    check: impl FnOnce(&Project) -> ColorizerResult<()>,
+) -> ColorizerResult<Vec<RenderJobRequest>> {
     let lock = root.lock()?;
     let project = load_project_unlocked(root)?;
+    check(&project)?;
     let color_bible = read_json(&path(root, "color-bible.json")?)?;
     let style_lock = read_json(&path(root, "style-lock.json")?)?;
     prepare_locked(

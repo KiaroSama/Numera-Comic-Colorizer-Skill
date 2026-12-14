@@ -1,5 +1,28 @@
 # Verification
 
+## Recovery and release checks in 1.2.3
+
+| Scenario | Expected result |
+| --- | --- |
+| A coordinator reissues a batch, changes a page input, or receives an incomplete partition | Old receipts fail even when the project revision stays the same. The previous successful merge survives. A fresh complete batch can merge. |
+| A coordinator restores a previous plan and its receipts, changes a worker's role or mixes generations | A29 exercises two CLI generations on three pages. A rejected merge keeps the prior result intact. |
+| A worker uses an approved image that no palette swatch cites | Both planning and merge check the file against its reference bank record. An edit blocks reuse until the original is restored or a new plan uses the approved replacement. |
+| Several pages share a single PDF | Each command checks the original once and binds its digest to each page. Tampering with the PDF blocks a later merge. |
+| An update drops a skill, a required loader or a linked document | All 18 formats reject incomplete bundles before replacing files. The direct directory tests also check ownership and rollback. |
+| An installer finds separate files with identical bytes or a changed backup | Preserve the ambiguous files and journal. Retry only after resolving the conflict. |
+| A mixed import stops after its first commit | The first revision already contains the correct page class and color ratio. A retry preserves source order and bytes. |
+| A prepared job loses its palette, style, scene, mask, raster or region file | The two recovery commands and a fresh reservation agree on the blocker. Restoring the current input allows the first attempt. |
+| Local review finishes before a host response | Reconcile the outstanding attempt. A late result leaves the approved layer and review intact. A retry requires an explicit reopen. |
+| A QA report is stale, a policy file changes or a pack write fails | Recheck before delivery. Preserve the prior artifacts and charge a completed repair only once. |
+| An older report has no render revision or policy digest | A pack refresh must reproduce the finding for the same rendered bytes. If the criteria are missing, restore the policy or run an explicit QA check. |
+| A dark host outline moves one to three pixels | Compare both sides of the line, protected and uncertain pixels, thin strokes, highlights and neighboring materials. |
+
+CI validates the four platform ZIPs and both plugin-only ZIPs. It checks the portable inventory and the isolated Antigravity root, then exercises installation, preview, update and removal. The [host guide](plugin-installation.md) separates the 15 project choices from user-selected directories. These checks cover file layouts and local adapters. A host's own marketplace may still require approval.
+
+The Linux x64 job runs both optional CPU timing entry points separately from the workspace suite. The dependency job checks the lockfile and reports available updates. The projection check verifies the upstream `rust-anything 5.2.0` archive digest before running its comparison and gate.
+
+Installer validation reads CommonMark link events using [pulldown-cmark](https://docs.rs/pulldown-cmark/0.13.6/pulldown_cmark/) with default features disabled. Keep positive controls for complete bundles and reject omissions for titled, bracketed, reference-style and percent-encoded paths. Code examples and external URLs do not add local files to the inventory.
+
 ## Host packages and dependency checks in 1.2.2
 
 Each native job reopens the portable ZIP, installs both skills for every [host layout](plugin-installation.md), updates the installation and removes it while retaining an unrelated skill. Installer tests cover an incomplete skill pair, missing Hermes entry files and source tampering between planning and staging. Download `colorizer-offline-acceptance` from the CI run for individual A01–A39 results.
@@ -50,9 +73,9 @@ Six new regression tests were first committed without the runtime fixes at `5a2d
 
 The dependency refresh updates ten compatible transitive packages: `android_system_properties 0.1.7`, `anstream 1.0.1`, `anstyle 1.0.15`, `anstyle-parse 1.0.1`, `anstyle-query 1.1.6`, `anstyle-wincon 3.0.12`, `arrayvec 0.7.9`, `colorchoice 1.0.6`, `image-webp 0.2.5` and `zune-core 0.5.4`. Cargo resolves their platform support dependencies under Rust `1.100.1`; the RAR4/RAR5 and malformed/encrypted/multivolume fixtures remain part of the full native matrix. Version updates are maintenance, not evidence of a vulnerability in the earlier locks.
 
-The attempted `rars 0.13.2` update failed the unchanged `cargo audit --deny warnings` gate because its mandatory Windows dependency introduces `chrono`, which [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543) marks unmaintained with no patched version. Disabling rars default features does not remove this target dependency. Retain the previously used, policy-compatible `rars = "=0.13.1"` and remove the orphaned chrono dependency tree. Dependabot ignores only the exact rejected `=0.13.2` release; future releases remain eligible for review. Revisit this constraint when upstream removes that dependency, without adding an advisory exception or suppressing audit warnings. [Upstream manifest](https://github.com/bitplane/rars/blob/v0.13.2/crates/rars/Cargo.toml) and [Dependabot ignore semantics](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#ignore).
+The attempted `rars 0.13.2` update failed the unchanged `cargo audit --deny warnings` gate because its mandatory Windows dependency introduces `chrono`, which [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543) marks unmaintained with no patched version. Disabling rars default features does not remove this target dependency. Retain the previously used, policy-compatible `rars = "=0.13.1"` and remove the orphaned chrono dependency tree. The [registry index](https://index.crates.io/ra/rs/rars) lists the same mandatory Windows dependency in 0.13.3 and 0.13.4. Dependabot excludes exactly those three releases. Later versions remain eligible for review. Revisit this constraint when upstream removes that dependency, without adding an advisory exception or suppressing audit warnings. [Upstream manifest](https://github.com/bitplane/rars/blob/v0.13.2/crates/rars/Cargo.toml) and [Dependabot ignore semantics](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#ignore).
 
-Semgrep is pinned to its verified `1.189.0` multi-platform image digest. The projection verifier is pinned to `rust-anything 5.1.1` and its official archive SHA-256, with timestamped INFO/WARNING/ERROR/DEBUG diagnostics. A local run passed 608 exact recorded comparisons, all six reference lines, the four Rust assertions, and 46 fresh plus 50 perturbed held-out inputs (seed `315838329`). Its complete record/build/diff/gate sequence must pass on CI too; do not relax tolerances, suppress cases or add waivers to make an update pass. Primary references: [rars release](https://github.com/bitplane/rars/releases/tag/v0.13.2), [Semgrep release](https://github.com/semgrep/semgrep/releases/tag/v1.189.0), [Semgrep image metadata](https://hub.docker.com/v2/repositories/semgrep/semgrep/tags/1.189.0), and [projection verifier release](https://github.com/erkamyaman/rust-anything/releases/tag/v5.1.1).
+That round used the verified Semgrep `1.189.0` multi-platform image digest. Its projection verifier used `rust-anything 5.1.1` and its official archive SHA-256, with timestamped INFO/WARNING/ERROR/DEBUG diagnostics. A local run passed 608 exact recorded comparisons, all six reference lines, the four Rust assertions, and 46 fresh plus 50 perturbed held-out inputs (seed `315838329`). Its complete record/build/diff/gate sequence must pass on CI too; do not relax tolerances, suppress cases or add waivers to make an update pass. Primary references: [rars release](https://github.com/bitplane/rars/releases/tag/v0.13.2), [Semgrep release](https://github.com/semgrep/semgrep/releases/tag/v1.189.0), [Semgrep image metadata](https://hub.docker.com/v2/repositories/semgrep/semgrep/tags/1.189.0), and [projection verifier release](https://github.com/erkamyaman/rust-anything/releases/tag/v5.1.1).
 
 Independent verification of the published `v1.1.0` bytes on 2026-12-03 checked the signed checksum manifest, all four ZIP signatures against the pinned publisher key, per-file checksums, all 56 members per archive, platform headers, package version fields and source provenance. The shared non-binary contents agree across all platforms. Release executables were not run during that byte check; the presence of Windows certificate tables alone does not establish Authenticode chain or timestamp trust.
 
@@ -102,7 +125,7 @@ The integrated Linux audit run passed 180 tests with zero failures and the same 
 
 The primary CI matrix runs the tests without changed-path filters on Linux x64/arm64 and Windows x64/arm64. For the latest PR head, verify formatting, Clippy and Rustdoc with warnings denied, `xtask verify`, dependency and license reports, offline acceptance, test packaging, and the security and dependency workflows.
 
-The A35 probe installs both skills in fourteen temporary targets. The developer evaluator runs the installer in-process with a private lock directory allocated alongside each fresh target. CI runs the staged evaluator with a regular file as the caller’s state path, then checks that the file still holds its original contents. Native target tests check that a writable profile stays empty. CI also checks every case ID and status against the summary counts.
+The A35 probe installs both skills in a fresh target for each of the 18 formats. The developer evaluator runs the installer in-process with a private lock directory allocated alongside each fresh target. CI runs the staged evaluator with a regular file as the caller’s state path, then checks that the file still holds its original contents. Native target tests check that a writable profile stays empty. CI also checks every case ID and status against the summary counts.
 
 The audit Linux runner's `doctor --json` reported CPU fallback because no hardware DX12/Vulkan GPU was available. Offline acceptance had 37 passing cases, one `pending_hardware` case (`A27`), and one `pending_live_host` case (`A22`). Hosted CPU CI and synthetic host fixtures do not verify physical GPU execution or a live host route. The Windows, GPU, and live-host results below are historical; the procedures in the next two sections do not record new runs.
 
@@ -116,7 +139,7 @@ cargo test --locked -p colorizer-gpu --test parity -- --nocapture
 cargo run --locked -p xtask -- evaluate --offline --device gpu
 ```
 
-Check `compute.backend`, `compute.adapter`, and `compute.fallback_reason` in `doctor`. In the test output, record the hardware adapter, backend, and driver for each parity run. Count a backend as verified only if the test ran on that physical GPU and passed. A passing CPU fallback or software adapter does not verify hardware parity. Protected RGBA8 and RGBA16 samples must match exactly; editable samples may differ by at most one least-significant bit.
+Check `compute.backend`, `compute.adapter`, and `compute.fallback_reason` in `doctor`. In the test output, record the hardware adapter, backend, and driver for each parity run. Count a backend as verified only if the test ran on that physical GPU and passed. A passing CPU fallback or software adapter does not verify hardware parity. A27 must run tiled RGBA8 and RGBA16 composition on a physical discrete or integrated GPU. Record the backend for both runs. Alpha and protected values must match exactly. Editable RGB samples may differ by at most one least-significant bit.
 
 ## Opt-in source-bound live-host smoke
 
@@ -126,7 +149,8 @@ On separate attempts, check that an undeclared size mismatch and a nonuniform sc
 2. Prepare a full-page, source-bound job with `jobs prepare --project <path> --capabilities <path> --mode smooth-field`. Add `--target-size <WIDTHxHEIGHT>` if you are testing a known fixed-size preset. Record submission intent with `jobs begin-attempt` before calling the host. Use the current source and references bound to that job.
 3. Save the host's original output bytes under `work/`. Record their SHA-256 in the job result with `is_original: true`. Use `declared_transform` to report a verified `UniformScalePad` when the request does not declare that mapping. Ingest the successful result, and keep the source digest and attempt receipt. Do not substitute a preview or re-encoded file.
 4. Run `compose --project <path> --mode smooth-field`, then run QA and visual review before exporting losslessly. Compare the approved render with the source at native resolution: exact width and height, no changes to protected pixels, and no redrawn line art, textures, screentones, hatching, or object shapes.
-5. Write a manifest with `project_dir` and `package` paths relative to the manifest and one `artifacts` entry per rendered page. Each entry records `path` relative to `work/`, `sha256`, `width`, and `height`. Run the evaluator below. Check `local_export` and `host_ingestion` separately. Require `host_attested_ingestion` for live `A22`; it does not authenticate the provider. Redact credentials, authorization headers, and credentialed URLs before sharing evidence.
+5. Write a manifest beside the project folder. Set `project_dir` to that folder and `package` to the exported file or folder, both relative to the manifest. For a page at `Book/work/rendered/p00001.png` and an export at `Book.cbz`, use `"project_dir": "Book"`, `"package": "Book.cbz"` and `"path": "rendered/p00001.png"`. The evaluator opens `work/` inside the project. Include one `artifacts` entry per rendered page with its path, `sha256`, `width` and `height`.
+6. Run the evaluator below. Check `local_export` and `host_ingestion` separately. Live `A22` requires `host_attested_ingestion`. That result confirms the recorded exchange without authenticating the provider. Redact credentials, authorization headers and credentialed URLs before sharing evidence.
 
 ### Run the evaluator locally
 
@@ -243,7 +267,7 @@ Local verification downloaded the `windows-x64` release archive and signatures i
 
 ## Release source checks for `v1.0.1` and later
 
-Dispatch the release workflow from an existing `vMAJOR.MINOR.PATCH` tag on `main`. Prerelease suffixes are allowed. The workflow checks the workspace and plugin versions at that commit, requires the tag's Gitleaks push job to pass, and reuses binaries from a successful eight-job manual CI run on the exact SHA. It prefers the latest matching `main` run and accepts a matching tag run only when no `main` run exists. The protected `numera-signing` jobs re-fetch the tag, sign the Windows executables and all four release archives, verify checksums and signatures, and create GitHub provenance attestations. Replacing assets requires an explicit manual choice. The `v1.0` results above predate this workflow. [Release workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/release.yml)
+Dispatch the release workflow from an existing `vMAJOR.MINOR.PATCH` tag on `main`. Prerelease suffixes are allowed. The workflow checks the workspace and plugin versions at that commit, requires the tag's Gitleaks push job to pass, and reuses binaries from a successful eight-job manual CI run on the exact SHA. It prefers the latest matching `main` run and accepts a matching tag run only when no `main` run exists. The protected `numera-signing` jobs re-fetch the tag, sign the Windows executables, four platform ZIPs and two plugin ZIPs, verify checksums and signatures, and create GitHub provenance attestations. Replacing assets requires an explicit manual choice. The `v1.0` results above predate this workflow. [Release workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/release.yml)
 
 ## Canonical binary and T12 end-to-end verification
 
@@ -277,3 +301,11 @@ The signed `bin/numera-comic-colorizer.exe` binary then ran end to end on a two-
 - Misspelled `--quality loseless` failed with exit code `2` (`error: invalid value 'loseless' for '--quality <QUALITY>'`).
 - `cargo run --locked -p xtask -- evaluate --live-results <bundle>` passed with `counts: {"pass": 39}` (`A22` `pass` and `live.status: "pass"`).
 - Structured UTC logs (`work/logs/run.log` and `work/logs/run.jsonl`, 29 lines each) recorded `[YYYY-MM-DD HH:mm:ss UTC]` entries with zero secret leakage.
+
+## Lockfile and projection verifier follow-up
+
+The lockfile moves [indexmap](https://docs.rs/indexmap/2.15.0/indexmap/) to 2.15.0 and [wide](https://docs.rs/wide/1.8.0/wide/) to 1.8.0. The resolved graph drops safe_arch. Check all four native dependency trees and rerun audit and deny whenever this graph changes.
+
+The projection check now pins the [5.2.0 Linux archive](https://github.com/erkamyaman/rust-anything/releases/tag/v5.2.0) and its SHA-256. Running `bash .github/scripts/check-guide-projection-port.sh` passed 608 exact cases, all 6 reference lines, 4 assertions and 42 fresh plus 50 perturbed inputs (seed 478929820). The number of fresh cases varies by seed.
+
+Versions [5.3.0](https://github.com/erkamyaman/rust-anything/releases/tag/v5.3.0), [5.3.1](https://github.com/erkamyaman/rust-anything/releases/tag/v5.3.1) and [6.0.0](https://github.com/erkamyaman/rust-anything/releases/tag/v6.0.0) matched the recorded outputs but failed the size gate. They counted 11 files in the local colorcore-rs dependency alongside the bridge, totaling 1,486 Rust lines for a 6-line reference. Keep the full gate intact and repeat the complete check before changing the pin.

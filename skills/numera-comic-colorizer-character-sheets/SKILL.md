@@ -1,7 +1,9 @@
 ---
 name: numera-comic-colorizer-character-sheets
-description: Use when a comic chapter needs era-specific character colors, six-view turnarounds, reuse of supplied character images, or human approval of cast references before coloring.
+description: Use when a comic chapter needs six-view character sheets, colors for a specific era or costume, matching to supplied character images, or human approval of cast references before coloring.
 license: GPL-3.0-or-later
+metadata:
+  version: "1.2.3"
 compatibility: Requires the portable numera-comic-colorizer binary on Windows or Linux (x64 or arm64). An artist, supplied artwork, or a host image tool can provide the views.
 ---
 
@@ -9,7 +11,7 @@ compatibility: Requires the portable numera-comic-colorizer binary on Windows or
 
 Prepare one physical color PNG for each appearance in the chapter. Show the complete set of registered sheets to the human and wait for their explicit acceptance before coloring any page.
 
-After approval, return the registered sheet IDs and the accepted packet digest to `numera-comic-colorizer`. Use the host's registered skill name if it adds a plugin prefix.
+After approval, return the registered sheet IDs and the accepted packet digest to [the chapter skill](../numera-comic-colorizer/SKILL.md). If the host adds a plugin prefix, use its registered name for `numera-comic-colorizer`. Compare `metadata.version` in both loaded `SKILL.md` files with `numera-comic-colorizer --version`. If the host still shows an older copy after an update, start a new session and check again. Hand off the chapter once all three versions match and the approved packet still covers the selected pages.
 
 ## Identify the cast and sources
 

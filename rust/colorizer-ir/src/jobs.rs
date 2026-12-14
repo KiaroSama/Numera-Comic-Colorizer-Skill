@@ -214,6 +214,18 @@ impl JobState {
         matches!(self, Self::Failed | Self::Cancelled | Self::Quarantined)
     }
 
+    /// An independently reviewed page cannot settle a pending host submission.
+    pub fn awaits_host_result(self) -> bool {
+        matches!(
+            self,
+            Self::AwaitingHostRender
+                | Self::Submitted
+                | Self::Pending
+                | Self::OutcomeUnknown
+                | Self::ArtifactReceived
+        )
+    }
+
     pub fn validate_transition(self, next: Self) -> ColorizerResult<()> {
         use JobState::*;
         let allowed = match self {

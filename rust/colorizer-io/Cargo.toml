@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 colorizer-ir.workspace = true
 colorizer-review.workspace = true
+colorizer-vision.workspace = true
 flate2.workspace = true
 hayro.workspace = true
 image.workspace = true

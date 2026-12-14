@@ -61,6 +61,10 @@ pub(crate) fn atomic_json(path: &Path, value: &impl Serialize) -> ColorizerResul
 /// encoding is preferred, but a page with many small regions can exhaust the
 /// metadata budget on indentation alone.
 pub(crate) fn write_bounded_json(path: &Path, value: &impl Serialize) -> ColorizerResult<()> {
+    atomic_write(path, &bounded_json_bytes(value)?)
+}
+
+pub(crate) fn bounded_json_bytes(value: &impl Serialize) -> ColorizerResult<Vec<u8>> {
     #[derive(Default)]
     struct Buffer {
         bytes: Vec<u8>,
@@ -95,7 +99,7 @@ pub(crate) fn write_bounded_json(path: &Path, value: &impl Serialize) -> Coloriz
             return Err(error.into());
         }
     }
-    atomic_write(path, &output.bytes)
+    Ok(output.bytes)
 }
 
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> ColorizerResult<()> {

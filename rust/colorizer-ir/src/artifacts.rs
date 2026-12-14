@@ -13,6 +13,7 @@ use std::{
 };
 
 const INTENT: &str = "artifacts.intent.json";
+const MAX_INTENT_BYTES: usize = 16 * 1024 * 1024;
 const PREFIX: &str = "artifact-transaction-";
 
 #[derive(Serialize, Deserialize)]
@@ -138,6 +139,9 @@ fn transaction_path(path: &RelativeWorkPath, existed: bool) -> bool {
             | "style-lock.json"
             | "scene-context.json"
             | "palette-dependencies.json"
+            | "parallel/plan.json"
+            | "parallel/merged.json"
+            | "batch-generation.json"
     ) || path.as_str().split_once('/').is_some_and(|(top, _)| {
         matches!(
             top,
@@ -179,6 +183,15 @@ fn finish(root: &WorkRoot, intent: &Intent) -> ColorizerResult<()> {
     Ok(())
 }
 
+fn check_intent_size(size: usize) -> ColorizerResult<()> {
+    if size > MAX_INTENT_BYTES {
+        return Err(ColorizerError::BudgetExhausted(
+            "artifact transaction manifest".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Requires the caller to hold the workspace lock, just like project journal recovery.
 pub(crate) fn recover(root: &WorkRoot) -> ColorizerResult<()> {
     let mut file = match fs::File::open(root.named(INTENT)?) {
@@ -188,13 +201,9 @@ pub(crate) fn recover(root: &WorkRoot) -> ColorizerResult<()> {
     };
     let mut bytes = Vec::new();
     (&mut file)
-        .take(16 * 1024 * 1024 + 1)
+        .take(MAX_INTENT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > 16 * 1024 * 1024 {
-        return Err(ColorizerError::BudgetExhausted(
-            "artifact transaction manifest".into(),
-        ));
-    }
+    check_intent_size(bytes.len())?;
     let intent: Intent = serde_json::from_slice(&bytes)?;
     let mut seen = BTreeSet::new();
     if intent.schema_version != 1
@@ -401,6 +410,7 @@ fn transaction<T>(
     }
     sync_directory(staging.path())?;
     let intent_bytes = serde_json::to_vec(&intent)?;
+    check_intent_size(intent_bytes.len())?;
     let intent_path = root.named(INTENT)?;
     let retained = staging.keep();
     if let Err(error) = crate::journal::atomic_write(&intent_path, &intent_bytes) {
@@ -439,6 +449,44 @@ fn transaction<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn journal_writer_and_recovery_share_the_same_size_limit() {
+        assert!(check_intent_size(16 * 1024 * 1024).is_ok());
+        assert!(matches!(
+            check_intent_size(16 * 1024 * 1024 + 1),
+            Err(ColorizerError::BudgetExhausted(_))
+        ));
+    }
+
+    #[test]
+    fn interrupted_planning_rolls_back_both_files_and_leaves_receipts_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = WorkRoot::create(temp.path()).unwrap();
+        let lock = root.lock().unwrap();
+        let plan = RelativeWorkPath::new("parallel/plan.json").unwrap();
+        let generation = RelativeWorkPath::new("batch-generation.json").unwrap();
+        let receipt = RelativeWorkPath::new("parallel/shard-0.receipt.json").unwrap();
+        fs::write(root.resolve(&plan).unwrap(), b"issued").unwrap();
+        fs::write(root.resolve(&receipt).unwrap(), b"prior work").unwrap();
+        let result: ColorizerResult<()> =
+            with_artifact_transaction(&root, &lock, &[plan.clone(), generation.clone()], || {
+                fs::write(root.resolve(&plan)?, b"next")?;
+                fs::write(root.resolve(&generation)?, b"pending")?;
+                Err(ColorizerError::Conflict("interruption".into()))
+            });
+        assert!(matches!(result, Err(ColorizerError::Conflict(_))));
+        assert_eq!(fs::read(root.resolve(&plan).unwrap()).unwrap(), b"issued");
+        assert!(!root.resolve(&generation).unwrap().exists());
+        assert!(
+            with_artifact_transaction(&root, &lock, std::slice::from_ref(&receipt), || Ok(()))
+                .is_err()
+        );
+        assert_eq!(
+            fs::read(root.resolve(&receipt).unwrap()).unwrap(),
+            b"prior work"
+        );
+    }
 
     #[test]
     fn interrupted_reservation_restores_exactly_its_observation_and_history() {

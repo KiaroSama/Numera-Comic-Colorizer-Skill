@@ -53,9 +53,12 @@ For large mask revisions, `masks revise --override <file>` accepts `p_png`, `e_p
 | Claude Code | `.claude-plugin/plugin.json` |
 | Codex | `.codex-plugin/plugin.json` |
 | Cursor | `.cursor-plugin/plugin.json` |
-| Antigravity | `.antigravity-plugin/plugin.json` |
+| Antigravity | `.antigravity-plugin/plugin.json` in the full package, `plugin.json` in the dedicated archive |
+| Qwen Code | `qwen-extension.json` |
+| Kiro | `plugin.json` and `dev.kiro/INSTRUCTIONS.md` |
+| OpenCode | `.opencode/opencode.json` or the optional JavaScript adapters |
 
-The [host guide](plugin-installation.md) also covers Copilot, Hermes, Devin, Kimi, Muse, Gemini, Pi, OpenCode and skills-only installations. Every format includes both skills. Agent Plugins, Claude Code and Muse use separate marketplace indexes.
+The [host guide](plugin-installation.md) covers 22 clients and 18 installer formats for the skill pair. The CLI also supports an explicit skills directory and 15 project destinations. Agent Plugins, Claude Code, Cursor and Muse each have a marketplace index. The two plugin ZIPs contain no executable. Use the corresponding platform ZIP to run the CLI.
 
 The portable installer records only its own assets, refuses unmanaged collisions and leaves other plugins in place. CI checks installation, updates and removal for every layout. The native CLI tests use local files. Marketplace registration, user approvals and host sessions are separate steps.
 

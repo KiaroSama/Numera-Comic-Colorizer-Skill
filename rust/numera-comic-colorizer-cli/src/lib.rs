@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 mod character_import;
 pub mod cli;
+mod cmd_batch;
 mod cmd_cast;
 mod cmd_compose;
 mod cmd_core;
@@ -95,16 +96,12 @@ fn workspace(command: &Command) -> Option<&Path> {
 pub fn run(cli: Cli) -> ColorizerResult<Value> {
     let root = workspace(&cli.command).map(Path::to_path_buf);
     let logger = root.as_deref().and_then(|p| files::open(p).ok());
-    logging::record(logger.as_ref(), LogLevel::Debug, "Command started")?;
+    logging::record(logger.as_ref(), LogLevel::Debug, "Command started");
     let result = execute(cli.command);
     let logger = logger.or_else(|| root.as_deref().and_then(|p| files::open(p).ok()));
     match &result {
-        Ok(_) => logging::record(logger.as_ref(), LogLevel::Info, "Command finished")?,
-        Err(error) => {
-            if logging::record(logger.as_ref(), LogLevel::Error, error.code()).is_err() {
-                eprintln!("[WARNING] Could not write the command log.");
-            }
-        }
+        Ok(_) => logging::record(logger.as_ref(), LogLevel::Info, "Command finished"),
+        Err(error) => logging::record(logger.as_ref(), LogLevel::Error, error.code()),
     }
     result
 }
@@ -165,22 +162,22 @@ fn execute(command: Command) -> ColorizerResult<Value> {
             format,
             quality,
         } => cmd_export::export(&project, out, format, false, quality.into()),
-        Command::Batch { action } => cmd_workflow::batch(action),
+        Command::Batch { action } => cmd_batch::batch(action),
         Command::Resume { project } | Command::Status { project } => {
             cmd_workflow::recovery(&project)
         }
         Command::Install {
             source,
-            target,
+            destination,
             format,
             overwrite_modified,
-        } => cmd_install::run(&source, &target, format, false, overwrite_modified),
+        } => cmd_install::run(&source, destination, format, false, overwrite_modified),
         Command::Update {
             source,
-            target,
+            destination,
             format,
             overwrite_modified,
-        } => cmd_install::run(&source, &target, format, true, overwrite_modified),
-        Command::Uninstall { target } => cmd_install::uninstall(&target),
+        } => cmd_install::run(&source, destination, format, true, overwrite_modified),
+        Command::Uninstall { destination } => cmd_install::uninstall(destination),
     }
 }
