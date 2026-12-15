@@ -29,6 +29,7 @@ pub fn pages_needing_jobs(project: &Project) -> impl Iterator<Item = &Page> {
 struct EvidenceCache {
     bank: Option<BTreeMap<String, ReferenceRecord>>,
     checked: BTreeSet<(RelativeWorkPath, Sha256Digest)>,
+    needs_palette: bool,
 }
 
 pub fn planned_attachment_count(
@@ -174,7 +175,10 @@ fn input_bindings(
                 || (cache
                     .checked
                     .insert((r.local_relpath.clone(), r.sha256.clone()))
-                    && Sha256Digest::from_file(root.resolve(&r.local_relpath)?)? != r.sha256)
+                    && Sha256Digest::from_bounded_file(
+                        root.resolve(&r.local_relpath)?,
+                        Page::MAX_INPUT_BYTES,
+                    )? != r.sha256)
             {
                 return Err(ColorizerError::DigestMismatch("palette evidence".into()));
             }
@@ -217,6 +221,10 @@ fn input_bindings(
     }
     if let Some(current) = current {
         current.add_reviewed_colors(&bible.characters, &mut mappings)?;
+        // Admission must recheck named page bindings against a trusted workspace palette.
+        cache.needs_palette |= mappings
+            .values()
+            .any(|mapping| mapping.character_id.is_some());
     }
     Ok((refs, mappings.into_values().collect()))
 }
@@ -293,7 +301,7 @@ pub(crate) fn validate_job_inputs(
     let reason = "canonical source integrity check failed";
     let digest = root
         .resolve(&page.canonical_relpath)
-        .and_then(Sha256Digest::from_file);
+        .and_then(|p| Sha256Digest::from_bounded_file(p, Page::MAX_INPUT_BYTES));
     match digest {
         Ok(actual) if actual == page.canonical_sha256 && actual == job.source_sha256 => Ok(()),
         Ok(_) => Err(ColorizerError::DigestMismatch(format!(
@@ -339,7 +347,10 @@ pub(crate) fn validate_job_references(
     let mut rasters = BTreeSet::new();
     for t in job.region_mappings.iter().filter_map(|m| m.target.as_ref()) {
         if rasters.insert((&t.labels_relpath, &t.labels_sha256))
-            && Sha256Digest::from_file(root.resolve(&t.labels_relpath)?)? != t.labels_sha256
+            && Sha256Digest::from_bounded_file(
+                root.resolve(&t.labels_relpath)?,
+                Page::MAX_PNG_BYTES,
+            )? != t.labels_sha256
         {
             return Err(ColorizerError::DigestMismatch(
                 "character target labels".into(),
@@ -350,7 +361,7 @@ pub(crate) fn validate_job_references(
         let reason = "reference integrity check failed";
         let digest = root
             .resolve(&reference.relpath)
-            .and_then(Sha256Digest::from_file);
+            .and_then(|p| Sha256Digest::from_bounded_file(p, Page::MAX_INPUT_BYTES));
         match digest {
             Ok(actual) if actual == reference.sha256 => (),
             Ok(_) => {
@@ -500,10 +511,10 @@ fn validate_submission_bindings(
         }
         let regions = crate::current_regions::CurrentRegions::load(root, project, page)?;
         if regions.is_none()
-            && job
-                .region_mappings
-                .iter()
-                .all(|m| m.target.is_none() && m.swatch_key != "manual-rgb")
+            && job.region_mappings.iter().all(|m| {
+                let anonymous = m.character_id.is_none() && m.state_id.is_none();
+                m.target.is_none() && !(anonymous && m.swatch_key == "manual-rgb")
+            })
         {
             // Legacy standalone exchanges have no local mask files or direct RGB bindings.
             return Ok(());

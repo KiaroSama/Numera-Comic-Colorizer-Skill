@@ -243,6 +243,17 @@ fn changed_original_bytes_refuse_load_and_commit() {
         review_rev: None,
     });
     let stored = commit_project(&root, &doc).unwrap();
+    assert_eq!(stored.pages[0].original_byte_limit(), 128 << 20);
+    fs::File::create(&path)
+        .unwrap()
+        .set_len(stored.pages[0].original_byte_limit() + 1)
+        .unwrap();
+    assert!(matches!(
+        load_project(&root),
+        Err(ColorizerError::BudgetExhausted(_))
+    ));
+    fs::write(&path, b"original").unwrap();
+    assert_eq!(load_project(&root).unwrap(), stored);
     fs::write(path, b"changed").unwrap();
     assert!(matches!(
         load_project(&root),

@@ -25,7 +25,7 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
         return Ok(quarantine("result does not match the active attempt"));
     };
     let attempt = &history[last];
-    if let Err(error) = validate_intent(root, &job, attempt) {
+    if let Err(error) = validate_intent(attempt) {
         return Ok(quarantine(&error.to_string()));
     }
     // A pending or partial submission cannot have supplied the approved render.
@@ -77,6 +77,10 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
             write_json(&history_path(root, &job.render_job_id)?, &history, true)?;
         }
         return Ok(IngestOutcome::StateUpdated);
+    }
+    // Status receipts can settle the attempt even if the saved prompt is missing.
+    if let Err(error) = validate_attempt_route(root, &job, &attempt.capabilities) {
+        return Ok(quarantine(&error.to_string()));
     }
     if attempt.state == JobState::Prepared {
         return Ok(quarantine("attempt cannot receive an artifact"));
@@ -342,7 +346,7 @@ fn validate_successful_attempt(
     job: &RenderJobRequest,
     attempt: &RenderAttempt,
 ) -> ColorizerResult<()> {
-    validate_intent(root, job, attempt)?;
+    validate_intent(attempt)?;
     if !matches!(
         attempt.state,
         JobState::Validated | JobState::Composed | JobState::ReviewRequired | JobState::Accepted
@@ -351,16 +355,12 @@ fn validate_successful_attempt(
             "no successful host attempt".into(),
         ));
     }
-    Ok(())
+    validate_attempt_route(root, job, &attempt.capabilities)
 }
 
 // An event sequence starting at the submission intent can only reach the
 // successful states above by passing through ArtifactReceived and Validated.
-fn validate_intent(
-    root: &WorkRoot,
-    job: &RenderJobRequest,
-    attempt: &RenderAttempt,
-) -> ColorizerResult<()> {
+fn validate_intent(attempt: &RenderAttempt) -> ColorizerResult<()> {
     let mut state = JobState::AwaitingHostRender;
     if attempt
         .events
@@ -386,7 +386,7 @@ fn validate_intent(
             "host original retrieval not supported".into(),
         ));
     }
-    validate_attempt_route(root, job, caps)
+    caps.validate()
 }
 
 fn verified_pixels(

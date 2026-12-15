@@ -97,7 +97,11 @@ impl Exchange {
         self
     }
 
-    fn with_reference(mut self) -> Self {
+    fn with_reference(self) -> Self {
+        self.with_named_reference("cloth")
+    }
+
+    fn with_named_reference(mut self, key: &str) -> Self {
         let reference = RelativeWorkPath::new("references/approved.png").unwrap();
         fs::copy(
             self.root
@@ -140,10 +144,10 @@ impl Exchange {
             aliases: vec![],
             distinguishing_features: vec![],
             swatches: [(
-                "cloth".into(),
+                key.into(),
                 ColorSwatch {
                     materials: vec![],
-                    key: "cloth".into(),
+                    key: key.into(),
                     srgb: [220, 150, 105],
                     linear_rgb: [0.1; 3],
                     oklab: [0.1; 3],
@@ -158,7 +162,7 @@ impl Exchange {
                 target_region_id: RegionId::new("cloth").unwrap(),
                 reference_id: "approved-cover".into(),
                 reference_crop: [0, 0, 4, 4],
-                swatch_key: "cloth".into(),
+                swatch_key: key.into(),
                 confidence: 1.0,
                 verified: true,
             }],
@@ -210,6 +214,17 @@ fn candidate(outcome: IngestOutcome) -> ValidatedCandidate {
         panic!("expected candidate, got {outcome:?}");
     };
     candidate
+}
+
+#[test]
+fn a_named_standalone_swatch_can_share_the_manual_rgb_spelling() {
+    let exchange = Exchange::new().with_named_reference("manual-rgb");
+    let mapping = &exchange.job.region_mappings[0];
+    assert_eq!(mapping.swatch_key, "manual-rgb");
+    assert_eq!(mapping.character_id.as_deref(), Some("hero"));
+    assert_eq!(mapping.state_id.as_deref(), Some("default"));
+    assert!(mapping.target.is_none());
+    assert_eq!(exchange.history(), vec![exchange.first.clone()]);
 }
 
 #[test]

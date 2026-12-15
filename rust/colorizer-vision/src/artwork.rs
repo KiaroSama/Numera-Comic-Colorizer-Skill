@@ -141,7 +141,7 @@ pub(crate) fn measure(
         &root.resolve(&page.canonical_relpath)?,
         (page.width, page.height),
         &page.canonical_sha256,
-        512 << 20,
+        Page::MAX_INPUT_BYTES,
     )?;
     let exterior = exterior_paper(source);
     let mut coverage = ArtworkCoverage {
@@ -182,7 +182,11 @@ pub(crate) fn inherit(
             "label-only revision changed protection, uncertainty or editable alpha",
         ));
     }
-    if Sha256Digest::from_file(root.resolve(&page.canonical_relpath)?)? != page.canonical_sha256 {
+    if Sha256Digest::from_bounded_file(
+        root.resolve(&page.canonical_relpath)?,
+        Page::MAX_INPUT_BYTES,
+    )? != page.canonical_sha256
+    {
         return Err(ColorizerError::DigestMismatch(
             "label-only revision source".into(),
         ));

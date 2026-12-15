@@ -94,6 +94,7 @@ jobs:
           test ! -e "$scratch/strict/.agents"
           test ! -e "$scratch/portable/bin"
           (cd "$scratch/portable" && bash "$GITHUB_WORKSPACE/.github/scripts/check-host-plugins.sh")
+          bash .github/scripts/check-claude-marketplace.sh "$scratch/portable"
 
   lint_and_docs:
     name: Format, Clippy & Rustdoc
@@ -245,37 +246,7 @@ jobs:
           openssl x509 -in "$WORK/cert.pem" -noout -subject -dates
       - name: Validate the Claude plugin and its marketplace with the official CLI
         shell: bash
-        env:
-          DISABLE_AUTOUPDATER: "1"
-          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
-        run: |
-          set -euo pipefail
-          work=$(mktemp -d)
-          trap 'rm -rf -- "$work"' EXIT
-          export HOME="$work"
-          archive=claude-code-linux-x64-2.1.347.tgz
-          curl -fsSL --retry 3 "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/$archive" -o "$work/$archive"
-          expected=d77652855330a16b626d8bd3fa0977c040d38b0905a35b1562d5d158d2a2ae0c6482dc5adbdf0ad32711d8bdb4d2acb7486429698babe3e0fb57616a00a7e649
-          printf '%s  %s\n' "$expected" "$work/$archive" | sha512sum --check --strict
-          tar -xzf "$work/$archive" -C "$work" --strip-components=1 package/claude
-          chmod +x "$work/claude"
-          "$work/claude" plugin validate .
-          "$work/claude" plugin validate .claude-plugin/marketplace.json
-          export CLAUDE_CONFIG_DIR="$work/profile"
-          export NO_COLOR=1 COLUMNS=180
-          mkdir -p "$CLAUDE_CONFIG_DIR" "$work/client"
-          cd "$work/client"
-          "$work/claude" plugin marketplace add "$GITHUB_WORKSPACE"
-          name=numera-comic-colorizer
-          id="$name@numera-comic-colorizer-skill"
-          "$work/claude" plugin install "$id"
-          "$work/claude" plugin list > "$work/installed.txt"
-          grep -F -- "$id" "$work/installed.txt"
-          grep -iw enabled "$work/installed.txt"
-          "$work/claude" plugin details "$name" > "$work/details.txt"
-          grep -E '(^|[^[:alnum:]_-])numera-comic-colorizer([^[:alnum:]_-]|$)' "$work/details.txt"
-          grep -F numera-comic-colorizer-character-sheets "$work/details.txt"
-          "$work/claude" plugin uninstall "$id"
+        run: bash .github/scripts/check-claude-marketplace.sh "$GITHUB_WORKSPACE"
 
   workspace:
     name: Rust workspace (${{ matrix.platform }})

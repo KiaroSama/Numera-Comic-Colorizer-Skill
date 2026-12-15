@@ -1,0 +1,191 @@
+//! Check page-level selection without mutating the job ledger.
+use super::*;
+
+#[test]
+fn repeated_choices_select_one_verified_job_per_page_in_any_order() {
+    let f = Flow::new(2);
+    f.lock_palette(2);
+    f.build_masks(2);
+    capabilities(&f, "supported");
+    let jobs = prepare(&f);
+    assert_eq!(jobs.len(), 2);
+    assert_ne!(jobs[0].page_id, jobs[1].page_id);
+    for job in &jobs {
+        submit_original(&f, job);
+    }
+    let before = saved_files(&f.work.join("jobs"));
+    f.ok([
+        "compose",
+        "--project",
+        f.project_arg(),
+        "--mode",
+        "smooth-field",
+        "--device",
+        "cpu",
+        "--job",
+        &jobs[1].render_job_id,
+        "--job",
+        &jobs[0].render_job_id,
+    ]);
+    for job in &jobs {
+        let proof: Value = read(
+            f.work
+                .join(format!("rendered/{}.evidence.json", job.page_id)),
+        );
+        assert_eq!(proof["source_render_job_id"], job.render_job_id);
+    }
+    assert_eq!(before, saved_files(&f.work.join("jobs")));
+}
+
+#[test]
+fn complete_corrected_colors_precede_legacy_results_without_breaking_ties() {
+    let f = unbound();
+    let legacy = legacy_empty_request(&f);
+    let caps = read(f.temp.path().join("caps.json"));
+    let attempt =
+        colorizer_ir::RenderAttempt::begin(&legacy, "attempt-0001".into(), 1, caps, &[]).unwrap();
+    let history = f
+        .work
+        .join(format!("jobs/{}.attempts.json", legacy.render_job_id));
+    write(&history, &[&attempt]);
+    submit_result(&f, &legacy, &attempt);
+    let saved = fs::read(&history).unwrap();
+    let current = prepare(&f).remove(0);
+    submit_original(&f, &current);
+    let args = [
+        "compose",
+        "--project",
+        f.project_arg(),
+        "--mode",
+        "smooth-field",
+        "--device",
+        "cpu",
+    ];
+    f.ok(args);
+    let proof = f
+        .work
+        .join(format!("rendered/{}.evidence.json", legacy.page_id));
+    let rendered: Value = read(&proof);
+    assert_eq!(rendered["source_render_job_id"], current.render_job_id);
+    assert_eq!(saved, fs::read(&history).unwrap());
+
+    let archive = |job: &RenderJobRequest| {
+        f.work.join(format!(
+            "jobs/{}.attempt-0001.candidate.json",
+            job.render_job_id
+        ))
+    };
+    let attempts = f
+        .work
+        .join(format!("jobs/{}.attempts.json", current.render_job_id));
+    let saved_attempts = fs::read(&attempts).unwrap();
+    let complete_receipt = fs::read(archive(&current)).unwrap();
+    let legacy_receipt = fs::read(archive(&legacy)).unwrap();
+    let choose = |id: &str| {
+        run(
+            f.temp.path(),
+            [
+                "compose",
+                "--project",
+                f.project_arg(),
+                "--mode",
+                "smooth-field",
+                "--device",
+                "cpu",
+                "--job",
+                id,
+            ],
+        )
+    };
+    for broken in [&attempts, &archive(&current)] {
+        let saved = fs::read(broken).unwrap();
+        let previous: Value = read(&proof);
+        fs::write(broken, b"{").unwrap();
+        assert!(!choose(&current.render_job_id).status.success());
+        assert_eq!(read::<Value>(&proof), previous);
+        f.ok(args);
+        assert_eq!(
+            read::<Value>(&proof)["source_render_job_id"],
+            legacy.render_job_id
+        );
+        assert!(choose(&legacy.render_job_id).status.success());
+        assert_eq!(fs::read(broken).unwrap(), b"{");
+        fs::write(broken, saved).unwrap();
+        f.ok(args);
+        assert_eq!(
+            read::<Value>(&proof)["source_render_job_id"],
+            current.render_job_id
+        );
+    }
+    assert_eq!(saved_attempts, fs::read(&attempts).unwrap());
+    fs::write(archive(&current), b"{").unwrap();
+    f.ok(args);
+    let fallback: Value = read(&proof);
+    assert_eq!(fallback["source_render_job_id"], legacy.render_job_id);
+    fs::write(archive(&legacy), b"{").unwrap();
+    let bad = run(f.temp.path(), args);
+    assert!(!bad.status.success());
+    assert!(
+        !String::from_utf8_lossy(&bad.stdout).contains("verified full-page smooth-field candidate")
+    );
+    assert_eq!(read::<Value>(&proof), fallback);
+    fs::write(archive(&legacy), legacy_receipt).unwrap();
+    fs::write(archive(&current), complete_receipt).unwrap();
+    assert!(!choose(&legacy.render_job_id).status.success());
+    assert_eq!(read::<Value>(&proof), fallback);
+
+    let mut other: Value = read(f.temp.path().join("caps.json"));
+    other["native_mask"] = json!("unsupported");
+    write(f.temp.path().join("caps.json"), &other);
+    let peer = prepare(&f).remove(0);
+    assert_ne!(peer.render_job_id, current.render_job_id);
+    submit_original(&f, &peer);
+    let conflict = run(f.temp.path(), args);
+    assert!(!conflict.status.success());
+    assert!(
+        String::from_utf8_lossy(&conflict.stdout).contains("multiple current verified candidates")
+    );
+    let message = String::from_utf8_lossy(&conflict.stdout);
+    assert!(message.contains(&current.render_job_id));
+    assert!(message.contains(&peer.render_job_id));
+    let before = saved_files(&f.work.join("jobs"));
+    assert!(!choose("job-missing").status.success());
+    assert!(!choose(&legacy.render_job_id).status.success());
+    let duplicate = run(
+        f.temp.path(),
+        [
+            "compose",
+            "--project",
+            f.project_arg(),
+            "--mode",
+            "smooth-field",
+            "--device",
+            "cpu",
+            "--job",
+            &peer.render_job_id,
+            "--job",
+            &current.render_job_id,
+        ],
+    );
+    assert!(!duplicate.status.success());
+    let wrong_mode = run(
+        f.temp.path(),
+        [
+            "compose",
+            "--project",
+            f.project_arg(),
+            "--mode",
+            "region-flat",
+            "--job",
+            &peer.render_job_id,
+        ],
+    );
+    assert!(!wrong_mode.status.success());
+    assert_eq!(read::<Value>(&proof), fallback);
+    for id in [&peer.render_job_id, &current.render_job_id] {
+        assert!(choose(id).status.success());
+        assert_eq!(read::<Value>(&proof)["source_render_job_id"], id.as_str());
+    }
+    assert_eq!(before, saved_files(&f.work.join("jobs")));
+    assert_eq!(saved, fs::read(&history).unwrap());
+}

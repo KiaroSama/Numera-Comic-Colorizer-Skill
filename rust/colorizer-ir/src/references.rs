@@ -179,7 +179,11 @@ pub fn ingest_references(
                 record.ref_id
             )));
         }
-        if Sha256Digest::from_file(root.resolve(&record.local_relpath)?)? != record.sha256 {
+        if Sha256Digest::from_bounded_file(
+            root.resolve(&record.local_relpath)?,
+            crate::Page::MAX_INPUT_BYTES,
+        )? != record.sha256
+        {
             return Err(ColorizerError::DigestMismatch(
                 record.local_relpath.to_string(),
             ));

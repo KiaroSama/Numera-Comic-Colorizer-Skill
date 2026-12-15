@@ -120,7 +120,7 @@ impl ImportStage<'_> {
             original_relpath: RelativeWorkPath::new(original)?,
             original_sha256,
             canonical_relpath: RelativeWorkPath::new(canonical)?,
-            canonical_sha256: Sha256Digest::from_file(canonical_file)?,
+            canonical_sha256: Sha256Digest::from_bounded_file(canonical_file, images::MAX_INPUT)?,
             width,
             height,
             bit_depth: images::depth(&decoded.image),

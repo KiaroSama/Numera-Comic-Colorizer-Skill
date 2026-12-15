@@ -433,6 +433,13 @@ fn repair_prompt_only_names_the_failed_region_and_evidence() {
             srgb: [200, 160, 140],
         })
         .collect();
+    ex.job.region_mappings[1].target = Some(RegionTarget {
+        label: 2,
+        bounds: [0, 0, 4, 4],
+        interior: [1, 1],
+        labels_relpath: RelativeWorkPath::new("masks/labels.png").unwrap(),
+        labels_sha256: Sha256Digest::from_bytes(b"labels"),
+    });
     let evidence = Sha256Digest::from_bytes(b"review evidence");
     let prompt = build_repair_prompt(
         &ex.job,
@@ -444,6 +451,22 @@ fn repair_prompt_only_names_the_failed_region_and_evidence() {
     assert!(prompt.prompt.contains(region.as_str()));
     assert!(prompt.prompt.contains(evidence.as_str()));
     assert!(!prompt.prompt.contains("shirt-2"));
+    assert!(!prompt.prompt.contains("target.label"));
+    let spatial = build_repair_prompt(
+        &ex.job,
+        RouteSelection::SourceConditionedLocalMask,
+        &ex.job.region_mappings[1].region_id,
+        &evidence,
+    )
+    .unwrap();
+    assert!(spatial.prompt.contains("target.label"));
+    assert!(!spatial.prompt.contains("face-1"));
+    assert!(
+        build_prompt_pack(&ex.job, RouteSelection::SourceEditNativeMask)
+            .unwrap()
+            .prompt
+            .contains("target.label")
+    );
     assert!(
         build_repair_prompt(
             &ex.job,

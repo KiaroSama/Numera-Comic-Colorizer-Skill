@@ -71,6 +71,9 @@ pub enum Command {
         budget_mib: u64,
         #[arg(long, value_enum, default_value = "region-flat")]
         mode: Mode,
+        /// Select a verified smooth-field candidate. Repeat for different pages.
+        #[arg(long = "job", value_name = "JOB_ID")]
+        jobs: Vec<String>,
     },
     Qa {
         #[command(subcommand)]

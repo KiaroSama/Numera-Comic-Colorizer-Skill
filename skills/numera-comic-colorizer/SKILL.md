@@ -1,6 +1,6 @@
 ---
 name: numera-comic-colorizer
-description: Use when colorizing black-and-white manga, manhwa, manhua, or comics while preserving the original ink, text, and screentones. Covers character color research, supplied image and material references, costume changes across pages, review, repair, and export.
+description: Use when coloring manga, manhwa, manhua, or comics with approved six-view character sheets and per-region colors. Preserve ink, text, and screentones, resume interrupted chapters, review proposals, and verify PNG, CBZ, or PDF exports.
 license: GPL-3.0-or-later
 metadata:
   version: "1.2.4"
@@ -9,7 +9,7 @@ compatibility: Requires the portable numera-comic-colorizer binary on Windows or
 
 # Numera Comic Colorizer
 
-Colorize from the imported source. Keep each page's exact pixel dimensions (`width x height`). Do not resize or crop the page or distort its aspect ratio. Apply color only. Leave line art, textures, screentones, hatching, and object shapes untouched. Never redraw or restyle the art.
+Use the supplied images and material references to check character colors, costume changes, and repairs across black-and-white pages. Colorize from the imported source. Keep each page's exact pixel dimensions (`width x height`). Do not resize or crop the page or distort its aspect ratio. Apply color only. Leave line art, textures, screentones, hatching, and object shapes untouched. Never redraw or restyle the art.
 
 The Rust CLI owns local import, exchange validation, composition, and QA. A host image tool or artist can propose color; a proposal is never the final page. Do not overwrite input art or send it outside the workspace without authorization for the actual destination.
 
@@ -86,6 +86,7 @@ Run `qa package` on the delivery. It verifies exact decoded pixels for lossless 
 
 - A changed protected or uncertain pixel, or any change outside the editable mask. Preserve ink, text, sound effects, gutters, and screentone details as defined by the masks. Read [preservation](references/preservation.md) before editing masks or composing.
 - A missing, stale, failed, or self-approved review receipt. Run `qa check --fail-on-defects`, `qa verify-review`, `export`, then `qa package`. Stop when a step fails. Mark any `preview` as unfinished and never present it as verified delivery.
+- If two verified proposals tie, compare them before choosing one with `compose --mode smooth-field --job <job-id>`. Keep both receipts.
 - When a page uses a host result, a missing original, unverified crop placement or unknown submission outcome blocks delivery. A waiting host request cannot supply that page. Consult its saved recovery reason before retrying. A separately composed local render can ship after it passes its own QA and review. See [host image tools](references/host-image-tools.md) and [recovery](references/recovery.md).
 
 Read [reference research](references/reference-research.md) for source priority and search limits, [color policy](references/color-policy.md) for character states and scene light, [quality review](references/quality-review.md) before Stage 5, and [GPU policy](references/gpu-policy.md) when selecting or diagnosing a compute device.

@@ -14,7 +14,14 @@ use tempfile::TempDir;
 // An integration-test executable can opt into the extracted release CLI before its first call.
 pub static CLI: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
+// A Windows fixture can take more than 20 seconds to start.
+pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 90 } else { 20 });
+
 pub fn run<const N: usize>(cwd: &Path, args: [&str; N]) -> Output {
+    run_with_timeout(cwd, args, COMMAND_TIMEOUT)
+}
+
+pub fn run_with_timeout<const N: usize>(cwd: &Path, args: [&str; N], timeout: Duration) -> Output {
     let stdout = tempfile::NamedTempFile::new_in(cwd).unwrap();
     let stderr = tempfile::NamedTempFile::new_in(cwd).unwrap();
     let mut command = Command::new(
@@ -28,9 +35,6 @@ pub fn run<const N: usize>(cwd: &Path, args: [&str; N]) -> Output {
         .stdout(File::options().write(true).open(stdout.path()).unwrap())
         .stderr(File::options().write(true).open(stderr.path()).unwrap());
     let mut child = command.spawn().unwrap();
-    // Windows CI can take more than 20 seconds to start and run a fixture CLI.
-    // Keep a bounded hang guard independent of product-level time budgets.
-    let timeout = Duration::from_secs(if cfg!(windows) { 90 } else { 20 });
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {

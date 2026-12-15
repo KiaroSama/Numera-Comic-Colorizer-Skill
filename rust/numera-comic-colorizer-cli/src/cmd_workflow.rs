@@ -49,7 +49,10 @@ fn check_pending_inputs(root: &WorkRoot, project: &Project) -> ColorizerResult<(
     }
     let scene = workspace_context(root, project)?;
     for page in pending {
-        if Sha256Digest::from_file(root.resolve(&page.canonical_relpath)?)? != page.canonical_sha256
+        if Sha256Digest::from_bounded_file(
+            root.resolve(&page.canonical_relpath)?,
+            Page::MAX_INPUT_BYTES,
+        )? != page.canonical_sha256
         {
             return Err(ColorizerError::DigestMismatch("canonical source".into()));
         }
@@ -146,11 +149,8 @@ pub(crate) fn jobs(action: Jobs) -> ColorizerResult<Value> {
     }
 }
 
-pub(crate) fn history(
-    root: &WorkRoot,
-) -> ColorizerResult<(Vec<RenderJobRequest>, Vec<RenderAttempt>)> {
+pub(crate) fn requests(root: &WorkRoot) -> ColorizerResult<Vec<RenderJobRequest>> {
     let mut requests = Vec::new();
-    let mut attempts = Vec::new();
     let mut entries = fs::read_dir(path(root, "jobs")?)?.collect::<Result<Vec<_>, _>>()?;
     entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
@@ -163,6 +163,17 @@ pub(crate) fn history(
         if name != format!("{}.json", request.render_job_id) {
             return Err(invalid("request filename differs from the recorded job ID"));
         }
+        requests.push(request);
+    }
+    Ok(requests)
+}
+
+pub(crate) fn history(
+    root: &WorkRoot,
+) -> ColorizerResult<(Vec<RenderJobRequest>, Vec<RenderAttempt>)> {
+    let requests = requests(root)?;
+    let mut attempts = Vec::new();
+    for request in &requests {
         let all: Option<Vec<RenderAttempt>> = optional(&path(
             root,
             format!("jobs/{}.attempts.json", request.render_job_id),
@@ -170,7 +181,6 @@ pub(crate) fn history(
         if let Some(all) = all {
             attempts.extend(all);
         }
-        requests.push(request);
     }
     Ok((requests, attempts))
 }

@@ -92,6 +92,10 @@ fn revise(f: &Flow, change: impl FnOnce(&mut Value)) {
 }
 
 fn unbound() -> Flow {
+    split_regions(false)
+}
+
+fn split_regions(notch: bool) -> Flow {
     let f = Flow::new(1);
     f.lock_palette(0);
     f.ok(["masks", "build", "--project", f.project_arg()]);
@@ -99,7 +103,9 @@ fn unbound() -> Flow {
         let width = data["width"].as_u64().unwrap() as usize;
         for (i, label) in data["r"].as_array_mut().unwrap().iter_mut().enumerate() {
             if label.as_u64().unwrap() != 0 {
-                *label = json!(if i % width < width / 2 { 1 } else { 2 });
+                let left = i % width < width / 2;
+                let cutout = notch && i == 12 * width + 15;
+                *label = json!(if left && !cutout { 1 } else { 2 });
             }
         }
         data["regions"] = json!([]);
@@ -324,7 +330,7 @@ fn explicitly_declared_non_cast_props_keep_their_manual_colors() {
 
 #[test]
 fn manual_colors_and_material_anchors_share_a_page_without_duplicate_bindings() {
-    let f = unbound();
+    let f = split_regions(true);
     // Release only the first reviewed color before assigning its material; keep the second.
     revise(&f, |data| {
         data["regions"][0]["resolved"] = json!(false);

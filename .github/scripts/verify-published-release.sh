@@ -86,3 +86,11 @@ for file in "${archives[@]}"; do
     done
 done
 log INFO "Verified all 24 assets, six archive signatures and six GitHub attestations for $TAG."
+
+log INFO "Installing the marketplace from the verified public plugin archive."
+mkdir "$work/portable"
+unzip -q "numera-comic-colorizer-$version-plugin-portable.zip" -d "$work/portable"
+for manifest in .claude-plugin/plugin.json .claude-plugin/marketplace.json; do
+    cmp "$root/$manifest" "$work/portable/$manifest"
+done
+bash "$root/.github/scripts/check-claude-marketplace.sh" "$work/portable"

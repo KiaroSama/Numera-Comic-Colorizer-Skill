@@ -347,11 +347,10 @@ fn measure(
     policy.validate()?;
     let passthrough = evidence::passthrough(page);
     let rendered_path = evidence::rendered_path(root, &page.page_id)?;
-    let rendered_sha256 = if passthrough {
-        page.canonical_sha256.clone()
+    let render = if passthrough {
+        Ok(page.canonical_sha256.clone())
     } else {
-        Sha256Digest::from_file(&rendered_path)
-            .unwrap_or_else(|_| Sha256Digest::from_bytes(b"missing rendered page"))
+        files::digest(&rendered_path, Page::MAX_PNG_BYTES)
     };
     let mut qa = QaReport {
         page_id: page.page_id.clone(),
@@ -362,7 +361,10 @@ fn measure(
         protected_changed_pixels: 0,
         editable_coverage_ratio: 0.0,
         source_sha256: page.canonical_sha256.clone(),
-        rendered_sha256,
+        rendered_sha256: render
+            .as_ref()
+            .cloned()
+            .unwrap_or_else(|_| Sha256Digest::from_bytes(b"missing rendered page")),
     };
     if let Err(error) = evidence::source_digests(root, page) {
         hard(
@@ -378,12 +380,9 @@ fn measure(
         qa.passed = true;
         return Ok((qa, None));
     }
-    let source = files::canonical(
-        &root.resolve(&page.canonical_relpath)?,
-        page,
-        &page.canonical_sha256,
-    )?;
-    let output = match files::canonical(&rendered_path, page, &qa.rendered_sha256) {
+    let output = match render
+        .and_then(|digest| files::canonical(&rendered_path, page, &digest, Page::MAX_PNG_BYTES))
+    {
         Ok(image) => image,
         Err(error) => {
             hard(
@@ -403,6 +402,12 @@ fn measure(
             return Ok((qa, None));
         }
     };
+    let source = files::canonical(
+        &root.resolve(&page.canonical_relpath)?,
+        page,
+        &page.canonical_sha256,
+        Page::MAX_INPUT_BYTES,
+    )?;
     let planes = match evidence::load_masks(root, page) {
         Ok((manifest, masks)) => {
             qa.editable_coverage_ratio = ratio(

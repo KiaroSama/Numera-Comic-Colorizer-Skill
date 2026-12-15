@@ -227,13 +227,17 @@ The logger redacts credentials, authorization headers, credentialed URLs, and ra
 
 ## Testing and verification
 
-Use the toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml). Dispatch the primary CI workflow manually for the exact pull request head and the final `main` commit. Gitleaks runs automatically on each push. Each native job sets `MATRIX_TARGET` to its Rust target triple. The hosted jobs use these checks and run the offline evaluator from a staged executable. [CI workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/ci.yml)
+Use the toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml). Dispatch the primary CI workflow manually for the exact pull request head and the final `main` commit. Gitleaks runs automatically on each push. Each native job sets `MATRIX_TARGET` to its Rust target triple. A separate job runs the offline evaluator from a staged executable. [CI workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/ci.yml)
+
+The PowerShell examples below use the CI target when set. In a fresh shell they use the pinned compiler's host target.
 
 ```powershell
+$target = if ($env:MATRIX_TARGET) { $env:MATRIX_TARGET } else { rustc --print host-tuple }
+if (-not $target) { throw 'Could not determine the Rust target.' }
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --workspace --all-targets --all-features --locked --target "$env:MATRIX_TARGET" --no-fail-fast
-cargo test --workspace --doc --all-features --locked --target "$env:MATRIX_TARGET" --no-fail-fast
+cargo test --workspace --all-targets --all-features --locked --target "$target" --no-fail-fast
+cargo test --workspace --doc --all-features --locked --target "$target" --no-fail-fast
 cargo run --locked -p xtask -- verify
 cargo run --locked -p xtask -- dependency-report
 cargo run --locked -p xtask -- evaluate --offline
@@ -245,7 +249,7 @@ Offline evaluation uses local fixtures. It does not test a live host route or pr
 
 Before tagging a backend change, run the [GPU workstation check](docs/verification.md#opt-in-gpu-workstation-check) on the proposed commit. Record its full SHA, physical adapter, driver, backend, A27 verdict and measured RGBA8 and RGBA16 differences. If the maintainer explicitly defers this check, keep A27 open and state the missing evidence in the release notes. A27 remains open for 1.2.4. CPU results cannot establish hardware parity.
 
-For `v1.0.6` and later, dispatch the release workflow from the selected version tag after a successful Gitleaks run on the tag push. The tag must point to a commit on `main`. Release uses the latest manual CI run on `main` for that exact commit. If no such run exists, dispatch CI from the version tag. Release reuses the four CI binaries, Authenticode-signs both Windows binaries in the protected `numera-signing` environment, and publishes provenance attestations for all six ZIPs. The signed `SHA256SUMS` covers the ZIPs and `PROVENANCE.json`. Starting with 1.2.4, a separate read-only job downloads all 24 published assets. It checks their sizes, digests and signatures against the tagged publisher key, reads the provenance in every ZIP and verifies each GitHub attestation. Replacing assets on an existing release requires `allow_overwrite`. [Version tags](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags) · [Release workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/release.yml)
+For `v1.0.6` and later, dispatch the release workflow from the selected version tag after a successful Gitleaks run on the tag push. The tag must point to a commit on `main`. Release uses the latest manual CI run on `main` for that exact commit. If no such run exists, dispatch CI from the version tag. Release reuses the four CI binaries, Authenticode-signs both Windows binaries in the protected `numera-signing` environment, and publishes provenance attestations for all six ZIPs. The signed `SHA256SUMS` covers the ZIPs and `PROVENANCE.json`. Starting with 1.2.4, a separate read-only job downloads all 24 published assets. It checks sizes, digests and signatures against the tagged publisher key, reads the provenance in every ZIP and verifies each GitHub attestation. It then installs both skills from the signed portable marketplace in an isolated Claude profile. Replacing assets on an existing release requires `allow_overwrite`. [Version tags](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags) · [Release workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/release.yml)
 
 Use the trusted source copy of [`docs/signing/publisher.json`](docs/signing/publisher.json) to obtain the public key. Do not trust a replacement key solely because it came with the ZIP. In PowerShell 7, change to the download directory. The following commands require OpenSSL on `PATH` and a trusted source checkout at the example path. Set the platform to match your download. The signed checksum file supplies the archive version. Verify the signatures and checksum before extracting the ZIP.
 

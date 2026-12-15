@@ -10,7 +10,7 @@ fn plane_bytes(root: &WorkRoot, path: &RelativeWorkPath) -> ColorizerResult<Vec<
     if !path.as_str().starts_with("masks/") {
         return Err(invalid("expected a local mask artifact"));
     }
-    crate::still::png_bytes(&root.resolve(path)?, 256 << 20)
+    crate::still::png_bytes(&root.resolve(path)?, colorizer_ir::Page::MAX_PNG_BYTES)
 }
 
 pub(super) fn gray8(

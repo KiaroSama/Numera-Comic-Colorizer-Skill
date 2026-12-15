@@ -286,7 +286,11 @@ fn page_digest(root: &WorkRoot, project: &Project, page: &Page) -> ColorizerResu
     };
     // load_project_unlocked verified each distinct original once under this
     // lock. Reuse its digest below even when many pages share a single PDF.
-    if Sha256Digest::from_file(root.resolve(&page.canonical_relpath)?)? != page.canonical_sha256 {
+    if Sha256Digest::from_bounded_file(
+        root.resolve(&page.canonical_relpath)?,
+        Page::MAX_INPUT_BYTES,
+    )? != page.canonical_sha256
+    {
         return Err(ColorizerError::DigestMismatch(
             page.canonical_relpath.to_string(),
         ));

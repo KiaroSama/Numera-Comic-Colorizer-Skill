@@ -207,7 +207,7 @@ pub fn verified_png(
     expected: &Sha256Digest,
     max_bytes: u64,
 ) -> ColorizerResult<DynamicImage> {
-    let bytes = png_bytes(path, max_bytes.min(512 << 20))?;
+    let bytes = png_bytes(path, max_bytes.min(colorizer_ir::Page::MAX_INPUT_BYTES))?;
     if Sha256Digest::from_bytes(&bytes) != *expected {
         return Err(ColorizerError::DigestMismatch("page PNG".into()));
     }

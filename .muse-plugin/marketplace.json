@@ -1,13 +1,13 @@
 {
   "name": "numera-comic-colorizer-skill",
-  "description": "Color manga, manhwa, manhua, and comics with approved six-view character sheets. Preserve ink, text, and screentones, resume interrupted work, and verify PNG, CBZ, or PDF exports.",
+  "description": "Use when coloring manga, manhwa, manhua, or comics with approved six-view character sheets and per-region colors. Preserve ink, text, and screentones, resume interrupted chapters, review proposals, and verify PNG, CBZ, or PDF exports.",
   "owner": {
     "name": "KiaroSama"
   },
   "plugins": [
     {
       "name": "numera-comic-colorizer",
-      "description": "Color manga, manhwa, manhua, and comics with approved six-view character sheets. Preserve ink, text, and screentones, resume interrupted work, and verify PNG, CBZ, or PDF exports.",
+      "description": "Use when coloring manga, manhwa, manhua, or comics with approved six-view character sheets and per-region colors. Preserve ink, text, and screentones, resume interrupted chapters, review proposals, and verify PNG, CBZ, or PDF exports.",
       "version": "1.2.4",
       "source": "./",
       "author": {

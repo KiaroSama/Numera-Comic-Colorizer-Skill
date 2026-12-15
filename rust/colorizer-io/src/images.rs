@@ -7,8 +7,8 @@ use std::fs::File;
 use std::io::{Cursor, Read};
 use std::path::Path;
 
-pub(crate) const MAX_INPUT: u64 = 512 << 20;
-pub(crate) const MAX_PAGE_BYTES: u64 = 128 << 20;
+pub(crate) const MAX_INPUT: u64 = colorizer_ir::Page::MAX_INPUT_BYTES;
+pub(crate) const MAX_PAGE_BYTES: u64 = colorizer_ir::Page::MAX_IMAGE_BYTES;
 pub(crate) const MAX_PIXELS: u64 = 32 * 1024 * 1024;
 
 pub(crate) struct Decoded {

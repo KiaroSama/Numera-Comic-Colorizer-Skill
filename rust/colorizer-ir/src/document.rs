@@ -147,6 +147,22 @@ pub struct Page {
 }
 
 impl Page {
+    /// Import and verification must agree on the maximum length of a single image.
+    pub const MAX_IMAGE_BYTES: u64 = 128 << 20;
+    /// Shared ceiling for chapter PDFs, canonical PNGs and reference crops.
+    /// Re-encoding a 16-bit page can exceed the original image size.
+    pub const MAX_INPUT_BYTES: u64 = 512 << 20;
+    /// Native masks and rendered pages use the smaller review budget.
+    pub const MAX_PNG_BYTES: u64 = 256 << 20;
+
+    pub fn original_byte_limit(&self) -> u64 {
+        if self.pdf_transform.is_some() {
+            Self::MAX_INPUT_BYTES
+        } else {
+            Self::MAX_IMAGE_BYTES
+        }
+    }
+
     /// The artifact revision a review must bind to. An unchanged colored page
     /// uses revision zero without creating a layer or a rendered copy.
     pub fn review_artifact_revision(&self) -> Option<u64> {

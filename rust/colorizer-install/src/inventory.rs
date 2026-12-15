@@ -254,7 +254,32 @@ fn skill_digest(file: &str, bytes: &[u8], files: &BTreeSet<&str>) -> InstallResu
 /// Validate a portable guide against the paths in its ZIP, including images and directories.
 #[cfg(feature = "verification")]
 pub fn verify_package_links(file: &str, text: &str, files: &BTreeSet<&str>) -> InstallResult<()> {
+    safe_rel(file)?;
     document_links(file, text, files, false)
+}
+
+fn external_link(dest: &str, skills_only: bool) -> bool {
+    dest.starts_with("//")
+        || dest.split_once(':').is_some_and(|(scheme, _)| {
+            // Portable archives must reject drive letters and colons inside local paths.
+            skills_only
+                || (scheme.len() > 1
+                    && scheme.as_bytes()[0].is_ascii_alphabetic()
+                    && scheme
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b)))
+        })
+}
+
+fn archive_directory(target: &str, files: &BTreeSet<&str>) -> bool {
+    // ZIPs can omit directory entries. A valid file below this directory proves it exists.
+    files.iter().any(|path| {
+        (target.is_empty()
+            || path
+                .strip_prefix(target)
+                .is_some_and(|tail| tail.starts_with('/')))
+            && safe_rel(path).is_ok()
+    })
 }
 
 fn document_links(
@@ -268,7 +293,7 @@ fn document_links(
             continue;
         };
         let dest = dest_url.split(['#', '?']).next().unwrap_or_default();
-        if dest.is_empty() || dest.starts_with("//") || dest.contains(':') {
+        if dest.is_empty() || external_link(dest, skills_only) {
             continue;
         }
         let link = percent_decode_str(dest)
@@ -279,7 +304,8 @@ fn document_links(
         }
         let mut parts: Vec<_> = file.split('/').collect();
         parts.pop();
-        for part in link.split('/') {
+        let directory_only = matches!(link.rsplit('/').next(), Some("" | "." | ".."));
+        for part in link.split_terminator('/') {
             match part {
                 "." => (),
                 ".." => {
@@ -287,23 +313,31 @@ fn document_links(
                         .pop()
                         .ok_or(InstallError::Invalid("invalid skill link"))?;
                 }
-                name => parts.push(name),
+                name => {
+                    if !skills_only {
+                        safe_rel(name)?;
+                    }
+                    parts.push(name);
+                }
             }
         }
         let target = parts.join("/");
-        if (skills_only && !skill_asset(&target)) || safe_rel(target.trim_end_matches('/')).is_err()
-        {
+        if skills_only && (!skill_asset(&target) || safe_rel(&target).is_err()) {
             return Err(InstallError::Invalid("invalid relative skill link"));
         }
-        let directory = !skills_only
-            && target.ends_with('/')
-            && files.iter().any(|path| path.starts_with(&target));
-        if !directory && !files.contains(target.as_str()) {
-            return Err(InstallError::MissingGuide {
-                document: file.to_owned(),
-                destination: target,
-            });
+        if (!directory_only && files.contains(target.as_str()))
+            || (!skills_only && archive_directory(&target, files))
+        {
+            continue;
         }
+        return Err(InstallError::MissingGuide {
+            document: file.to_owned(),
+            destination: if target.is_empty() {
+                ".".to_owned()
+            } else {
+                target
+            },
+        });
     }
     Ok(())
 }

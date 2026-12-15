@@ -1,5 +1,145 @@
 use super::*;
 
+fn prompt_path(ex: &Exchange) -> std::path::PathBuf {
+    ex.root
+        .path()
+        .join(format!("jobs/{}.prompt.json", ex.job.render_job_id))
+}
+
+#[test]
+fn a_lost_prompt_does_not_prevent_closing_a_pending_attempt() {
+    for (outcome, expected) in [
+        (ResultOutcome::Cancelled, JobState::Cancelled),
+        (ResultOutcome::Failed, JobState::Failed),
+    ] {
+        let ex = Exchange::new();
+        let mut status = RenderJobResult {
+            outcome: ResultOutcome::Pending,
+            artifacts: vec![],
+            ..ex.result.clone()
+        };
+        assert_eq!(ex.ingest(&status), IngestOutcome::StateUpdated);
+        let pending = ex.history();
+        assert_eq!(pending[0].state, JobState::Pending);
+        let prompt = prompt_path(&ex);
+        let saved = fs::read(&prompt).unwrap();
+        fs::remove_file(&prompt).unwrap();
+
+        status.outcome = outcome;
+        status.attempt_id = "attempt-0002".into();
+        assert!(matches!(
+            ex.ingest(&status),
+            IngestOutcome::Quarantined { .. }
+        ));
+        status.attempt_id.clone_from(&ex.first.attempt_id);
+        status.artifacts.clone_from(&ex.result.artifacts);
+        assert!(matches!(
+            ex.ingest(&status),
+            IngestOutcome::Quarantined { .. }
+        ));
+        assert_eq!(ex.history(), pending);
+
+        ex.close(outcome);
+        let closed = ex.history();
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].state, expected);
+        assert_eq!(closed[0].events.len(), pending[0].events.len() + 1);
+        ex.close(outcome);
+        assert!(ex.begin().is_err());
+        assert_eq!(ex.history(), closed);
+        fs::write(prompt, saved).unwrap();
+        assert_eq!(ex.begin().unwrap().attempt_id, "attempt-0002");
+    }
+}
+
+#[test]
+fn cancellation_still_requires_a_valid_intent_when_the_prompt_is_missing() {
+    let ex = Exchange::new();
+    let path = ex
+        .root
+        .path()
+        .join(format!("jobs/{}.attempts.json", ex.job.render_job_id));
+    let mut pending = ex.first.clone();
+    pending.transition(JobState::Pending).unwrap();
+    fs::remove_file(prompt_path(&ex)).unwrap();
+    let cancellation = RenderJobResult {
+        outcome: ResultOutcome::Cancelled,
+        artifacts: vec![],
+        ..ex.result.clone()
+    };
+    let mut bad_event = pending.clone();
+    bad_event.events[1].kind = AttemptEventKind::SubmissionIntent;
+    let mut bad_caps = pending.clone();
+    bad_caps.capabilities.tool_identity.clear();
+    for invalid in [bad_event, bad_caps] {
+        let bytes = serde_json::to_vec(&[invalid]).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert!(matches!(
+            ex.ingest(&cancellation),
+            IngestOutcome::Quarantined { .. }
+        ));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    fs::write(path, serde_json::to_vec(&[pending]).unwrap()).unwrap();
+    ex.close(ResultOutcome::Cancelled);
+    assert_eq!(ex.history()[0].state, JobState::Cancelled);
+}
+
+#[test]
+fn a_missing_prompt_cannot_keep_a_stale_partial_candidate_active() {
+    let ex = Exchange::new();
+    let partial = RenderJobResult {
+        outcome: ResultOutcome::Partial,
+        ..ex.result.clone()
+    };
+    let original = candidate(ex.ingest(&partial));
+    fs::remove_file(prompt_path(&ex)).unwrap();
+    let mut project = ex.project();
+    project.pages[0].mask_rev = Some(ex.job.mask_rev + 1);
+    commit_project(&ex.root, &project).unwrap();
+    assert!(matches!(
+        ex.ingest(&ex.result),
+        IngestOutcome::Quarantined { .. }
+    ));
+    assert_eq!(ex.history()[0].state, JobState::Quarantined);
+    assert!(!ex.active_path().exists());
+    assert_eq!(ex.attempt_receipt(&ex.first.attempt_id), original);
+}
+
+#[test]
+fn a_prompt_is_required_to_ingest_images_or_verify_an_archived_original() {
+    let ex = Exchange::new();
+    let prompt = prompt_path(&ex);
+    let saved = fs::read(&prompt).unwrap();
+    fs::remove_file(&prompt).unwrap();
+    let before = ex.history();
+    for outcome in [ResultOutcome::Partial, ResultOutcome::Succeeded] {
+        let result = RenderJobResult {
+            outcome,
+            ..ex.result.clone()
+        };
+        assert!(matches!(
+            ex.ingest(&result),
+            IngestOutcome::Quarantined { .. }
+        ));
+        assert_eq!(ex.history(), before);
+        assert!(!ex.active_path().exists());
+    }
+    fs::write(&prompt, &saved).unwrap();
+    let original = candidate(ex.ingest(&ex.result));
+    let project = ex.project();
+    let _lock = ex.root.lock().unwrap();
+    fs::remove_file(&prompt).unwrap();
+    assert!(load_eligible_candidate(&ex.root, &ex.job.render_job_id).is_err());
+    fs::remove_file(ex.active_path()).unwrap();
+    assert!(verify_render_ingestion(&ex.root, &project, &ex.job).is_err());
+    fs::write(prompt, saved).unwrap();
+    assert_eq!(
+        verify_render_ingestion(&ex.root, &project, &ex.job).unwrap(),
+        original
+    );
+}
+
 #[test]
 fn later_host_intents_do_not_invalidate_a_reviewed_original() {
     for same_page in [true, false] {

@@ -91,7 +91,7 @@ pub(crate) fn source(root: &WorkRoot, p: &Page) -> ColorizerResult<image::Dynami
         &root.resolve(&p.canonical_relpath)?,
         (p.width, p.height),
         &p.canonical_sha256,
-        512 << 20,
+        Page::MAX_INPUT_BYTES,
     )
 }
 pub(crate) fn canonical(

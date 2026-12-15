@@ -9,12 +9,11 @@ use colorcore_rs::{BitDepth, CanonicalImage};
 use colorizer_ir::{
     ColorizerError, ColorizerResult, Page, PageId, RelativeWorkPath, Sha256Digest, WorkRoot,
 };
-use image::DynamicImage;
+use colorizer_vision::still::verified_png as checked_png;
 use serde::{Serialize, de::DeserializeOwned};
 
 pub(crate) const METADATA_LIMIT: u64 = 16 * 1024 * 1024;
-const PNG_LIMIT: u64 = 256 * 1024 * 1024;
-pub(crate) const PIXEL_LIMIT: u64 = 64 * 1024 * 1024;
+pub(crate) const PAGE_PIXEL_LIMIT: u64 = 32 << 20;
 
 pub(crate) fn invalid(message: impl Into<String>) -> ColorizerError {
     ColorizerError::Validation(message.into())
@@ -35,9 +34,22 @@ pub(crate) fn page<'a>(
         .ok_or_else(|| ColorizerError::MissingArtifact(format!("page {id}")))
 }
 
+pub(crate) fn digest(path: &Path, limit: u64) -> ColorizerResult<Sha256Digest> {
+    Sha256Digest::from_bounded_file(path, limit).map_err(|error| match error {
+        ColorizerError::BudgetExhausted(_) => {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            ColorizerError::BudgetExhausted(format!(
+                "{name} must be a file of at most {limit} bytes"
+            ))
+        }
+        other => other,
+    })
+}
+
 pub(crate) fn read(path: &Path, max: u64) -> ColorizerResult<Vec<u8>> {
     let file = File::open(path)?;
-    if !file.metadata()?.is_file() || file.metadata()?.len() > max {
+    let info = file.metadata()?;
+    if !info.is_file() || info.len() > max {
         return Err(ColorizerError::BudgetExhausted("review input size".into()));
     }
     let mut bytes = Vec::new();
@@ -130,21 +142,14 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> ColorizerResult<()> {
     result
 }
 
-fn checked_png(
-    path: &Path,
-    size: (u32, u32),
-    expected: &Sha256Digest,
-) -> ColorizerResult<DynamicImage> {
-    colorizer_vision::still::verified_png(path, size, expected, PNG_LIMIT)
-}
-
 pub(crate) fn canonical(
     path: &Path,
     page: &Page,
     expected: &Sha256Digest,
+    limit: u64,
 ) -> ColorizerResult<CanonicalImage> {
     let size = (page.width, page.height);
-    let img = checked_png(path, size, expected)?;
+    let img = checked_png(path, size, expected, limit)?;
     let native_depth =
         if img.color().bits_per_pixel() / u16::from(img.color().channel_count()) == 16 {
             16
@@ -203,18 +208,25 @@ mod tests {
         let file = dir.path().join("page.png");
         image::GrayImage::new(4, 4).save(&file).unwrap();
         let digest = Sha256Digest::from_file(&file).unwrap();
-        assert!(checked_png(&file, (4, 4), &digest).is_ok());
+        let check = |sha| checked_png(&file, (4, 4), sha, Page::MAX_PNG_BYTES);
+        let size = file.metadata().unwrap().len();
+        assert!(checked_png(&file, (4, 4), &digest, size).is_ok());
+        assert!(matches!(
+            checked_png(&file, (4, 4), &digest, size - 1),
+            Err(ColorizerError::BudgetExhausted(_))
+        ));
+        assert!(check(&digest).is_ok());
         image::GrayImage::from_pixel(4, 4, image::Luma([100]))
             .save(&file)
             .unwrap();
         assert!(matches!(
-            checked_png(&file, (4, 4), &digest),
+            check(&digest),
             Err(ColorizerError::DigestMismatch(_))
         ));
         let animation = include_bytes!("../../../tests/fixtures/rasters/animated.png");
         fs::write(&file, animation).unwrap();
         assert!(matches!(
-            checked_png(&file, (4, 4), &Sha256Digest::from_bytes(animation)),
+            check(&Sha256Digest::from_bytes(animation)),
             Err(ColorizerError::UnsupportedInput(_))
         ));
     }

@@ -160,8 +160,7 @@ fn expected_pack(
     if rendered_sha256 != &qa.rendered_sha256 {
         return Err(ColorizerError::DigestMismatch("review pack render".into()));
     }
-    let max_pixels = files::PIXEL_LIMIT / 2;
-    if u64::from(width) * u64::from(height) > max_pixels {
+    if u64::from(width) * u64::from(height) > files::PAGE_PIXEL_LIMIT {
         return Err(ColorizerError::BudgetExhausted(
             "full-page comparison pixel count".into(),
         ));
@@ -183,7 +182,7 @@ fn expected_pack(
         let expected = Sha256Digest::from_bytes(&bytes);
         if write {
             crate::files::atomic_write(&file, &bytes)?;
-        } else if Sha256Digest::from_file(file)? != expected {
+        } else if files::digest(&file, bytes.len() as u64)? != expected {
             return Err(ColorizerError::DigestMismatch(format!(
                 "review image {name}"
             )));

@@ -2,6 +2,9 @@
 use super::*;
 use colorizer_ir::{ColorBible, WorkRoot};
 
+#[path = "host_selection.rs"]
+mod host_selection;
+
 pub(super) fn check_material_scope(f: &Flow, job: &RenderJobRequest) {
     let root = WorkRoot::open(f.temp.path().join(f.project_arg())).unwrap();
     let project = f.project();
@@ -23,8 +26,13 @@ pub(super) fn check_material_scope(f: &Flow, job: &RenderJobRequest) {
                 scope.membership_sha256 = Some(Sha256Digest::from_bytes(b"wrong region"))
             }
             "interior" => {
-                scope.target.interior = other.interior;
-                scope.target.bounds = [0, 0, job.source_dims[0], job.source_dims[1]];
+                let [x, y, w, h] = scope.target.bounds;
+                assert!((x..x + w).contains(&15) && (y..y + h).contains(&12));
+                let labels = image::open(f.work.join(scope.target.labels_relpath.as_str()))
+                    .unwrap()
+                    .into_luma16();
+                assert_eq!(labels[(15, 12)][0], other.label);
+                scope.target.interior = [15, 12];
             }
             "bounds" => scope.target.bounds = [0, 0, job.source_dims[0], job.source_dims[1]],
             "label" => scope.target.label = other.label,
@@ -44,7 +52,11 @@ pub(super) fn check_material_scope(f: &Flow, job: &RenderJobRequest) {
             &style,
             colorizer_ir::ColorMode::SmoothField,
         );
-        assert!(result.is_err(), "changed {change}");
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains("stale character target geometry or membership"),
+            "{change}: {error}"
+        );
         assert_eq!(before, saved_files(&f.work.join("jobs")));
     }
 }
@@ -251,6 +263,56 @@ fn a_same_revision_color_correction_selects_only_the_new_candidate() {
 }
 
 #[test]
+fn a_named_region_needs_the_current_palette_before_publishing_either_route() {
+    for supported in ["supported", "unsupported"] {
+        let f = Flow::new(1);
+        f.lock_palette(1);
+        f.build_masks(1);
+        capabilities(&f, supported);
+        let project = f.project();
+        let root = WorkRoot::open(f.temp.path().join(f.project_arg())).unwrap();
+        let style = read(f.work.join("style-lock.json"));
+        let caps = read(f.temp.path().join("caps.json"));
+        let file = f.work.join("color-bible.json");
+        let bible: ColorBible = read(&file);
+        let archive = f
+            .work
+            .join(format!("references/palette-{}.json", bible.revision));
+        let prepare_api = || {
+            colorizer_host::prepare_jobs(
+                &project,
+                &root,
+                &caps,
+                &bible,
+                &style,
+                colorizer_ir::ColorMode::SmoothField,
+            )
+        };
+        let saved = fs::read(&file).unwrap();
+        let before = saved_files(&f.work.join("jobs"));
+        fs::remove_file(&file).unwrap();
+        fs::remove_file(archive).unwrap();
+        let error = prepare_api().unwrap_err();
+        assert!(error.to_string().contains("current locked palette"));
+        assert_eq!(saved_files(&f.work.join("jobs")), before);
+        fs::write(&file, &saved).unwrap();
+        let job = prepare_api().unwrap().remove(0);
+        assert_eq!(job.region_mappings[0].swatch_key, "cloth.base");
+        assert_eq!(
+            job.region_mappings[0].target.is_some(),
+            supported == "supported"
+        );
+        fs::remove_file(&file).unwrap();
+        let reserve = || colorizer_host::begin_attempt(&root, &job.render_job_id, &caps);
+        let prepared = saved_files(&f.work.join("jobs"));
+        assert!(reserve().is_err());
+        assert_eq!(saved_files(&f.work.join("jobs")), prepared);
+        fs::write(file, saved).unwrap();
+        reserve().unwrap();
+    }
+}
+
+#[test]
 fn in_memory_manual_colors_recheck_both_routes_before_reserving_an_attempt() {
     for supported in ["supported", "unsupported"] {
         let f = unbound();
@@ -299,53 +361,6 @@ fn in_memory_manual_colors_recheck_both_routes_before_reserving_an_attempt() {
         fs::write(&path, saved).unwrap();
         reserve().unwrap();
     }
-}
-
-#[test]
-fn complete_corrected_colors_precede_legacy_results_without_breaking_ties() {
-    let f = unbound();
-    let legacy = legacy_empty_request(&f);
-    let caps = read(f.temp.path().join("caps.json"));
-    let attempt =
-        colorizer_ir::RenderAttempt::begin(&legacy, "attempt-0001".into(), 1, caps, &[]).unwrap();
-    let history = f
-        .work
-        .join(format!("jobs/{}.attempts.json", legacy.render_job_id));
-    write(&history, &[&attempt]);
-    submit_result(&f, &legacy, &attempt);
-    let saved = fs::read(&history).unwrap();
-    let current = prepare(&f).remove(0);
-    submit_original(&f, &current);
-    let args = [
-        "compose",
-        "--project",
-        f.project_arg(),
-        "--mode",
-        "smooth-field",
-        "--device",
-        "cpu",
-    ];
-    f.ok(args);
-    let proof = f
-        .work
-        .join(format!("rendered/{}.evidence.json", legacy.page_id));
-    let rendered: Value = read(&proof);
-    assert_eq!(rendered["source_render_job_id"], current.render_job_id);
-    assert_eq!(saved, fs::read(&history).unwrap());
-
-    let mut other: Value = read(f.temp.path().join("caps.json"));
-    other["native_mask"] = json!("unsupported");
-    write(f.temp.path().join("caps.json"), &other);
-    let peer = prepare(&f).remove(0);
-    assert_ne!(peer.render_job_id, current.render_job_id);
-    submit_original(&f, &peer);
-    let conflict = run(f.temp.path(), args);
-    assert!(!conflict.status.success());
-    assert!(
-        String::from_utf8_lossy(&conflict.stdout).contains("multiple current verified candidates")
-    );
-    assert_eq!(read::<Value>(&proof), rendered);
-    assert_eq!(saved, fs::read(&history).unwrap());
 }
 
 #[test]
