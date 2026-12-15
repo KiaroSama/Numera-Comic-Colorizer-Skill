@@ -132,8 +132,10 @@ fn complete_corrected_colors_precede_legacy_results_without_breaking_ties() {
     fs::write(archive(&current), b"{").unwrap();
     f.ok(args);
     let fallback: Value = read(&proof);
+    let previous_render = saved_files(&f.work.join("rendered"));
     assert_eq!(fallback["source_render_job_id"], legacy.render_job_id);
     fs::write(archive(&legacy), b"{").unwrap();
+    assert_rejection(choose(&legacy.render_job_id), "VALIDATION", "JSON:");
     assert_rejection(run(f.temp.path(), args), "VALIDATION", "JSON:");
     assert_eq!(read::<Value>(&proof), fallback);
 
@@ -148,8 +150,20 @@ fn complete_corrected_colors_precede_legacy_results_without_breaking_ties() {
     assert_rejection(run(f.temp.path(), args), "VALIDATION", "JSON:");
     assert_eq!(damaged, saved_files(&f.work.join("jobs")));
     assert_eq!(read::<Value>(&proof), fallback);
-    fs::write(archive(&legacy), legacy_receipt).unwrap();
+    assert_eq!(previous_render, saved_files(&f.work.join("rendered")));
+
+    // A verified complete result rules out the earlier job before its archive is read.
     fs::write(archive(&current), complete_receipt).unwrap();
+    fs::write(archive(&legacy), b"{").unwrap();
+    assert_rejection(
+        choose(&legacy.render_job_id),
+        "VALIDATION",
+        "selected job is ineligible",
+    );
+    assert_eq!(read::<Value>(&proof), fallback);
+    assert_eq!(previous_render, saved_files(&f.work.join("rendered")));
+    assert_eq!(fs::read(archive(&legacy)).unwrap(), b"{");
+    fs::write(archive(&legacy), legacy_receipt).unwrap();
     assert_rejection(
         choose(&legacy.render_job_id),
         "VALIDATION",

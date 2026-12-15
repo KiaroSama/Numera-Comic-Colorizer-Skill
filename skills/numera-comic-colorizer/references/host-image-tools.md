@@ -22,7 +22,13 @@ Source-edit requests bind these colors to the verified source-sized PNG16 label 
 
 Compare the saved prompt and mappings with the reviewed colors before submission. If either is stale, prepare a fresh request and keep both records. Composition prefers a verified result covering every resolved label. It can use a compatible older result when no complete candidate is ready. A conflicting color rules out the older result. A damaged receipt disqualifies that result. Keep it for diagnosis.
 
-If composition reports two equally eligible jobs, compare their original proposals against the approved colors and page geometry. Choose the job ID you reviewed and rerun `compose --project <path> --mode smooth-field --job <job-id>`. Repeat `--job` once for each additional contested page. A choice cannot override a more complete verified result or authorize an ineligible job. If the selected job fails verification, use its error to locate the damaged record. Keep the attempts and receipts intact. Verify the chosen ID in the render evidence before visual review.
+If composition reports two equally eligible jobs, compare their original proposals against the approved colors and page geometry. Choose the job ID you reviewed and rerun `compose --project <path> --mode smooth-field --job <job-id>`. Repeat `--job` once for each additional contested page. A verified complete result takes priority. In that case, choosing a lower-priority job returns `selected job is ineligible` without checking its archived receipt. Verify the chosen ID in the render evidence before visual review.
+
+A `JSON:` error can omit the filename. If it occurs while checking a proposal, pause writers and inspect the records read-only. Use the exact job ID from `--job` and check each file separately under `work/jobs/`.
+
+1. Match `<job-id>.json` to its `render_job_id`. Inspect the attempt history in `<job-id>.attempts.json`.
+2. Compare the latest attempt's `attempt_id` with the active receipt in `<job-id>.candidate.json`. Use that same ID to locate `<job-id>.<attempt-id>.candidate.json`, for example `<job-id>.attempt-0001.candidate.json`. Check any existing archive against the active receipt.
+3. Compare the files with a verified backup for that job and attempt. Preserve damaged records separately before restoring exact original bytes. If you cannot establish which file or attempt is affected, stop and ask for the matching evidence. Never edit a receipt or submit a new attempt to repair the history.
 
 Read `region_mappings` and their `materials` from the immutable request. Each material sample identifies a supplied PNG patch, its reference association and digest, and measured color/texture descriptors. Group attachments by `(relpath, sha256)`, attach each physical image once, and retain every association ID when explaining which character/state/part it represents. Verify each file against its recorded digest before submission.
 
