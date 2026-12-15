@@ -4,7 +4,7 @@ use colorcore_rs::{CanonicalImage, MaskBuffers};
 use colorizer_ir::{
     ArtifactRole, ColorBible, ColorLayer, ColorMode, ColorizerError, ColorizerResult,
     DefectFinding, MaskSet, Page, PageClassification, PageId, Project, RelativeWorkPath,
-    RenderJobRequest, SceneContext, SceneLightingOverride, Sha256Digest, StyleLock,
+    RenderJobRequest, ResultArtifact, SceneContext, SceneLightingOverride, Sha256Digest, StyleLock,
     ValidatedCandidate, WorkRoot,
 };
 use serde::{Deserialize, Serialize};
@@ -106,7 +106,10 @@ pub fn build_render_evidence(
                 .sha256
                 .as_ref()
                 .is_some_and(|sha| sha != &item.sha256)
-                || Sha256Digest::from_file(root.resolve(&item.artifact.relpath)?)? != item.sha256
+                || Sha256Digest::from_bounded_file(
+                    root.resolve(&item.artifact.relpath)?,
+                    ResultArtifact::MAX_BYTES,
+                )? != item.sha256
             {
                 return Err(ColorizerError::DigestMismatch("original candidate".into()));
             }
@@ -195,7 +198,12 @@ pub(crate) fn passthrough(page: &Page) -> bool {
 impl Current {
     pub(crate) fn load(project: &Project, root: &WorkRoot, page: &Page) -> ColorizerResult<Self> {
         source_digests(root, page)?;
-        let source = files::canonical(&root.resolve(&page.canonical_relpath)?, page)?;
+        let source = files::canonical(
+            &root.resolve(&page.canonical_relpath)?,
+            page,
+            &page.canonical_sha256,
+            Page::MAX_INPUT_BYTES,
+        )?;
         if passthrough(page) {
             return Ok(Self {
                 output: source.clone(),
@@ -206,7 +214,12 @@ impl Current {
         }
         let edit = EditInputs::load(project, root, page)?;
         let author = edit.author(project, root, page)?;
-        let output = files::canonical(&rendered_path(root, &page.page_id)?, page)?;
+        let output = files::canonical(
+            &rendered_path(root, &page.page_id)?,
+            page,
+            &author.rendered_sha256,
+            Page::MAX_PNG_BYTES,
+        )?;
         Ok(Self {
             source,
             output,
@@ -217,11 +230,19 @@ impl Current {
 }
 
 pub(crate) fn source_digests(root: &WorkRoot, page: &Page) -> ColorizerResult<()> {
-    for (relative, expected) in [
-        (&page.original_relpath, &page.original_sha256),
-        (&page.canonical_relpath, &page.canonical_sha256),
+    for (relative, expected, limit) in [
+        (
+            &page.original_relpath,
+            &page.original_sha256,
+            page.original_byte_limit(),
+        ),
+        (
+            &page.canonical_relpath,
+            &page.canonical_sha256,
+            Page::MAX_INPUT_BYTES,
+        ),
     ] {
-        if Sha256Digest::from_file(root.resolve(relative)?)? != *expected {
+        if files::digest(&root.resolve(relative)?, limit)? != *expected {
             return Err(ColorizerError::DigestMismatch(relative.to_string()));
         }
     }
@@ -237,38 +258,7 @@ pub(crate) fn rendered_path(
 
 pub(crate) fn load_masks(root: &WorkRoot, page: &Page) -> ColorizerResult<(MaskSet, MaskBuffers)> {
     let masks: MaskSet = json(&path(root, format!("masks/{}.json", page.page_id))?)?;
-    if masks.schema_version != 1
-        || masks.page_id != page.page_id
-        || masks.source_sha256 != page.canonical_sha256
-        || (masks.width, masks.height) != (page.width, page.height)
-        || Some(masks.revision) != page.mask_rev
-    {
-        return Err(invalid("mask geometry, source, or revision is stale"));
-    }
-    let rasters = files::mask_buffers(root, &masks)?;
-    let auto_p = files::auto_protection(root, page, &masks)?;
-    masks.verify_digest(
-        root,
-        colorizer_ir::mask_digest(
-            page,
-            masks.revision,
-            [&rasters.p, &rasters.e, &rasters.u, &rasters.a],
-            &rasters.r,
-            auto_p.as_deref(),
-        )?,
-    )?;
-    let counts =
-        [&rasters.p, &rasters.e, &rasters.u].map(|v| v.iter().filter(|&&b| b != 0).count() as u64);
-    if masks.coverage.total_pixels != rasters.p.len() as u64
-        || counts
-            != [
-                masks.coverage.protected_pixels,
-                masks.coverage.editable_pixels,
-                masks.coverage.uncertain_pixels,
-            ]
-    {
-        return Err(invalid("mask coverage metadata is stale"));
-    }
+    let (rasters, _) = colorizer_vision::masks::load_verified_masks(root, page, &masks)?;
     Ok((masks, rasters))
 }
 
@@ -288,8 +278,16 @@ pub fn mask_digest(
 }
 
 pub fn layer_digest(root: &WorkRoot, layer: &ColorLayer) -> ColorizerResult<Sha256Digest> {
-    let field = Sha256Digest::from_file(root.resolve(&layer.field_relpath)?)?;
-    let alpha = Sha256Digest::from_file(root.resolve(&layer.alpha_relpath)?)?;
+    // Composition writes three floats and one alpha byte per pixel.
+    // Older layers may refer to a PNG mask for their alpha plane.
+    let field_limit = files::PAGE_PIXEL_LIMIT * size_of::<[f32; 3]>() as u64;
+    let alpha_limit = if layer.alpha_relpath.as_str().ends_with(".alpha") {
+        files::PAGE_PIXEL_LIMIT
+    } else {
+        Page::MAX_PNG_BYTES
+    };
+    let field = files::digest(&root.resolve(&layer.field_relpath)?, field_limit)?;
+    let alpha = files::digest(&root.resolve(&layer.alpha_relpath)?, alpha_limit)?;
     files::ordered_digest(&[field, alpha])
 }
 
@@ -339,7 +337,15 @@ impl EditInputs {
     }
 
     pub(crate) fn load(project: &Project, root: &WorkRoot, page: &Page) -> ColorizerResult<Self> {
-        let (manifest, masks) = load_masks(root, page)?;
+        Self::from_masks(project, root, page, load_masks(root, page)?)
+    }
+
+    pub(crate) fn from_masks(
+        project: &Project,
+        root: &WorkRoot,
+        page: &Page,
+        (manifest, masks): (MaskSet, MaskBuffers),
+    ) -> ColorizerResult<Self> {
         let region_path = path(root, format!("masks/{}.regions.json", page.page_id))?;
         let region_bytes = files::read(&region_path, files::METADATA_LIMIT)?;
         let regions: RegionEvidence = serde_json::from_slice(&region_bytes)?;
@@ -409,7 +415,10 @@ impl EditInputs {
             palette,
             layer_palette_rev: layer.palette_rev,
             style,
-            rendered_sha256: Sha256Digest::from_file(rendered_path(root, &page.page_id)?)?,
+            rendered_sha256: files::digest(
+                &rendered_path(root, &page.page_id)?,
+                Page::MAX_PNG_BYTES,
+            )?,
             mask_sha256: manifest.mask_sha256,
             layer_sha256: layer.layer_sha256,
             palette_sha256,
@@ -461,9 +470,8 @@ impl EditInputs {
             &evidence.source_candidate_relpath,
             &evidence.source_candidate_sha256,
         ) {
-            (ColorMode::SmoothField, Some(rel), Some(digest))
-                if Sha256Digest::from_file(root.resolve(rel)?)? == *digest =>
-            {
+            (ColorMode::SmoothField, Some(rel), Some(digest)) => {
+                // The host checks the digest and decodes one bounded snapshot.
                 self.verify_host_source(project, root, page, &evidence, rel, digest)?;
             }
             (ColorMode::RegionFlat, None, None)
@@ -507,8 +515,7 @@ impl EditInputs {
         if !self.matches_layer_context(page, &job)
             || job.mode != ColorMode::SmoothField
             || job.expected_role == ArtifactRole::PaletteSheet
-            || job.crop_rect != [0, 0, page.width, page.height]
-            || job.source_dims != [page.width, page.height]
+            || !job.covers_page(page)
         {
             return Err(invalid(
                 "host original is not bound to this full-page color layer",

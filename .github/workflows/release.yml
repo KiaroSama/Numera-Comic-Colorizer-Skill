@@ -333,3 +333,24 @@ jobs:
             printf 'Could not check release %s: %s\n' "$TAG" "$lookup" >&2
             exit 1
           fi
+
+  verify_publication:
+    name: Verify public downloads, signatures and provenance
+    needs: [resolve, sign_and_publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download and verify the published release on a clean runner
+        shell: bash
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          EXPECTED_SHA: ${{ needs.resolve.outputs.commit_sha }}
+          CI_RUN_ID: ${{ needs.resolve.outputs.ci_run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/verify-published-release.sh

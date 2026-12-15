@@ -131,7 +131,8 @@ fn execute(command: Command) -> ColorizerResult<Value> {
             device,
             budget_mib,
             mode,
-        } => cmd_compose::run(&project, device, budget_mib, mode),
+            jobs,
+        } => cmd_compose::run(&project, device, budget_mib, mode, &jobs),
         Command::Qa { action } => cmd_export::qa(action),
         Command::Repair {
             action: Repair::Plan { project },

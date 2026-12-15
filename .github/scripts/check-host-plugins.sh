@@ -8,6 +8,8 @@ log() {
 trap 'status=$?; log ERROR "Plugin checks failed at line $LINENO (exit $status)."; exit "$status"' ERR
 log INFO "Checking the local host descriptors and both skill paths."
 version=$(jq -er '.version' plugin.json)
+description=$(jq -er '.description' plugin.json)
+grep -Fxq -- "description: $description" skills/numera-comic-colorizer/SKILL.md
 for name in numera-comic-colorizer numera-comic-colorizer-character-sheets; do
     grep -Fxq "  version: \"$version\"" "skills/$name/SKILL.md"
 done

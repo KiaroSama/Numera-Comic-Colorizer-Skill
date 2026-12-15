@@ -138,10 +138,10 @@ pub fn verify_originals_immutable(root: &WorkRoot, project: &Project) -> Coloriz
     let mut checked = std::collections::BTreeMap::new();
     for page in &project.pages {
         let path = root.resolve(&page.original_relpath)?;
-        let digest = match checked.entry(path) {
+        let digest = match checked.entry((path, page.original_byte_limit())) {
             std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::btree_map::Entry::Vacant(e) => {
-                let hash = match Sha256Digest::from_file(e.key()) {
+                let hash = match Sha256Digest::from_bounded_file(&e.key().0, e.key().1) {
                     Err(ColorizerError::Io(err)) if err.kind() == io::ErrorKind::NotFound => {
                         return Err(ColorizerError::MissingArtifact(
                             page.original_relpath.to_string(),

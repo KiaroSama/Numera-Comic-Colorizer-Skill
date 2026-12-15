@@ -23,7 +23,11 @@ fn png(img: DynamicImage) -> ColorizerResult<Vec<u8>> {
     let mut writer = Cursor::new(Vec::new());
     img.write_to(&mut writer, ImageFormat::Png)
         .map_err(|e| invalid(e.to_string()))?;
-    Ok(writer.into_inner())
+    let bytes = writer.into_inner();
+    if bytes.len() as u64 > Page::MAX_PNG_BYTES {
+        return Err(ColorizerError::BudgetExhausted("rendered PNG size".into()));
+    }
+    Ok(bytes)
 }
 fn rendered(img: &CanonicalImage, has_alpha: bool) -> ColorizerResult<Vec<u8>> {
     let (w, h) = img.dimensions();
@@ -138,56 +142,167 @@ fn colors(
     }
     Ok(plan)
 }
+#[derive(Default)]
+struct ReviewedColors<'a> {
+    rows: BTreeMap<u16, &'a colorizer_review::RequiredRegion>,
+    targets: BTreeMap<u16, RegionTarget>,
+}
+
+impl<'a> ReviewedColors<'a> {
+    fn from_masks(
+        regions: &'a RegionEvidence,
+        buffers: &colorizer_vision::MaskBuffers,
+        masks: &MaskSet,
+        labels_sha256: &Sha256Digest,
+    ) -> ColorizerResult<Self> {
+        let targets = colorizer_vision::region_targets(buffers, &masks.r_relpath, labels_sha256)?;
+        let rows: BTreeMap<_, _> = regions.regions.iter().map(|row| (row.label, row)).collect();
+        if rows.len() != regions.regions.len()
+            || rows.len() != targets.len()
+            || targets.iter().any(|(label, target)| {
+                rows.get(label)
+                    .is_none_or(|row| row.bounds != target.bounds)
+            })
+        {
+            return Err(invalid(
+                "reviewed regions differ from the current label raster",
+            ));
+        }
+        Ok(Self { rows, targets })
+    }
+
+    // Older requests can omit colors or targets. Every location or color that
+    // was supplied must still describe this exact region of the page.
+    fn matches(&self, job: &RenderJobRequest) -> bool {
+        job.region_mappings.iter().all(|mapping| {
+            let id = mapping.region_id.as_str();
+            let Ok(label) = id.parse::<u16>() else {
+                return mapping.target.is_none() && !id.bytes().all(|b| b.is_ascii_digit());
+            };
+            (mapping.target.is_none() || id == label.to_string())
+                && self.rows.get(&label).is_some_and(|row| {
+                    row.resolved
+                        && row.srgb == Some(mapping.srgb)
+                        && row.character_id == mapping.character_id
+                        && row.state_id == mapping.state_id
+                        && row.swatch_key.as_deref().unwrap_or("manual-rgb") == mapping.swatch_key
+                        && mapping
+                            .target
+                            .as_ref()
+                            .is_none_or(|t| self.targets.get(&label) == Some(t))
+                })
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PageJobs<'a> {
+    requests: &'a [RenderJobRequest],
+    chosen: Option<&'a str>,
+}
+
+fn selected_jobs<'a>(
+    requests: &[RenderJobRequest],
+    choices: &'a [String],
+) -> ColorizerResult<BTreeMap<PageId, &'a str>> {
+    let mut selected = BTreeMap::new();
+    for id in choices {
+        let request = requests
+            .iter()
+            .find(|job| &job.render_job_id == id)
+            .ok_or_else(|| invalid("unknown render job for this project"))?;
+        if selected
+            .insert(request.page_id.clone(), id.as_str())
+            .is_some()
+        {
+            return Err(invalid("choose at most one render job per page"));
+        }
+    }
+    Ok(selected)
+}
+
 fn host_input(
     root: &WorkRoot,
     page: &Page,
     masks: &MaskSet,
-    requests: &[RenderJobRequest],
+    colors: &ReviewedColors<'_>,
+    jobs: PageJobs<'_>,
     revisions: [u64; 3],
     cast_approval: Option<&Sha256Digest>,
 ) -> ColorizerResult<(CanonicalImage, ValidatedCandidate)> {
-    let selected = requests.iter().filter(|job| {
-        job.page_id == page.page_id
+    let selected = jobs.requests.iter().filter(|job| {
+        job.covers_page(page)
             && job.source_sha256 == page.canonical_sha256
             && job.mask_rev == masks.revision
             && [job.palette_rev, job.style_rev, job.scene_rev] == revisions
             && job.cast_approval_sha256.as_ref() == cast_approval
             && job.mode == ColorMode::SmoothField
             && job.expected_role != ArtifactRole::PaletteSheet
-            && job.crop_rect == [0, 0, page.width, page.height]
+            && colors.matches(job)
+    });
+    // Prefer a verified result covering every resolved label. An older request can
+    // omit targets, so retain it only when no complete result is ready.
+    let required = colors.rows.values().filter(|row| row.resolved).count();
+    let (complete, legacy): (Vec<_>, Vec<_>) = selected.partition(|job| {
+        job.region_mappings
+            .iter()
+            .filter(|m| m.target.is_some())
+            .count()
+            == required
     });
     let mut matched = None;
-    for request in selected {
-        if let Some(candidate) =
-            colorizer_host::load_eligible_candidate(root, &request.render_job_id)?
-            && matched.replace((request, candidate)).is_some()
-        {
-            return Err(invalid(
-                "multiple current verified candidates for this page",
-            ));
+    let mut failure = None;
+    for group in [complete, legacy] {
+        let mut available = false;
+        for request in group {
+            let result = match colorizer_host::load_eligible_image(root, &request.render_job_id) {
+                Ok(Some(result)) => result,
+                Ok(None) => continue,
+                Err(error) => {
+                    let id = request.render_job_id.as_str();
+                    let error = cmd_workflow::job_record_error(id, error);
+                    if jobs.chosen == Some(id) {
+                        return Err(error);
+                    }
+                    failure.get_or_insert(error);
+                    continue;
+                }
+            };
+            available = true;
+            if jobs.chosen.is_some_and(|id| id != request.render_job_id) {
+                continue;
+            }
+            if let Some((previous, _)) = matched.replace((request, result)) {
+                return Err(invalid(format!(
+                    "multiple current verified candidates for this page ({}). Choose --job {} or --job {}",
+                    page.page_id, previous.render_job_id, request.render_job_id
+                )));
+            }
+            if jobs.chosen.is_some() {
+                break;
+            }
+        }
+        // An explicit choice resolves ties only within the highest verified group.
+        if available {
+            break;
         }
     }
-    let (request, candidate) = matched.ok_or_else(|| {
-        ColorizerError::MissingArtifact("verified full-page smooth-field candidate".into())
+    let (request, (candidate, img)) = matched.ok_or_else(|| {
+        if jobs.chosen.is_some() {
+            invalid(format!(
+                "selected job is ineligible for page {}",
+                page.page_id
+            ))
+        } else {
+            failure.unwrap_or_else(|| {
+                ColorizerError::MissingArtifact("verified full-page smooth-field candidate".into())
+            })
+        }
     })?;
-    let path = root.resolve(&candidate.artifact.relpath)?;
-    if candidate.render_job_id != request.render_job_id
-        || candidate.artifact.role != request.expected_role
-        || !candidate.artifact.is_original
-        || Sha256Digest::from_file(&path)? != candidate.sha256
-    {
-        return Err(ColorizerError::DigestMismatch("host candidate".into()));
-    }
     let t = candidate
         .declared_transform
         .as_ref()
         .unwrap_or(&request.transform);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(t.dst_width);
-    limits.max_image_height = Some(t.dst_height);
-    let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
-    reader.limits(limits);
-    let img = reader.decode().map_err(|e| invalid(e.to_string()))?;
     let img = canonical(img, page.bit_depth)?;
     let transform = match t.kind {
         TransformKind::Identity => DeclaredTransform::Identity,
@@ -217,7 +332,11 @@ pub(crate) fn run(
     device: Device,
     budget_mib: u64,
     mode: Mode,
+    choices: &[String],
 ) -> ColorizerResult<Value> {
+    if !choices.is_empty() && !matches!(mode, Mode::SmoothField) {
+        return Err(invalid("--job requires --mode smooth-field"));
+    }
     let root = open(project_path)?;
     let lock = root.lock()?;
     let mut p = load_project_unlocked(&root)?;
@@ -253,10 +372,13 @@ pub(crate) fn run(
         colorizer_gpu::MemoryBudget { bytes: budget },
     ))?;
     let requests = if matches!(mode, Mode::SmoothField) {
-        cmd_workflow::history(&root)?.0
+        // load_eligible_image verifies the attempt history for each candidate.
+        // A damaged history must not hide a valid result from a different job.
+        cmd_workflow::requests(&root)?
     } else {
         Vec::new()
     };
+    let mut selected = selected_jobs(&requests, choices)?;
     let mut deps: Vec<PaletteDependency> =
         optional(&path(&root, crate::cmd_palette::DEPENDENCIES)?)?.unwrap_or_default();
     let next = p
@@ -292,7 +414,7 @@ pub(crate) fn run(
             {
                 continue;
             }
-            let (masks, buffers, regions) = cmd_masks::load(&root, page)?;
+            let (masks, buffers, regions, labels_sha256) = cmd_masks::load_snapshot(&root, page)?;
             let mut has_material_targets = false;
             for scope in bible
                 .characters
@@ -321,7 +443,11 @@ pub(crate) fn run(
                         &root,
                         page,
                         &masks,
-                        &requests,
+                        &ReviewedColors::from_masks(&regions, &buffers, &masks, &labels_sha256)?,
+                        PageJobs {
+                            requests: &requests,
+                            chosen: selected.remove(&page.page_id),
+                        },
                         revisions,
                         approved_cast.as_ref().map(|cast| cast.packet_sha256()),
                     )?;
@@ -418,6 +544,11 @@ pub(crate) fn run(
             proofs.insert(id.clone(), candidate);
             rows.push(json!({"page_id":id,"revision":next,"backend":output.backend_used,"fallback_reason":fallback,"protected_changed_pixels":output.protected_changed_pixels}));
         }
+        if !selected.is_empty() {
+            return Err(invalid(
+                "selected jobs must belong to pages awaiting composition",
+            ));
+        }
         if !rows.is_empty() {
             for (page_id, candidate) in &proofs {
                 let evidence = build_render_evidence(
@@ -462,15 +593,20 @@ mod tests {
         .unwrap();
         assert_eq!(masks.revision, request.mask_rev);
         let revisions = [request.palette_rev, request.style_rev, request.scene_rev];
-        let jobs = std::slice::from_ref(&request);
+        let jobs = PageJobs {
+            requests: std::slice::from_ref(&request),
+            chosen: None,
+        };
+        let colors = ReviewedColors::default();
         colorizer_host::ingest_result(&root, &result).unwrap();
-        assert!(host_input(&root, page, &masks, jobs, revisions, None).is_ok());
+        assert!(host_input(&root, page, &masks, &colors, jobs, revisions, None).is_ok());
         let changed_approval = Sha256Digest::from_bytes(b"new cast approval");
         assert!(
             host_input(
                 &root,
                 page,
                 &masks,
+                &colors,
                 jobs,
                 revisions,
                 Some(&changed_approval)
@@ -490,7 +626,7 @@ mod tests {
             attempt.events.last_mut().unwrap().state = state;
             bytes(&history_file, &serde_json::to_vec(&history).unwrap()).unwrap();
             assert!(
-                host_input(&root, page, &masks, jobs, revisions, None).is_err(),
+                host_input(&root, page, &masks, &colors, jobs, revisions, None).is_err(),
                 "{state:?}"
             );
         }

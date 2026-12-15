@@ -10,12 +10,16 @@ publish = false
 [dependencies]
 colorizer-host.workspace = true
 colorizer-ir.workspace = true
+colorizer-vision.workspace = true
 colorcore-rs.workspace = true
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 time.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

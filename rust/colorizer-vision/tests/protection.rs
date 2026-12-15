@@ -715,3 +715,29 @@ fn correspondence_reports_alignment_and_outside_mask_changes() {
         check_correspondence(&page_id, &a, &small, &masks, &plan, &thresholds).unwrap();
     assert_eq!(mismatched.findings[0].code, DefectCode::CropAlignmentFailed);
 }
+
+#[test]
+fn mask_reload_rejects_implicit_grayscale_and_label_depth_conversions() {
+    let (root, page, masks, _) = correction_fixture("native-planes");
+    let load = || colorizer_vision::masks::load_mask_buffers(&root, &masks);
+    assert!(load().is_ok());
+    let protection = root.resolve(&masks.p_relpath).unwrap();
+    let original = std::fs::read(&protection).unwrap();
+    image::load_from_memory(&original)
+        .unwrap()
+        .into_rgb8()
+        .save(&protection)
+        .unwrap();
+    assert!(load().is_err());
+    assert!(has_confirmed_or_manual_protection(&page, &masks, &root).is_err());
+    std::fs::write(protection, original).unwrap();
+    let labels = root.resolve(&masks.r_relpath).unwrap();
+    let original = std::fs::read(&labels).unwrap();
+    image::GrayImage::new(page.width, page.height)
+        .save(&labels)
+        .unwrap();
+    assert!(load().is_err());
+    std::fs::write(labels, original).unwrap();
+    assert!(load().is_ok());
+    std::fs::remove_dir_all(root.path().parent().unwrap()).unwrap();
+}

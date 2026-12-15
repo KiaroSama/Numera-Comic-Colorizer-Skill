@@ -90,40 +90,15 @@ pub(crate) fn page_buffer(
         "rendered/{}.png",
         page.page_id.as_str()
     ))?)?;
-    let mut ext = "png";
     let bytes = if preview && page.rendered_rev.is_some() && rendered.is_file() {
         read_file(&rendered, MAX_PAGE_BYTES)?
     } else if preview || is_color_passthrough(page) {
-        let canonical = verified(
+        verified(
             read_file(&root.resolve(&page.canonical_relpath)?, MAX_PAGE_BYTES)?,
             &page.canonical_sha256,
-        )?;
-        if !preview
-            && format != ExportFormat::Pdf
-            && page.pdf_transform.is_none()
-            && page.exif_orientation.is_none_or(|v| v == 1)
-        {
-            let original = verified(
-                read_file(&root.resolve(&page.original_relpath)?, MAX_PAGE_BYTES)?,
-                &page.original_sha256,
-            )?;
-            match image::guess_format(&original).ok() {
-                Some(ImageFormat::Png) => ext = "png",
-                Some(ImageFormat::Jpeg) if format == ExportFormat::Cbz => ext = "jpg",
-                Some(ImageFormat::WebP) if format == ExportFormat::Cbz => ext = "webp",
-                _ => ext = "",
-            }
-            if ext.is_empty() {
-                ext = "png";
-                canonical
-            } else {
-                original
-            }
-        } else {
-            canonical
-        }
+        )?
     } else {
-        if page.rendered_rev.is_none() || page.rendered_rev != page.review_rev {
+        if !page.has_current_review() {
             return Err(ColorizerError::Conflict(format!(
                 "page {} has no current approved render",
                 page.page_id.as_str()
@@ -131,7 +106,7 @@ pub(crate) fn page_buffer(
         }
         read_file(&rendered, MAX_PAGE_BYTES)?
     };
-    if ext == "png" && image::guess_format(&bytes).ok() != Some(ImageFormat::Png) {
+    if image::guess_format(&bytes).ok() != Some(ImageFormat::Png) {
         return Err(invalid("rendered page is not PNG"));
     }
     let image = images::decode(&bytes, MAX_PIXELS)?.image;
@@ -144,7 +119,32 @@ pub(crate) fn page_buffer(
             page.page_id.as_str()
         )));
     }
-    Ok((image, bytes, ext))
+    // A decoder update can change an original's pixels without changing its digest.
+    // Always use the reviewed PNG as the source for re-encoding and package QA.
+    if !preview
+        && is_color_passthrough(page)
+        && format != ExportFormat::Pdf
+        && page.pdf_transform.is_none()
+        && page.exif_orientation.is_none_or(|v| v == 1)
+    {
+        let original = verified(
+            read_file(&root.resolve(&page.original_relpath)?, MAX_PAGE_BYTES)?,
+            &page.original_sha256,
+        )?;
+        let ext = match image::guess_format(&original).ok() {
+            Some(ImageFormat::Png) => Some("png"),
+            Some(ImageFormat::Jpeg) if format == ExportFormat::Cbz => Some("jpg"),
+            Some(ImageFormat::WebP) if format == ExportFormat::Cbz => Some("webp"),
+            _ => None,
+        };
+        if let Some(ext) = ext
+            && (original == bytes
+                || images::same_pixels(&images::decode(&original, MAX_PIXELS)?.image, &image))
+        {
+            return Ok((image, original, ext));
+        }
+    }
+    Ok((image, bytes, "png"))
 }
 
 pub(crate) fn pdf_page_buffer(

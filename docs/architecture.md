@@ -11,8 +11,8 @@ Numera Comic Colorizer Skill splits deterministic image processing for manga, ma
 | `colorizer-io` | `colorizer-ir`, `colorizer-review`, `colorizer-vision` |
 | `colorizer-vision` | `colorizer-ir`, `colorcore-rs` |
 | `colorizer-gpu` | `colorcore-rs` |
-| `colorizer-host` | `colorizer-ir` |
-| `colorizer-review` | `colorizer-ir`, `colorcore-rs`, `colorizer-host` |
+| `colorizer-host` | `colorizer-ir`, `colorizer-vision` |
+| `colorizer-review` | `colorizer-ir`, `colorcore-rs`, `colorizer-host`, `colorizer-vision` |
 | `colorizer-install` | None |
 | `numera-comic-colorizer-cli` | All eight library crates |
 | `xtask` | All eight library crates and the `numera-comic-colorizer-cli` library for the A29 replay |
@@ -22,6 +22,8 @@ Run maintenance commands with `cargo run --locked -p xtask -- <command>`. The wo
 `colorizer-ir` defines shared contracts such as `Project`, `MaskSet`, `RenderJobRequest`, `RenderJobResult`, `QaReport`, and `ReviewLedger`. Keeping `QaReport` there lets the repair planner use it without depending on `colorizer-review`.
 
 `colorcore-rs` defines the `ComputeKernel` trait and CPU reference implementation. `colorizer-gpu` implements that trait with WGSL compute shaders on DX12 or Vulkan. `colorcore-rs` does not depend on `colorizer-gpu`.
+
+The source reader and host exchange share still-image checks in `colorizer-vision`. Composition reads a bounded candidate once and uses the pixels from the same bytes it hashed. If an attempt receipt is present, it must match the active receipt. A projected guide still requires both. Source review and composition also share the native grayscale mask reader.
 
 ## Workspace directory layout
 
@@ -55,7 +57,11 @@ Run maintenance commands with `cargo run --locked -p xtask -- <command>`. The wo
 
 ## Work admission and recovery
 
-For a fresh host submission, `status`, `resume` and `jobs begin-attempt` apply the same checks to the saved request. A locked workspace needs the current palette, style and scene even if a request has no reference attachments. Spatial jobs also verify the mask rasters, labels and region bounds against both region files. Restore a missing input before retrying. An already submitted attempt keeps its identity throughout reconciliation. A late reply cannot reopen a reviewed page.
+The importer and recovery checks allow 128 MiB per original image and 512 MiB per chapter PDF. Canonical PNGs and reference crops can reach 512 MiB because re-encoding 16-bit samples can expand the file. Native mask planes and rendered PNGs use a 256 MiB limit. The verifier checks file size before hashing and caps the stream in case the file grows. Each review comparison must also match the length and hash of the image rebuilt from the approved inputs.
+
+For a fresh host submission, `status`, `resume` and `jobs begin-attempt` apply the same checks to the saved request. A locked workspace needs the current palette, style and scene even if a request has no reference attachments. When a page has masks, both spatial and palette-only jobs check every plane, label count, coverage figure and region bound against the manifest and the two region files. Chapter requests must cover the full source grid before submission, composition and publication. A declared output scale or padding can still change the output size. Each resolved row needs its reviewed RGB. Only spatial jobs send targets. Admission recomputes the prompt and region mappings before spending an attempt. Restore a missing input before retrying. An already submitted attempt keeps its identity throughout reconciliation. A late reply cannot reopen a reviewed page.
+
+An unchanged colored page has no color layer or rendered revision. After `qa verify-review` validates its original-source review, the project records `review_rev: 0` and recovery includes it in `accepted_pages`. Import alone never marks a page accepted. The CLI checks each recorded approval against the on-disk evidence. A missing or stale receipt moves the affected page into `unaccepted_pages` with a reason in `blocked_review_reasons`. It leaves the project and submission queue untouched. `repair reopen` clears this progress marker, and final export still verifies the current QA, review ledger and original bytes. For projects reviewed by older versions, run `qa verify-review` once with the existing valid ledger to record this state without rendering again.
 
 The coordinator issues `parallel/plan.json` and `batch-generation.json` in one transaction. Restoring a previous `parallel/` directory cannot revive old receipts. Merge reconstructs the partition in source order, checks live dependencies, then compares each receipt with its assignment, including any worker ID specified at issue time. A failure leaves `parallel/merged.json` unchanged.
 
@@ -71,9 +77,11 @@ Mask operations additionally track their exact next-revision generated filenames
 
 ## Host render provenance
 
-A `PaletteSheet` provides palette guidance, even when its dimensions happen to equal the source page. It cannot supply a spatial `smooth_field` layer. The compose selector requires a matching spatial artifact role and a full-page job with current source, mask, palette, style, and scene context. `region_flat` remains available without a host image.
+The library checks the persisted `color-bible.json` before publishing named workspace bindings. The caller-supplied palette must match the locked revision and content. Anonymous RGB values can be revalidated directly from reviewed masks. Standalone anchors can use an in-memory palette. An approved named swatch may itself be called `manual-rgb`.
 
-New render evidence records `source_render_job_id` and `source_attempt_id` alongside the candidate path and digest. QA, review, and the publication gate validate that exact job and attempt through `colorizer_host::verify_render_ingestion`. Validation includes the successful transition history, original receipt, attempt capability snapshot, prompt route, candidate bytes, canonical source, and every bound reference. Removing the active candidate pointer is harmless when the matching archived receipt remains; conflicting active and archived receipts fail validation.
+A `PaletteSheet` provides palette guidance, even when its dimensions happen to equal the source page. It cannot supply a spatial `smooth_field` layer. The compose selector requires a matching spatial artifact role and a full-page job with current source, mask, palette, style, and scene context. For a named region, compare its RGB, character, state and swatch with the approved row. A corrected row rules out an older result with a conflicting color. Prefer a fully mapped, verified result over a compatible older result that lacks targets. If verification fails for one result, inspect its peers and then any compatible older result. Keep the verification error if none succeeds. When two results have equal priority, `compose --job` selects the reviewed request for that page without editing the attempt history. `region_flat` remains available without a host image.
+
+New render evidence records `source_render_job_id` and `source_attempt_id` alongside the candidate path and digest. QA, review, and the publication gate validate that exact job and attempt through `colorizer_host::verify_render_ingestion`. Validation includes the successful transition history, original receipt, attempt capability snapshot, prompt route, candidate bytes, canonical source, and every bound reference. Fresh composition needs the active candidate. A projected guide also needs the archived receipt for that attempt. Once a render exists, the matching archive can prove its origin even if the active pointer is gone. When both receipts exist they must agree. Each result must have one original for its expected role. Verification decodes the same bytes it hashed and checks the attempt's transitions before accepting a result. Recovery reuses verified pixels within the current page check and opens a fresh snapshot on the next command.
 
 Legacy schema-1 evidence omits these optional IDs. It remains valid only when persisted receipts identify one unique matching job and attempt. Matching active and archived copies count once; multiple identities require recomposition instead of selecting whichever currently looks valid. Inferred IDs stay in memory and are never added to the legacy evidence, preserving its review-context hash. Optional IDs are omitted when serializing `None`.
 

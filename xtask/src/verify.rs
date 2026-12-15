@@ -419,15 +419,37 @@ fn release_source(workflow: &str) -> Result<()> {
     let (resolve, jobs) = resolve
         .split_once("\n  sign_windows:\n")
         .ok_or("missing Windows signing job")?;
-    let (windows, publish) = jobs
+    let (windows, signed) = jobs
         .split_once("\n  sign_and_publish:\n")
         .ok_or("missing release publication job")?;
+    let (publish, readback) = signed
+        .split_once("\n  verify_publication:\n")
+        .ok_or("missing independent release verification")?;
     let has_line = |job: &str, line: &str| job.lines().any(|actual| actual.trim() == line);
     let has_ref_override = |job: &str| job.lines().any(|actual| actual.trim().starts_with("ref:"));
     let expected_sha = "EXPECTED_SHA: ${{ needs.resolve.outputs.commit_sha }}";
     let fetch = "git fetch --no-tags --force origin \"refs/tags/${TAG}:refs/tags/${TAG}\"";
     let peel = "git rev-parse --verify \"refs/tags/${TAG}^{commit}\"";
     let check_head = "test \"$(git rev-parse HEAD)\" = \"$EXPECTED_SHA\"";
+    if !has_line(readback, "needs: [resolve, sign_and_publish]")
+        || !has_line(readback, expected_sha)
+        || !has_line(readback, "contents: read")
+        || !has_line(readback, "attestations: read")
+        || !has_line(
+            readback,
+            "run: bash .github/scripts/verify-published-release.sh",
+        )
+        || readback.lines().any(|line| {
+            let line = line.trim();
+            line.starts_with("environment:")
+                || line.ends_with(": write")
+                || line.contains("secrets.")
+        })
+    {
+        return Err(
+            "verify public downloads outside the signing environment with read-only access".into(),
+        );
+    }
     if !has_line(trigger, "workflow_dispatch:")
         || has_line(trigger, "push:")
         || !has_line(resolve, fetch)
@@ -463,7 +485,7 @@ fn release_source(workflow: &str) -> Result<()> {
         || !has_line(windows, "needs: resolve")
         || !has_line(windows, "run: ./.github/scripts/windows-authenticode.ps1")
         || !has_line(publish, "needs: [resolve, sign_windows]")
-        || [resolve, windows, publish]
+        || [resolve, windows, publish, readback]
             .into_iter()
             .any(has_ref_override)
         || ![windows, publish].into_iter().all(|job| {
@@ -503,6 +525,18 @@ fn release_verification_rejects_a_branch_checkout_or_missing_tag_recheck() {
     assert!(release_source(&workflow.replace(gitleaks, "# scan check removed")).is_err());
     let ci_fallback = "if [[ \"$CI_RUN\" == null ]]; then";
     assert!(release_source(&workflow.replace(ci_fallback, "if true; then")).is_err());
+    let readback = "run: bash .github/scripts/verify-published-release.sh";
+    assert!(release_source(&workflow.replace(readback, "run: true")).is_err());
+    assert!(
+        release_source(&workflow.replace("attestations: read", "attestations: write")).is_err()
+    );
+    assert!(
+        release_source(&workflow.replace(
+            "  verify_publication:\n",
+            "  verify_publication:\n    environment: numera-signing\n",
+        ))
+        .is_err()
+    );
 }
 
 pub(crate) fn run(root: &Path, json_output: bool) -> Result<()> {

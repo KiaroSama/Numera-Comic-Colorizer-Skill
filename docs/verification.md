@@ -1,5 +1,21 @@
 # Verification
 
+## Dependency refresh after 1.2.3
+
+The 1.2.4 lockfile includes these updates and a separate decoder for JPEGs with split component scans.
+
+| Package | Previous | Updated | Upstream changes |
+| --- | --- | --- | --- |
+| `pdf-writer` | 0.15.0 | 0.16.0 | [Release notes](https://github.com/typst/pdf-writer/releases/tag/v0.16.0). The moved `ChoiceOptions` API is unused here. Its Rust 1.88 minimum is below the pinned toolchain. |
+| `pic-scale` | 0.7.16 | 0.7.17 | [Release notes](https://github.com/awxkee/pic-scale/releases/tag/0.7.17). Used by `hayro` when rasterizing PDFs. |
+| `pxfm` | 0.2.1 | 0.2.2 | [Release notes](https://github.com/awxkee/pxfm/releases/tag/0.2.2). Used by `pic-scale` and the `moxcms` image color conversion path. |
+| `tracing` | 0.1.44 | 0.1.45 | [Release notes](https://github.com/tokio-rs/tracing/releases/tag/tracing-0.1.45). Used by the logging layer. |
+| `jpeg-decoder` | New | 0.3.2 | [Decoder API](https://docs.rs/jpeg-decoder/0.3.2/jpeg_decoder/struct.Decoder.html). Decode affected sequential JPEGs within the input budget. |
+
+On all four native targets, check PDF crop, rotation, physical page size, alpha, 16-bit samples, ICC profiles, source preservation and export quality. Check the normal dependency graphs, `cargo audit --deny warnings`, `cargo deny --locked check` and the dry-run update report. Windows still needs the exact `rars` 0.13.1 constraint described below.
+
+The SARIF uploader is pinned to [CodeQL Action 4.39.7](https://github.com/github/codeql-action/releases/tag/v4.39.7), commit `536ab0cf61cdc964bbc218ac93b5274e7c297b2c`. GitHub's [advisory](https://github.com/github/codeql-action/security/advisories/GHSA-r4rr-x8p7-qv2x) concerns credentials passed to `init`. This repository's tracked workflow uses `upload-sarif`, so the update does not establish that credentials were exposed here. Verify the Semgrep upload and the primary CI matrix on the published commit.
+
 ## Recovery and release checks in 1.2.3
 
 | Scenario | Expected result |
@@ -22,6 +38,32 @@ CI validates the four platform ZIPs and both plugin-only ZIPs. It checks the por
 The Linux x64 job runs both optional CPU timing entry points separately from the workspace suite. The dependency job checks the lockfile and reports available updates. The projection check verifies the upstream `rust-anything 5.2.0` archive digest before running its comparison and gate.
 
 Installer validation reads CommonMark link events using [pulldown-cmark](https://docs.rs/pulldown-cmark/0.13.6/pulldown_cmark/) with default features disabled. Keep positive controls for complete bundles and reject omissions for titled, bracketed, reference-style and percent-encoded paths. Code examples and external URLs do not add local files to the inventory.
+
+## Input checks in 1.2.4
+
+| Exercise | What to verify |
+| --- | --- |
+| Reopen a mixed chapter with an accepted color insert | The insert leaves the queue only after review. Losing the ledger or a current QA receipt blocks that page without spending another attempt. Restore the evidence and recheck it. |
+| Prepare seven direct colors and a named swatch | Verify the region count, RGB, exact bounds and interior pixels against the reviewed labels. Repeat with a palette-only route and check the same colors without targets. Empty mappings or a changed prompt must block fresh admission. |
+| Correct a manual color after an older candidate arrives | Prefer the complete verified result. A corrupt attempt history or candidate archive cannot hide a compatible, verified older result. Without `--job`, report the first verification error if no result passes. With `--job`, a checked candidate must report its own verification error. Restore a complete result and select a legacy job that omits targets and has a malformed archive. Expect `selected job is ineligible` because the complete result takes priority. Verify that the previous render stays intact. |
+| Diagnose a proposal without choosing a job | In a single-job fixture, damage the request, history, active receipt and archived receipt one at a time. Automatic composition must report `VALIDATION` with the job ID and JSON error. Verify both the previous render and the damaged records byte for byte. Restore the original files and compose again. Unrelated filenames must stay out of the diagnostic. |
+| Check the structure of unrecorded requests | Compare the required fields in `schemas/render-job.schema.json` with the CLI reader by omitting one field at a time. Try an empty object, a missing prompt and an array in place of the mask revision. Each parses as JSON and fails request decoding. Preserve the extra files outside the fixture and verify recovery. |
+| Compare the request filename and recorded ID | Change only the ID in the fixture's request. Both status and composition must identify the managed filename ID and withhold the conflicting ID. Restore the file, introduce a stray copy, and confirm the diagnostic discloses neither its name nor its embedded ID. Isolate the copy intact outside the project. Recheck status, composition and the job records. |
+| Resolve two verified candidates on the same page | Require an explicit `compose --mode smooth-field --job <job-id>` choice. Refuse stale, duplicate, lower-priority or unrelated choices. Repeat `--job` for a second page in reverse page order. Check each render against its own choice and confirm all attempt histories are unchanged. |
+| Remove a pending job's prompt | Record a matching cancellation without an image. Refuse an altered event history. Require the original prompt for image ingestion and retry. |
+| Remove a legacy PDF original or replace it with a directory | Both export and package verification must explain how to reimport the PDF. Keep the previous package intact. Restore the exact original and verify both the existing package and a new export. |
+| Replace a reviewed file with an oversized one | Bound the hash input before decoding. Keep the page blocked until its verified bytes are restored. |
+| Try 15 invalid sidecars, then a corrected XML declaration in each folder, CBZ and CBR | The failed import publishes no project. Retry in the same workspace preserves the Unicode title and direction. Changing only the declaration in an exported CBZ must fail package review. |
+| Submit an animation or a multipage scan | The attempt stays open for a valid still image. Replacing stored pixels or changing an attempt receipt blocks composition until the verified original and receipt agree again. |
+| Load the [solid green JPEG](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tree/main/tests/fixtures/rasters) | All 256 pixels stay near RGB (0, 255, 0) in the reference, canonical page and verified host image. The original bytes stay intact. Package QA accepts the JPEG against an independent green PNG, reports lossy delivery and rejects a dark replacement. If an older project's canonical pixels differ, CBZ export must preserve the reviewed pixels and keep the original file intact. |
+| Store a protection plane as RGB, a label map as PNG8 or a guide mask as an animated or sub-byte PNG | Reject the file even when implicit conversion would produce the same mask values. Restoring the original planes restores the operation. |
+| Inspect the offline CI artifact | Each of the 39 rows must match its fixture and explain the outcome. A22 stays pending without a live exchange. A27 can only pass when the evaluator reports physical GPU use for both sample depths. |
+
+The CI summary links every case to the run's complete JSON report. The gate rejects 14 inconsistent reports, including a flipped GPU claim with matching counts and a CPU fallback at just one depth. A live exchange and workstation certification each require separate evidence.
+
+The four native jobs run the metadata suite again through each extracted executable. Check the ZIP's Markdown links, then confirm that the official Claude CLI validates the plugin and marketplace, installs the pair in an isolated profile, lists the installed plugin, discovers both skills and uninstalls the plugin. After publication, the read-only release job repeats the installation from the signed `plugin-portable` download. It compares both Claude manifests with the tagged source first.
+
+After publication, a fresh runner with read-only access downloads all 24 assets and verifies the signed checksums, publisher files and six ZIP signatures against the tagged source. Each ZIP must pass its integrity check and match both its embedded source revision and GitHub workflow attestation. The public provenance record must identify the same version, source commit, CI run and release run.
 
 ## Host packages and dependency checks in 1.2.2
 
@@ -228,13 +270,13 @@ The integrated workspace run on Windows 11 x64 with Rust `1.100.1` (`2026-11-28`
 | `numera-comic-colorizer-cli` | 16/16 | 5 unit tests plus 11 binary integration tests across `import --reading-direction`, durable search and repair round receipts (`references ingest --record-search-round` and `qa repair`/`qa check`), workflow, export quality tiers, resume, A22, A35, A36, and A37 |
 | `xtask` | 6/6 | Separated local-export vs source-bound host-original ingestion checks in `evaluate` (preventing zero-job offline A22 promotion), tag-bound release workflow checks, package version and source-SHA provenance tests, target mapping, and workspace verification |
 
-The current repository has 13 Draft 2020-12 JSON schemas, 15 QA defect codes, 12 host manifests and three marketplace indexes. `xtask verify` checks each index against the workspace version and scans the inventory for forbidden identifiers.
+The current repository has 13 Draft 2020-12 JSON schemas, 15 QA defect codes, 13 host manifests and four marketplace indexes. `xtask verify` checks each index against the workspace version and scans the inventory for forbidden identifiers.
 
 The GPU parity fixture used an 8 KiB tile budget. CPU and GPU preserved protected samples exactly in RGBA8 and RGBA16. Editable samples differed by at most one least-significant bit. See [performance](performance.md) for the separate debug timing run.
 
 ## GitHub Actions CI and security workflows
 
-[The Semgrep workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/semgrep.yml) pins `semgrep/semgrep:1.189.0@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40`. The digest identifies the multi-architecture OCI manifest index published for that tag (verified against Docker Hub on 2026-12-03).
+[The Semgrep workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/semgrep.yml) pins `semgrep/semgrep:1.189.0@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40`. The digest identifies the multi-architecture OCI manifest index published for that tag (verified against Docker Hub on 2026-12-14).
 
 To refresh the pin, query the [Docker Hub tag metadata](https://hub.docker.com/v2/repositories/semgrep/semgrep/tags/1.189.0) for the intended version. Use the top-level index digest, not an individual platform digest. Update the tag and digest together, then confirm that Semgrep CI, including SARIF upload, passes on the updated commit.
 

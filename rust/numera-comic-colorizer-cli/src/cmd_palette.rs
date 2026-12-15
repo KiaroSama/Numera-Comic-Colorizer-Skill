@@ -75,7 +75,10 @@ pub(crate) fn verify_reference_records<'a>(
     for record in records {
         if verified.insert((&record.local_relpath, &record.sha256))
             && (!record.local_relpath.as_str().starts_with("references/")
-                || Sha256Digest::from_file(root.resolve(&record.local_relpath)?)? != record.sha256)
+                || Sha256Digest::from_bounded_file(
+                    root.resolve(&record.local_relpath)?,
+                    Page::MAX_INPUT_BYTES,
+                )? != record.sha256)
         {
             return Err(ColorizerError::DigestMismatch(format!(
                 "reference evidence {}",

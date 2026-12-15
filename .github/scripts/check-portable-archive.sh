@@ -29,6 +29,20 @@ else
     unzip -q "$archive_dir/$archive_name" -d portable
 fi
 cli="./portable/bin/$binary"
+log INFO "Replaying folder, CBZ and CBR metadata recovery and delivery with the extracted CLI."
+(
+    NUMERA_PORTABLE_TEST_CLI="$PWD/portable/bin/$binary"
+    if [[ "$binary" == *.exe ]]; then
+        NUMERA_PORTABLE_TEST_CLI=$(cygpath -w "$NUMERA_PORTABLE_TEST_CLI")
+    fi
+    export NUMERA_PORTABLE_TEST_CLI
+    cd "$GITHUB_WORKSPACE"
+    cargo test --workspace --all-features --locked --target "$MATRIX_TARGET" \
+        --test portable_metadata --color never -- --nocapture
+) 2>&1 | tee metadata-replay.log
+grep -Fq 'Using the extracted portable executable for all chapter operations.' metadata-replay.log
+grep -Fq 'test result: ok. 1 passed' metadata-replay.log
+log INFO "The portable CLI rejected invalid sidecars and an altered delivery. Corrected files passed."
 fixture=./portable/examples/character-correspondence
 log INFO "Installing and removing both skills through every host format."
 for host in agent-plugins agent-bundle claude-code codex cursor antigravity copilot devin hermes kimi kiro muse gemini qwen pi opencode opencode-config skills-only; do
@@ -88,6 +102,18 @@ test -s HostExchange/work/logs/run.jsonl
 log DEBUG "Running legacy import and cast status with the extracted CLI."
 "$cli" --json import ./portable/examples/host-exchange/work/originals/page.png --out Legacy | jq -e '(.pages | length) == 1' >/dev/null
 "$cli" --json cast status --project Legacy/work | jq -e '.status == "legacy" and .packet_sha256 == null' >/dev/null
+log INFO "Checking metadata rejection and retry in the same workspace."
+mkdir Chapter
+cp "$fixture/page.png" Chapter/001.png
+printf '%s' '<?xml version="1.0" encoding="UTF-16"?><ComicInfo><Title>Chapter</Title></ComicInfo>' > Chapter/ComicInfo.xml
+if "$cli" --json import Chapter --out Retry > rejected.json 2> rejected.log; then
+    log ERROR "The CLI accepted a declaration that disagrees with the bytes."
+    exit 1
+fi
+test ! -e Retry/work/project.json
+grep -q 'ComicInfo.xml' rejected.json rejected.log
+printf '%s' '<?xml version="1.0" encoding="UTF-8"?><ComicInfo><Title>第１話 &amp; ★</Title><Manga>YesAndRightToLeft</Manga></ComicInfo>' > Chapter/ComicInfo.xml
+"$cli" --json import Chapter --out Retry | jq -e '.source_spec.chapter_metadata.title == "第１話 & ★" and .reading_direction == "right-to-left"' >/dev/null
 log INFO "Replaying the bundled character correspondence example."
 "$cli" --json import "$fixture/page.png" --out Book | jq -e '(.pages | length) == 1' >/dev/null
 "$cli" masks build --project Book

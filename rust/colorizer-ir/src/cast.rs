@@ -323,7 +323,7 @@ fn verify_asset(
     if !file.metadata()?.is_file() {
         return Err(ColorizerError::InvalidPath(path.to_string()));
     }
-    if Sha256Digest::from_file(file)? != *expected {
+    if Sha256Digest::from_bounded_file(file, crate::Page::MAX_INPUT_BYTES)? != *expected {
         return Err(ColorizerError::DigestMismatch(path.to_string()));
     }
     Ok(())

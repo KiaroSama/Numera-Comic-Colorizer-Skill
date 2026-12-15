@@ -53,7 +53,7 @@ fn bounded(path: &Path, max: u64) -> ColorizerResult<Vec<u8>> {
     Ok(buffer)
 }
 
-fn asset(dir: &Path, input: &FileBinding) -> ColorizerResult<DynamicImage> {
+fn asset_bytes(dir: &Path, input: &FileBinding) -> ColorizerResult<Vec<u8>> {
     let path = dir.join(input.path.as_str()).canonicalize()?;
     if !path.starts_with(dir) {
         return Err(invalid("guide asset escaped the request directory"));
@@ -62,13 +62,25 @@ fn asset(dir: &Path, input: &FileBinding) -> ColorizerResult<DynamicImage> {
     if Sha256Digest::from_bytes(&bytes) != input.sha256 {
         return Err(invalid("guide asset digest mismatch"));
     }
-    let read = || ImageReader::with_format(Cursor::new(&bytes), ImageFormat::Png);
+    Ok(bytes)
+}
+
+fn asset(dir: &Path, input: &FileBinding) -> ColorizerResult<DynamicImage> {
+    let bytes = asset_bytes(dir, input)?;
+    let read = || {
+        let mut reader = ImageReader::with_format(Cursor::new(&bytes), ImageFormat::Png);
+        let mut limits = image::Limits::default();
+        limits.max_alloc = Some(384 << 20);
+        reader.limits(limits);
+        reader
+    };
     let (w, h) = read()
         .into_dimensions()
         .map_err(|e| invalid(e.to_string()))?;
     if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 32 << 20 {
         return Err(invalid("guide image exceeds the pixel budget"));
     }
+    colorizer_vision::still::inspect_still(&bytes, ImageFormat::Png)?;
     let mut reader = read();
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(w);
@@ -78,16 +90,7 @@ fn asset(dir: &Path, input: &FileBinding) -> ColorizerResult<DynamicImage> {
     reader.decode().map_err(|e| invalid(e.to_string()))
 }
 fn mask(dir: &Path, binding: &FileBinding, dims: (u32, u32)) -> ColorizerResult<Vec<u8>> {
-    match asset(dir, binding)? {
-        DynamicImage::ImageLuma8(g)
-            if g.dimensions() == dims && g.as_raw().iter().all(|v| matches!(v, 0 | 255)) =>
-        {
-            Ok(g.into_raw())
-        }
-        _ => Err(invalid(
-            "guide mask must be a destination-sized or donor-sized grayscale 8-bit PNG",
-        )),
-    }
+    Ok(colorizer_vision::decode_guide_mask(&asset_bytes(dir, binding)?, dims)?.into_raw())
 }
 fn encode(image: &DynamicImage) -> ColorizerResult<Vec<u8>> {
     let mut b = Cursor::new(Vec::new());

@@ -100,7 +100,7 @@ fn prepare_locked(
     let mut missing = Vec::new();
     for page in pages {
         let (references, mut region_mappings) =
-            input_bindings(root, color_bible, page, &mut evidence)?;
+            input_bindings(root, project, color_bible, page, &mut evidence)?;
         if let Some(cast) = &approved_cast {
             validate_mapping_appearances(cast, &region_mappings)?;
         }
@@ -110,7 +110,10 @@ fn prepare_locked(
                 mapping.target = None;
             }
         }
-        if Sha256Digest::from_file(root.resolve(&page.canonical_relpath)?)? != page.canonical_sha256
+        if Sha256Digest::from_bounded_file(
+            root.resolve(&page.canonical_relpath)?,
+            Page::MAX_INPUT_BYTES,
+        )? != page.canonical_sha256
         {
             return Err(ColorizerError::DigestMismatch("canonical source".into()));
         }
@@ -170,6 +173,19 @@ fn prepare_locked(
             }
         }
         prepared.push((job, route, request, prompt));
+    }
+
+    // A standalone caller may have only an in-memory palette. For a named page
+    // binding, begin_attempt must be able to look up the same approved swatch.
+    if evidence.needs_palette || approved_cast.is_some() {
+        let stored = optional_json::<ColorBible>(&path(root, "color-bible.json")?)?
+            .ok_or_else(|| ColorizerError::MissingArtifact("current locked palette".into()))?;
+        stored.validate_locked_revision(project.color_bible_rev)?;
+        if stored.content_sha256 != color_bible.content_sha256 {
+            return Err(ColorizerError::Conflict(
+                "supplied palette differs from the current locked palette".into(),
+            ));
+        }
     }
 
     let publish = || {

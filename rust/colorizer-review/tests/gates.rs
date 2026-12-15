@@ -666,6 +666,42 @@ fn comparison_pack_requires_full_page_even_without_flags() {
 }
 
 #[test]
+fn recovery_bounds_review_images_and_clears_blockers_after_restoration() {
+    let mut f = Fixture::new();
+    f.pack();
+    let approved = ledger(vec![f.entry(ReviewMode::SequentialRolePass, None).unwrap()]);
+    record_review(&f.root, &approved).unwrap();
+    f.project.pages[0].review_rev = Some(1);
+    let image = f.root.path().join("review/p1/comparison.png");
+    let original = fs::read(&image).unwrap();
+    let lock = f.root.lock().unwrap();
+    let blockers = || colorizer_review::review_blockers_with_lock(&f.project, &f.root, &lock);
+    let receipt = || colorizer_review::review_receipt_with_lock(&f.project, &f.root, &lock);
+    assert!(blockers().unwrap().is_empty());
+
+    fs::write(&image, [original.as_slice(), &[0]].concat()).unwrap();
+    assert!(matches!(
+        receipt(),
+        Err(colorizer_ir::ColorizerError::BudgetExhausted(_))
+    ));
+    let blocked = blockers().unwrap();
+    assert_eq!(blocked.len(), 1);
+    assert!(blocked[&f.id].contains("comparison.png"));
+    assert!(blocked[&f.id].contains("qa verify-review"));
+
+    fs::write(&image, original).unwrap();
+    for path in ["source/p1.png", "rendered/p1.png", "masks/p.png"] {
+        let file = f.root.path().join(path);
+        let bytes = fs::read(&file).unwrap();
+        fs::write(&file, b"damaged").unwrap();
+        assert!(blockers().unwrap().contains_key(&f.id));
+        fs::write(file, bytes).unwrap();
+        assert!(blockers().unwrap().is_empty());
+    }
+    assert_eq!(receipt().unwrap().entries, approved.entries);
+}
+
+#[test]
 fn rejects_duplicate_unknown_and_repair_role_review_entries() {
     let f = Fixture::new();
     f.pack();

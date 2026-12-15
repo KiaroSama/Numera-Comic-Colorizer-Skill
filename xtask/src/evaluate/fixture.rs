@@ -134,7 +134,7 @@ pub(super) fn review_edited_page(
             .find(|row| {
                 row.page_id == page.page_id
                     && row.item_id == "full_page"
-                    && Some(row.artifact_rev) == page.rendered_rev
+                    && Some(row.artifact_rev) == page.review_artifact_revision()
             })
             .map(|row| row.artifact_rev);
     }

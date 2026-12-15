@@ -22,6 +22,9 @@ pub fn extract_reference_crop(
         .write_to(&mut bytes, ImageFormat::Png)
         .map_err(|e| ColorizerError::Validation(e.to_string()))?;
     let payload = bytes.into_inner();
+    if payload.len() as u64 > colorizer_ir::Page::MAX_INPUT_BYTES {
+        return Err(ColorizerError::BudgetExhausted("reference PNG size".into()));
+    }
     std::fs::write(out_path, &payload)?;
     Ok(Sha256Digest::from_bytes(&payload))
 }

@@ -388,7 +388,7 @@ checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
 name = "colorcore-rs"
-version = "1.2.3"
+version = "1.2.4"
 dependencies = [
  "proptest",
  "thiserror",
@@ -396,7 +396,7 @@ dependencies = [
 
 [[package]]
 name = "colorizer-gpu"
-version = "1.2.3"
+version = "1.2.4"
 dependencies = [
  "bytemuck",
  "colorcore-rs",
@@ -407,9 +407,10 @@ dependencies = [
 
 [[package]]
 name = "colorizer-host"
-version = "1.2.3"
+version = "1.2.4"
 dependencies = [
  "colorizer-ir",
+ "colorizer-vision",
  "image",
  "serde",
  "serde_json",
@@ -418,7 +419,7 @@ dependencies = [
 
 [[package]]
 name = "colorizer-install"
-version = "1.2.3"
+version = "1.2.4"
 dependencies = [
  "percent-encoding",
  "pulldown-cmark",
@@ -433,7 +434,7 @@ dependencies = [
 
 [[package]]
 name = "colorizer-io"
-version = "1.2.3"
+version = "1.2.4"
 dependencies = [
  "colorizer-ir",
  "colorizer-review",
@@ -454,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "colorizer-ir"
-version = "1.2.3"
+version = "1.2.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -466,28 +467,32 @@ dependencies = [
 
 [[package]]
 name = "colorizer-review"
-version = "1.2.3"
+version = "1.2.4"
 dependencies = [
  "colorcore-rs",
  "colorizer-host",
  "colorizer-ir",
+ "colorizer-vision",
  "image",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "time",
 ]
 
 [[package]]
 name = "colorizer-vision"
-version = "1.2.3"
+version = "1.2.4"
 dependencies = [
  "colorcore-rs",
  "colorizer-ir",
  "image",
  "imageproc",
+ "jpeg-decoder",
  "serde",
  "serde_json",
+ "tiff",
 ]
 
 [[package]]
@@ -1073,6 +1078,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "jpeg-decoder"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1421,7 +1432,7 @@ dependencies = [
 
 [[package]]
 name = "numera-comic-colorizer-cli"
-version = "1.2.3"
+version = "1.2.4"
 dependencies = [
  "clap",
  "colorcore-rs",
@@ -1437,6 +1448,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "time",
+ "zip",
 ]
 
 [[package]]
@@ -1552,9 +1564,9 @@ checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
 name = "pdf-writer"
-version = "0.15.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f5e456864a7a304047bff84977dc6fb162bd956475d40ba50b2dcecaada7f753"
+checksum = "4ebae694e2aa3805ba367e04697e9b41ebe8954ef86ae32b69534f4829899f3d"
 dependencies = [
  "bitflags",
  "itoa",
@@ -1625,9 +1637,9 @@ dependencies = [
 
 [[package]]
 name = "pic-scale"
-version = "0.7.16"
+version = "0.7.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6be16df0714c597074c31b3af11047bda1e9ec51a561af389317e05f3f79dd16"
+checksum = "45a58f792f64a1f3689df418e5dd22b6b0b6b9a9eaa054ec2781e529fcbb1fc3"
 dependencies = [
  "num-traits",
  "pxfm",
@@ -1751,9 +1763,9 @@ dependencies = [
 
 [[package]]
 name = "pxfm"
-version = "0.2.1"
+version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5688da11ccf90d77535f99e6ea6db13c1c8930cfd0f48a28e00127750724006d"
+checksum = "9d5207175643fe365c695fd1305b42d6092df342c55a9e9468fed7f65b6ad54f"
 
 [[package]]
 name = "quick-error"
@@ -2331,9 +2343,9 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tracing"
-version = "0.1.44"
+version = "0.1.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
+checksum = "9261c4c33832b1ab2d4467efefbcb48b616461db0bc85dbbb398ef8058d71e77"
 dependencies = [
  "pin-project-lite",
  "tracing-attributes",
@@ -2860,7 +2872,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "1.2.3"
+version = "1.2.4"
 dependencies = [
  "clap",
  "colorcore-rs",

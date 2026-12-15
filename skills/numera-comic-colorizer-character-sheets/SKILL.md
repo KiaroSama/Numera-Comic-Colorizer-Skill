@@ -3,13 +3,15 @@ name: numera-comic-colorizer-character-sheets
 description: Use when a comic chapter needs six-view character sheets, colors for a specific era or costume, matching to supplied character images, or human approval of cast references before coloring.
 license: GPL-3.0-or-later
 metadata:
-  version: "1.2.3"
+  version: "1.2.4"
 compatibility: Requires the portable numera-comic-colorizer binary on Windows or Linux (x64 or arm64). An artist, supplied artwork, or a host image tool can provide the views.
 ---
 
 # Character sheets for comic colorization
 
 Prepare one physical color PNG for each appearance in the chapter. Show the complete set of registered sheets to the human and wait for their explicit acceptance before coloring any page.
+
+Use the approved character and state IDs for a named region even when someone entered its color by hand. Check its swatch and RGB against the locked palette. Leave an anonymous direct color unassigned. The host marker `manual-rgb` cannot establish a character, a sheet or a reference crop.
 
 After approval, return the registered sheet IDs and the accepted packet digest to [the chapter skill](../numera-comic-colorizer/SKILL.md). If the host adds a plugin prefix, use its registered name for `numera-comic-colorizer`. Compare `metadata.version` in both loaded `SKILL.md` files with `numera-comic-colorizer --version`. If the host still shows an older copy after an update, start a new session and check again. Hand off the chapter once all three versions match and the approved packet still covers the selected pages.
 
@@ -22,6 +24,8 @@ Start with authorized, era-matched artwork supplied by the user. Check the chapt
 Give `cast scope` a roster with `schema_version: 1` and an `appearances` array of `{character_id, state_id}` entries. Use an empty array only after inspecting a chapter with no visible cast. That roster still needs a human decision.
 
 ## Reuse the angles you have
+
+Use one still image per reference. Supply the original JPEG even if it stores components in separate scans. If an older import changed a known color, reimport from the original and check its colors, file hash and view rectangles before planning the sheet.
 
 For `cast plan`, write a JSON manifest with `schema_version: 1`, `character_id`, `state_id` and `sources`. For each original source, record `path`, the file's `sha256`, a verifiable `locator` (edition and physical page or original URL), `rights_basis`, `rights` and `views`. Use `user_authorized`, `original_creation`, `licensed` or `public_domain` as the rights basis and record the actual permission or license in `rights`. Each `views` entry has a `view` name and a measured `rect` containing integer pixel `[x, y, width, height]` from the upper left after image orientation. Measure only angles the source actually shows.
 

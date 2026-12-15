@@ -6,7 +6,7 @@ use crate::{
     store::*,
 };
 use colorizer_ir::*;
-use image::{GenericImageView, ImageReader, Limits};
+use image::{DynamicImage, GenericImageView, ImageReader, Limits};
 use std::{fs, io::Cursor, path::PathBuf};
 
 pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResult<IngestOutcome> {
@@ -25,6 +25,9 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
         return Ok(quarantine("result does not match the active attempt"));
     };
     let attempt = &history[last];
+    if let Err(error) = validate_intent(attempt) {
+        return Ok(quarantine(&error.to_string()));
+    }
     // A pending or partial submission cannot have supplied the approved render.
     let finalized = attempt.state == JobState::Accepted
         || !attempt.state.awaits_host_result()
@@ -75,15 +78,16 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
         }
         return Ok(IngestOutcome::StateUpdated);
     }
+    // Status receipts can settle the attempt even if the saved prompt is missing.
+    if let Err(error) = validate_attempt_route(root, &job, &attempt.capabilities) {
+        return Ok(quarantine(&error.to_string()));
+    }
     if attempt.state == JobState::Prepared {
         return Ok(quarantine("attempt cannot receive an artifact"));
     }
-    let Some(primary) = result
-        .artifacts
-        .iter()
-        .find(|a| a.role == job.expected_role)
-    else {
-        return Ok(quarantine("original of expected role is missing"));
+    let primary = match result.expected_original(job.expected_role) {
+        Ok(original) => original,
+        Err(error) => return Ok(quarantine(&error.to_string())),
     };
     let mut verified = None;
     for artifact in &result.artifacts {
@@ -93,7 +97,12 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
             transform,
             result.declared_transform.is_some(),
         ) {
-            Ok((checked, digest, bytes)) => {
+            Ok(VerifiedArtifact {
+                artifact: checked,
+                digest,
+                bytes,
+                ..
+            }) => {
                 let origin = match crate::guide::origin(root, &checked, &digest, &job, transform) {
                     Ok(proof) => proof,
                     Err(error) => return Ok(quarantine(&error.to_string())),
@@ -134,21 +143,29 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
             archive_candidate(root, active)?;
         }
     }
-    let candidate = if let Some(prior) = prior {
-        if prior.render_job_id != job.render_job_id
-            || prior.attempt_id != attempt.attempt_id
-            || prior.guide_provenance != guide_provenance
-            || prior.sha256 != digest
-            || prior.declared_transform != result.declared_transform
-        {
+    let ext = artifact
+        .format
+        .as_deref()
+        .ok_or_else(|| ColorizerError::Validation("missing decoded image format".into()))?;
+    artifact.relpath = RelativeWorkPath::new(format!("candidates/{digest}.{ext}"))?;
+    let candidate = ValidatedCandidate {
+        guide_provenance,
+        render_job_id: job.render_job_id.clone(),
+        attempt_id: attempt.attempt_id.clone(),
+        artifact,
+        sha256: digest,
+        declared_transform: result.declared_transform.clone(),
+    };
+    let stored = root.resolve(&candidate.artifact.relpath)?;
+    if let Some(prior) = prior {
+        if prior != candidate {
             return Ok(quarantine(
                 "candidate conflicts with the verified original for this attempt",
             ));
         }
-        if Sha256Digest::from_file(root.resolve(&prior.artifact.relpath)?)? != digest {
+        if Sha256Digest::from_bounded_file(stored, ResultArtifact::MAX_BYTES)? != candidate.sha256 {
             return Err(ColorizerError::DigestMismatch("stored candidate".into()));
         }
-        prior
     } else {
         if finalized
             || matches!(
@@ -160,21 +177,8 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
                 "validated candidate receipt".into(),
             ));
         }
-        let ext = artifact
-            .format
-            .as_deref()
-            .ok_or_else(|| ColorizerError::Validation("missing decoded image format".into()))?;
-        artifact.relpath = RelativeWorkPath::new(format!("candidates/{digest}.{ext}"))?;
-        write_bytes(&root.resolve(&artifact.relpath)?, &bytes, false)?;
-        ValidatedCandidate {
-            guide_provenance,
-            render_job_id: job.render_job_id.clone(),
-            attempt_id: attempt.attempt_id.clone(),
-            artifact,
-            sha256: digest,
-            declared_transform: result.declared_transform.clone(),
-        }
-    };
+        write_bytes(&stored, &bytes, false)?;
+    }
     write_json(&attempt_path, &candidate, false)?;
     let attempt = &mut history[last];
     if attempt
@@ -246,6 +250,15 @@ pub fn load_eligible_candidate(
     root: &WorkRoot,
     render_job_id: &str,
 ) -> ColorizerResult<Option<ValidatedCandidate>> {
+    Ok(load_eligible_image(root, render_job_id)?.map(|(candidate, _)| candidate))
+}
+
+/// Decode the exact original whose bytes and receipts were verified for this attempt.
+/// Hold the workspace lock while selecting and composing a candidate.
+pub fn load_eligible_image(
+    root: &WorkRoot,
+    render_job_id: &str,
+) -> ColorizerResult<Option<(ValidatedCandidate, DynamicImage)>> {
     let job = read_request(root, render_job_id)?;
     let candidate: Option<ValidatedCandidate> =
         optional_json(&candidate_path(root, render_job_id)?)?;
@@ -254,34 +267,29 @@ pub fn load_eligible_candidate(
     };
     validate_job_references(root, &job)?;
     let history = read_history(root, &job)?;
+    let Some(attempt) = history.last() else {
+        return Ok(None);
+    };
     if candidate.render_job_id != render_job_id
-        || history
-            .last()
-            .is_none_or(|a| a.attempt_id != candidate.attempt_id || a.state != JobState::Validated)
+        || attempt.attempt_id != candidate.attempt_id
+        || attempt.state != JobState::Validated
     {
         return Ok(None);
     }
-    let transform = effective_transform(&job, candidate.declared_transform.as_ref())?;
+    validate_successful_attempt(root, &job, attempt)?;
     let archive_path = attempt_candidate_path(root, render_job_id, &candidate.attempt_id)?;
-    let archived: Option<ValidatedCandidate> = match optional_json(&archive_path) {
-        Ok(value) => value,
-        Err(error) if candidate.guide_provenance.is_some() => return Err(error),
-        // Ordinary active candidates do not require a separate historical guide artifact.
-        Err(_) => None,
-    };
-    if (candidate.guide_provenance.is_some()
-        || archived
-            .as_ref()
-            .is_some_and(|p| p.guide_provenance.is_some()))
-        && archived.as_ref() != Some(&candidate)
+    let archived: Option<ValidatedCandidate> = optional_json(&archive_path)?;
+    if archived.as_ref().is_some_and(|saved| saved != &candidate)
+        || candidate.guide_provenance.is_some() && archived.is_none()
     {
         return Err(ColorizerError::Conflict(
-            "projected guide attempt receipts disagree".into(),
+            "host candidate receipts disagree".into(),
         ));
     }
-    crate::guide::verify_stored(root, &candidate, &candidate.sha256, &job, transform)?;
-    Ok(Some(candidate))
+    let image = verified_pixels(root, &job, &candidate)?;
+    Ok(Some((candidate, image)))
 }
+
 /// Verify the successful original used by a current render against its attempt's capabilities.
 /// Hold the workspace lock.
 pub fn verify_render_ingestion(
@@ -299,44 +307,7 @@ pub fn verify_render_ingestion(
     let attempt = history
         .last()
         .ok_or_else(|| ColorizerError::MissingArtifact("host attempt".into()))?;
-    let mut state = JobState::AwaitingHostRender;
-    let mut succeeded = false;
-    if attempt.events.first().is_none_or(|e| e.state != state) {
-        return Err(ColorizerError::Conflict(
-            "host attempt intent mismatch".into(),
-        ));
-    }
-    for event in &attempt.events[1..] {
-        if event.kind != AttemptEventKind::Transition {
-            return Err(ColorizerError::Conflict(
-                "unexpected host attempt event".into(),
-            ));
-        }
-        state.validate_transition(event.state)?;
-        state = event.state;
-        // Ingestion enters Validated only on a successful result, never on Partial.
-        succeeded |= state == JobState::Validated;
-    }
-    if !succeeded
-        || !matches!(
-            state,
-            JobState::Validated
-                | JobState::Composed
-                | JobState::ReviewRequired
-                | JobState::Accepted
-        )
-    {
-        return Err(ColorizerError::Conflict(
-            "no successful host attempt".into(),
-        ));
-    }
-    let caps = &attempt.capabilities;
-    if caps.original_retrieval != CapabilitySupport::Supported {
-        return Err(ColorizerError::Validation(
-            "host original retrieval not supported".into(),
-        ));
-    }
-    validate_attempt_route(root, job, caps)?;
+    validate_successful_attempt(root, job, attempt)?;
     let active: Option<ValidatedCandidate> = optional_json(&candidate_path(root, job_id)?)?;
     let archived: Option<ValidatedCandidate> =
         optional_json(&attempt_candidate_path(root, job_id, &attempt.attempt_id)?)?;
@@ -349,19 +320,94 @@ pub fn verify_render_ingestion(
             "host candidate receipts disagree".into(),
         ));
     }
+    if archived.is_none()
+        && active
+            .as_ref()
+            .is_some_and(|a| a.guide_provenance.is_some())
+    {
+        return Err(ColorizerError::MissingArtifact(
+            "projected guide attempt receipt".into(),
+        ));
+    }
     let candidate = active.or(archived).ok_or_else(|| {
         ColorizerError::MissingArtifact("successful host original receipt".into())
     })?;
+    if candidate.attempt_id != attempt.attempt_id {
+        return Err(ColorizerError::DigestMismatch(
+            "validated host original receipt".into(),
+        ));
+    }
+    verified_pixels(root, job, &candidate)?;
+    Ok(candidate)
+}
+
+fn validate_successful_attempt(
+    root: &WorkRoot,
+    job: &RenderJobRequest,
+    attempt: &RenderAttempt,
+) -> ColorizerResult<()> {
+    validate_intent(attempt)?;
+    if !matches!(
+        attempt.state,
+        JobState::Validated | JobState::Composed | JobState::ReviewRequired | JobState::Accepted
+    ) {
+        return Err(ColorizerError::Conflict(
+            "no successful host attempt".into(),
+        ));
+    }
+    validate_attempt_route(root, job, &attempt.capabilities)
+}
+
+// An event sequence starting at the submission intent can only reach the
+// successful states above by passing through ArtifactReceived and Validated.
+fn validate_intent(attempt: &RenderAttempt) -> ColorizerResult<()> {
+    let mut state = JobState::AwaitingHostRender;
+    if attempt
+        .events
+        .first()
+        .is_none_or(|e| e.state != state || e.recorded_utc != attempt.created_utc)
+    {
+        return Err(ColorizerError::Conflict(
+            "host attempt intent mismatch".into(),
+        ));
+    }
+    for event in &attempt.events[1..] {
+        if event.kind != AttemptEventKind::Transition {
+            return Err(ColorizerError::Conflict(
+                "unexpected host attempt event".into(),
+            ));
+        }
+        state.validate_transition(event.state)?;
+        state = event.state;
+    }
+    let caps = &attempt.capabilities;
+    if caps.original_retrieval != CapabilitySupport::Supported {
+        return Err(ColorizerError::Validation(
+            "host original retrieval not supported".into(),
+        ));
+    }
+    caps.validate()
+}
+
+fn verified_pixels(
+    root: &WorkRoot,
+    job: &RenderJobRequest,
+    candidate: &ValidatedCandidate,
+) -> ColorizerResult<DynamicImage> {
     let transform = effective_transform(job, candidate.declared_transform.as_ref())?;
-    let (artifact, digest, _) = verify_artifact(
+    let VerifiedArtifact {
+        artifact,
+        digest,
+        image,
+        ..
+    } = verify_artifact(
         root,
         &candidate.artifact,
         transform,
         candidate.declared_transform.is_some(),
     )?;
-    crate::guide::verify_stored(root, &candidate, &digest, job, transform)?;
-    if &candidate.render_job_id != job_id
-        || candidate.attempt_id != attempt.attempt_id
+    crate::guide::verify_stored(root, candidate, &digest, job, transform)?;
+    if candidate.render_job_id != job.render_job_id
         || candidate.artifact.role != job.expected_role
         || candidate.artifact != artifact
         || candidate.sha256 != digest
@@ -374,7 +420,7 @@ pub fn verify_render_ingestion(
             "validated host original receipt".into(),
         ));
     }
-    Ok(candidate)
+    Ok(image)
 }
 
 fn quarantine(reason: &str) -> IngestOutcome {
@@ -399,18 +445,25 @@ fn effective_transform<'a>(
     Ok(transform)
 }
 
+struct VerifiedArtifact {
+    artifact: ResultArtifact,
+    digest: Sha256Digest,
+    bytes: Vec<u8>,
+    image: DynamicImage,
+}
+
 fn verify_artifact(
     root: &WorkRoot,
     artifact: &ResultArtifact,
     transform: &CoordinateTransform,
     has_declared_transform: bool,
-) -> ColorizerResult<(ResultArtifact, Sha256Digest, Vec<u8>)> {
+) -> ColorizerResult<VerifiedArtifact> {
     if !artifact.is_original {
         return Err(ColorizerError::Validation(
             "preview and thumbnail artifacts are not allowed".into(),
         ));
     }
-    let bytes = read_bounded(&root.resolve(&artifact.relpath)?, 128 * 1024 * 1024)?;
+    let bytes = read_bounded(&root.resolve(&artifact.relpath)?, ResultArtifact::MAX_BYTES)?;
     let mut reader = ImageReader::new(Cursor::new(&bytes)).with_guessed_format()?;
     let format = reader
         .format()
@@ -434,8 +487,12 @@ fn verify_artifact(
             "image dimensions do not match the declared transform".into(),
         ));
     }
+    colorizer_vision::still::inspect_still(&bytes, format)?;
     reader.limits(limits);
-    let image = reader.decode().map_err(image_error)?;
+    let image = match colorizer_vision::still::split_jpeg_pixels(&bytes, format, (w, h))? {
+        Some(pixels) => pixels,
+        None => reader.decode().map_err(image_error)?,
+    };
     if image.dimensions() != (w, h)
         || artifact.role == ArtifactRole::ColorLayer && !image.color().has_alpha()
     {
@@ -463,7 +520,12 @@ fn verify_artifact(
     artifact.width = Some(w);
     artifact.height = Some(h);
     artifact.format = format.extensions_str().first().map(|s| (*s).into());
-    Ok((artifact, digest, bytes))
+    Ok(VerifiedArtifact {
+        artifact,
+        digest,
+        bytes,
+        image,
+    })
 }
 fn image_error(error: image::ImageError) -> ColorizerError {
     ColorizerError::Validation(format!("invalid original image: {error}"))

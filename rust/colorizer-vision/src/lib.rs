@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod artwork;
-pub use artwork::{ReviewedArtworkInput, decode_gray_plane};
+pub use artwork::{ReviewedArtworkInput, decode_gray_plane, decode_guide_mask};
 pub mod classify;
 pub mod correspondence;
 pub mod crops;
@@ -12,6 +12,7 @@ pub mod flatting;
 pub mod masks;
 pub mod references;
 pub mod regions;
+pub mod still;
 
 pub use {
     classify::*,

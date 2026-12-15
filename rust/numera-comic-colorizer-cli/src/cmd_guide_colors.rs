@@ -216,6 +216,7 @@ fn read_projection(
         let n = u64::from(page.width) * u64::from(page.height);
         let limit = n * (u64::from(color.bytes_per_pixel()) + 1) + 1024 * 1024;
         let bytes = verified_bytes(&root.resolve(relative)?, hash, limit, "projected guide PNG")?;
+        colorizer_vision::still::inspect_still(&bytes, image::ImageFormat::Png)?;
         let mut reader =
             image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
         let mut limits = image::Limits::default();
@@ -241,19 +242,13 @@ fn read_projection(
         png(&receipt.candidate_relpath, &receipt.candidate_sha256, color)?,
         page.bit_depth,
     )?;
-    let support = png(
-        &receipt.support_relpath,
+    let support = verified_bytes(
+        &root.resolve(&receipt.support_relpath)?,
         &receipt.support_sha256,
-        ColorType::L8,
-    )?
-    .into_luma8();
-    if support
-        .as_raw()
-        .iter()
-        .any(|&value| value != 0 && value != 255)
-    {
-        return Err(invalid("projected guide support must be binary"));
-    }
+        (u64::from(page.width) * u64::from(page.height) * 2 + 1024 * 1024).min(128 << 20),
+        "projected guide support",
+    )?;
+    let support = colorizer_vision::decode_guide_mask(&support, (page.width, page.height))?;
     Ok((
         receipt,
         Guide {

@@ -300,6 +300,13 @@ pub struct RenderJobRequest {
     pub attempt_budget: u32,
 }
 impl RenderJobRequest {
+    /// A scaled or padded output can still represent the entire source page.
+    pub fn covers_page(&self, page: &crate::Page) -> bool {
+        self.page_id == page.page_id
+            && self.source_dims == [page.width, page.height]
+            && self.crop_rect == [0, 0, page.width, page.height]
+    }
+
     pub fn managed_request_digest(&self) -> ColorizerResult<Option<Sha256Digest>> {
         if self.cast_approval_sha256.is_none() {
             return Ok(None);
@@ -499,6 +506,10 @@ pub struct ResultArtifact {
     pub format: Option<String>,
     pub is_original: bool,
 }
+impl ResultArtifact {
+    /// Maximum encoded size accepted by the host exchange, including receipt checks.
+    pub const MAX_BYTES: u64 = 128 << 20;
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RenderJobResult {
     pub schema_version: u32,
@@ -517,6 +528,23 @@ pub struct RenderJobResult {
     pub warnings: Vec<String>,
 }
 impl RenderJobResult {
+    /// Select the only original for the requested role, independent of list order.
+    pub fn expected_original(&self, role: ArtifactRole) -> ColorizerResult<&ResultArtifact> {
+        let mut matching = self
+            .artifacts
+            .iter()
+            .filter(|a| a.role == role && a.is_original);
+        let original = matching
+            .next()
+            .ok_or_else(|| ColorizerError::MissingArtifact("original of expected role".into()))?;
+        if matching.next().is_some() {
+            return Err(ColorizerError::Conflict(
+                "multiple originals for the expected role".into(),
+            ));
+        }
+        Ok(original)
+    }
+
     pub fn validate_binding(
         &self,
         request: &RenderJobRequest,
@@ -540,14 +568,8 @@ impl RenderJobResult {
             ResultOutcome::OutcomeUnknown => JobState::OutcomeUnknown,
             ResultOutcome::Succeeded | ResultOutcome::Partial => JobState::ArtifactReceived,
         };
-        let usable = self
-            .artifacts
-            .iter()
-            .any(|a| a.role == request.expected_role && a.is_original);
-        if next == JobState::ArtifactReceived && !usable {
-            return Err(ColorizerError::MissingArtifact(
-                "original of expected role".into(),
-            ));
+        if next == JobState::ArtifactReceived {
+            self.expected_original(request.expected_role)?;
         }
         attempt.state.validate_transition(next)?;
         Ok(next)

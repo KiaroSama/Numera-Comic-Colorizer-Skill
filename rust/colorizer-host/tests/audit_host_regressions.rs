@@ -97,7 +97,11 @@ impl Exchange {
         self
     }
 
-    fn with_reference(mut self) -> Self {
+    fn with_reference(self) -> Self {
+        self.with_named_reference("cloth")
+    }
+
+    fn with_named_reference(mut self, key: &str) -> Self {
         let reference = RelativeWorkPath::new("references/approved.png").unwrap();
         fs::copy(
             self.root
@@ -140,10 +144,10 @@ impl Exchange {
             aliases: vec![],
             distinguishing_features: vec![],
             swatches: [(
-                "cloth".into(),
+                key.into(),
                 ColorSwatch {
                     materials: vec![],
-                    key: "cloth".into(),
+                    key: key.into(),
                     srgb: [220, 150, 105],
                     linear_rgb: [0.1; 3],
                     oklab: [0.1; 3],
@@ -158,7 +162,7 @@ impl Exchange {
                 target_region_id: RegionId::new("cloth").unwrap(),
                 reference_id: "approved-cover".into(),
                 reference_crop: [0, 0, 4, 4],
-                swatch_key: "cloth".into(),
+                swatch_key: key.into(),
                 confidence: 1.0,
                 verified: true,
             }],
@@ -210,6 +214,17 @@ fn candidate(outcome: IngestOutcome) -> ValidatedCandidate {
         panic!("expected candidate, got {outcome:?}");
     };
     candidate
+}
+
+#[test]
+fn a_named_standalone_swatch_can_share_the_manual_rgb_spelling() {
+    let exchange = Exchange::new().with_named_reference("manual-rgb");
+    let mapping = &exchange.job.region_mappings[0];
+    assert_eq!(mapping.swatch_key, "manual-rgb");
+    assert_eq!(mapping.character_id.as_deref(), Some("hero"));
+    assert_eq!(mapping.state_id.as_deref(), Some("default"));
+    assert!(mapping.target.is_none());
+    assert_eq!(exchange.history(), vec![exchange.first.clone()]);
 }
 
 #[test]
@@ -555,121 +570,8 @@ fn ingest_checks_canonical_bytes_without_replacing_candidate_or_receipts() {
     assert_eq!(ex.history(), before);
 }
 
-#[test]
-fn later_host_intents_do_not_invalidate_a_reviewed_original() {
-    for same_page in [true, false] {
-        let ex = if same_page {
-            Exchange::new()
-        } else {
-            Exchange::new().with_second_page()
-        };
-        let original = candidate(ex.ingest(&ex.result));
-        let mut project = ex.project();
-        let mut tool_b = ex.first.capabilities.clone();
-        tool_b.tool_identity = "tool B".into();
-        tool_b.native_mask = CapabilitySupport::Supported;
-        let target = &project.pages[if same_page { 0 } else { 1 }].page_id;
-        let later_job = prepare_jobs(
-            &project,
-            &ex.root,
-            &tool_b,
-            &read(ex.temp.path(), "palette.json"),
-            &read(ex.temp.path(), "style.json"),
-            ex.job.mode,
-        )
-        .unwrap()
-        .into_iter()
-        .find(|job| &job.page_id == target)
-        .unwrap();
-        assert_ne!(later_job.render_job_id, ex.job.render_job_id);
-
-        // On the same page the other tool must already be in flight when
-        // the original receives approval. Other pages can still start later.
-        let start = || begin_attempt(&ex.root, &later_job.render_job_id, &tool_b);
-        if same_page {
-            start().unwrap();
-        }
-        let rev = project.revision + 1;
-        let page = &mut project.pages[0];
-        page.layer_rev = Some(rev);
-        page.rendered_rev = Some(rev);
-        page.review_rev = Some(rev);
-        let project = commit_project(&ex.root, &project).unwrap();
-        if same_page {
-            assert!(
-                matches!(start(), Err(ColorizerError::Conflict(reason)) if reason.contains("current review"))
-            );
-        } else {
-            start().unwrap();
-        }
-        assert_eq!(
-            read::<HostCapabilities>(ex.root.path(), "host-capabilities.json"),
-            tool_b
-        );
-        let _lock = ex.root.lock().unwrap();
-        assert_eq!(
-            verify_render_ingestion(&ex.root, &project, &ex.job).unwrap(),
-            original,
-            "same page: {same_page}"
-        );
-    }
-}
-
-#[test]
-fn successful_ingestion_requires_valid_attempt_capabilities() {
-    let ex = Exchange::new();
-    let original = candidate(ex.ingest(&ex.result));
-    let project = ex.project();
-    let _lock = ex.root.lock().unwrap();
-    assert_eq!(
-        verify_render_ingestion(&ex.root, &project, &ex.job).unwrap(),
-        original
-    );
-    let path = ex
-        .root
-        .path()
-        .join(format!("jobs/{}.attempts.json", ex.job.render_job_id));
-    let mut history = ex.history();
-    let caps = &ex.first.capabilities;
-    for invalid in [
-        HostCapabilities {
-            schema_version: SCHEMA_VERSION + 1,
-            ..caps.clone()
-        },
-        HostCapabilities {
-            original_retrieval: CapabilitySupport::Unsupported,
-            ..caps.clone()
-        },
-        HostCapabilities {
-            original_retrieval: CapabilitySupport::Unknown,
-            ..caps.clone()
-        },
-        HostCapabilities {
-            tool_identity: " ".into(),
-            ..caps.clone()
-        },
-        HostCapabilities {
-            schema_evidence: " ".into(),
-            ..caps.clone()
-        },
-        HostCapabilities {
-            observed_utc: "2026-11-28T00:00:00".into(),
-            ..caps.clone()
-        },
-        HostCapabilities {
-            native_mask: CapabilitySupport::Supported,
-            ..caps.clone()
-        },
-    ] {
-        history[0].capabilities = invalid;
-        fs::write(&path, serde_json::to_vec(&history).unwrap()).unwrap();
-        assert!(
-            verify_render_ingestion(&ex.root, &project, &ex.job).is_err(),
-            "accepted invalid snapshot: {:?}",
-            history[0].capabilities
-        );
-    }
-}
+#[path = "support/attempt_evidence.rs"]
+mod attempt_evidence;
 
 #[test]
 fn reviewed_layer_keeps_candidate_when_a_failure_arrives() {

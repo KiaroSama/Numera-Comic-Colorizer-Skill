@@ -578,3 +578,218 @@ fn palette_revisions_preserve_unrelated_acceptance_and_resume_without_rerender()
     assert!(f.compose().as_array().unwrap().is_empty());
     assert_eq!(fs::read(&unrelated_output).unwrap(), unrelated_bytes);
 }
+
+#[test]
+fn reviewed_colored_pages_are_accepted_without_creating_a_render_or_host_job() {
+    for monochrome_pages in [0, 1] {
+        let f = Flow::new(monochrome_pages);
+        let p = f.project_arg();
+        let before = f.project();
+        let colored = before.pages.last().unwrap();
+        assert_eq!(
+            colored.classification,
+            colorizer_ir::PageClassification::Colored
+        );
+        let original = fs::read(f.work.join(colored.original_relpath.as_str())).unwrap();
+        let source = fs::read(f.work.join(colored.canonical_relpath.as_str())).unwrap();
+        let inspect = || f.ok(["status", "--project", p]);
+        let unreviewed = inspect();
+        assert!(
+            unreviewed["recovery"]["accepted_pages"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            unreviewed["recovery"]["unaccepted_pages"]
+                .as_array()
+                .unwrap()
+                .len(),
+            before.pages.len()
+        );
+        if monochrome_pages != 0 {
+            f.lock_palette(monochrome_pages);
+            f.build_masks(monochrome_pages);
+            f.compose();
+        }
+        f.review();
+        f.ok(["export", "--project", p, "--out", "reviewed.cbz"]);
+        let status = inspect();
+        assert_eq!(status, f.ok(["resume", "--project", p]));
+        assert_eq!(
+            status["recovery"]["accepted_pages"]
+                .as_array()
+                .unwrap()
+                .len(),
+            before.pages.len(),
+            "a reviewed, exportable colored page must not leave the coordinator waiting"
+        );
+        for list in ["unaccepted_pages", "ready_job_ids", "reconcile_attempts"] {
+            assert!(
+                status["recovery"][list].as_array().unwrap().is_empty(),
+                "{list}"
+            );
+        }
+        let after = f.project();
+        let reviewed = after.pages.last().unwrap();
+        assert_eq!(reviewed.review_rev, Some(0));
+        assert!(reviewed.has_current_review());
+        assert_eq!(reviewed.rendered_rev, None);
+        assert_eq!(reviewed.layer_rev, None);
+        let mut pending = reviewed.clone();
+        for classification in [
+            colorizer_ir::PageClassification::Monochrome,
+            colorizer_ir::PageClassification::SpotColor,
+            colorizer_ir::PageClassification::Mixed,
+        ] {
+            pending.classification = classification;
+            assert!(!pending.has_current_review());
+        }
+        pending = reviewed.clone();
+        pending.layer_rev = Some(1);
+        assert!(!pending.has_current_review());
+        pending.rendered_rev = Some(1);
+        assert!(!pending.has_current_review());
+        assert!(
+            !f.work
+                .join(format!("rendered/{}.png", colored.page_id))
+                .exists()
+        );
+        assert_eq!(
+            fs::read(f.work.join(colored.original_relpath.as_str())).unwrap(),
+            original
+        );
+        assert_eq!(
+            fs::read(f.work.join(colored.canonical_relpath.as_str())).unwrap(),
+            source
+        );
+
+        // The persisted progress marker never replaces the publication evidence.
+        let ledger = f.work.join("review/ledger.json");
+        let approved = fs::read(&ledger).unwrap();
+        let mut stale: Value = serde_json::from_slice(&approved).unwrap();
+        let entry = stale["entries"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry["page_id"] == colored.page_id.as_str())
+            .unwrap();
+        entry["review_pack_sha256"] =
+            serde_json::to_value(Sha256Digest::from_bytes(b"outdated review")).unwrap();
+        let check_block = |remaining| {
+            let progress = inspect();
+            assert_eq!(progress, f.ok(["resume", "--project", p]));
+            let recovery = &progress["recovery"];
+            assert_eq!(
+                recovery["accepted_pages"].as_array().unwrap().len(),
+                remaining
+            );
+            assert!(
+                recovery["unaccepted_pages"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&serde_json::json!(colored.page_id))
+            );
+            assert!(recovery["blocked_review_reasons"][colored.page_id.as_str()].is_string());
+            assert_eq!(recovery["ready_job_ids"], serde_json::json!([]));
+            assert_eq!(f.project(), after);
+        };
+        for replacement in [None, Some(&stale)] {
+            if let Some(replacement) = replacement {
+                write(&ledger, replacement);
+            } else {
+                fs::remove_file(&ledger).unwrap();
+            }
+            check_block(if replacement.is_some() {
+                monochrome_pages
+            } else {
+                0
+            });
+            let rejected = run(
+                f.temp.path(),
+                ["export", "--project", p, "--out", "blocked.cbz"],
+            );
+            assert!(!rejected.status.success());
+            assert!(!f.temp.path().join("blocked.cbz").exists());
+            assert_eq!(f.project(), after);
+        }
+        fs::write(&ledger, approved).unwrap();
+        let canonical = f.work.join(colored.canonical_relpath.as_str());
+        fs::write(&canonical, b"altered canonical").unwrap();
+        check_block(monochrome_pages);
+        fs::write(canonical, &source).unwrap();
+        assert_eq!(inspect(), status);
+
+        f.ok([
+            "repair",
+            "reopen",
+            "--project",
+            p,
+            "--page",
+            colored.page_id.as_str(),
+        ]);
+        assert!(!f.project().pages.last().unwrap().has_current_review());
+        assert_eq!(
+            inspect()["recovery"]["unaccepted_pages"],
+            serde_json::json!([colored.page_id])
+        );
+        f.ok(["qa", "verify-review", "--project", p]);
+        assert!(
+            inspect()["recovery"]["unaccepted_pages"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn reviewed_transparent_colored_source_is_accepted_without_altering_samples() {
+    let (temp, input) = support::chapter().unwrap();
+    let source = input.join("colored-16.png");
+    image::ImageBuffer::from_fn(12, 8, |x, y| {
+        image::Rgba([
+            52_311u16,
+            12_345,
+            31_234,
+            [0, 16_000, 32_000, 65_535][((x + y) % 4) as usize],
+        ])
+    })
+    .save(&source)
+    .unwrap();
+    let original = fs::read(&source).unwrap();
+    support::ok(
+        temp.path(),
+        ["import", input.to_str().unwrap(), "--out", "Story 色"],
+    );
+    let f = Flow {
+        work: temp.path().join("Story 色/work"),
+        temp,
+    };
+    f.review();
+    let page = f.project().pages.remove(0);
+    assert_eq!(page.bit_depth, 16);
+    assert!(page.has_alpha && page.has_current_review());
+    assert_eq!(page.rendered_rev, None);
+    let status = f.ok(["resume", "--project", f.project_arg()]);
+    assert_eq!(
+        status["recovery"]["accepted_pages"],
+        serde_json::json!([page.page_id])
+    );
+    assert!(
+        status["recovery"]["unaccepted_pages"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let result = f.ok(["export", "--project", f.project_arg(), "--out", "pages"]);
+    assert_eq!(result["lossless_verified"], true);
+    assert_eq!(
+        fs::read(f.temp.path().join("pages/page-00001.png")).unwrap(),
+        original
+    );
+    assert_eq!(
+        fs::read(f.work.join(page.original_relpath.as_str())).unwrap(),
+        original
+    );
+}

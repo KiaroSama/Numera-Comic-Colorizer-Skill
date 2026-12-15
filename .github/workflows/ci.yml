@@ -94,6 +94,7 @@ jobs:
           test ! -e "$scratch/strict/.agents"
           test ! -e "$scratch/portable/bin"
           (cd "$scratch/portable" && bash "$GITHUB_WORKSPACE/.github/scripts/check-host-plugins.sh")
+          bash .github/scripts/check-claude-marketplace.sh "$scratch/portable"
 
   lint_and_docs:
     name: Format, Clippy & Rustdoc
@@ -164,23 +165,53 @@ jobs:
           REPORT="$(XDG_STATE_HOME="$caller_state" "$evaluator" evaluate --offline --workspace-root "$GITHUB_WORKSPACE")"
           test "$(cat "$caller_state")" = 'caller-owned'
           printf '%s\n' "$REPORT" | jq '.counts'
-          printf '%s\n' "$REPORT" | jq -e -f .github/scripts/check-acceptance.jq >/dev/null
+          gate() {
+            jq -se --slurpfile manifest tests/fixtures/manifest.json -f .github/scripts/check-acceptance.jq
+          }
+          gate <<< "$REPORT" >/dev/null
           printf '%s\n' "$REPORT" > "$RUNNER_TEMP/offline-acceptance.json"
           for change in '.counts.fail = 7' \
-            '.cases[9].status = "not_exercised" | .cases[21].status = "pass" | .counts = (reduce .cases[] as $c ({}; .[$c.status] += 1))'; do
-            invalid_report="$(jq "$change" <<< "$REPORT")"
-            if jq -e -f .github/scripts/check-acceptance.jq <<< "$invalid_report" >/dev/null; then
+            '.cases[9].status = "not_exercised" | recount' \
+            '.cases[21].status = "pass" | recount' \
+            '.physical_gpu = false | .cases[26].status = "pass" | recount' \
+            'if .physical_gpu then .physical_gpu = false | .cases[26].status = "pending_hardware" else .physical_gpu = true | .cases[26].status = "pass" end | recount' \
+            '.physical_gpu = true | .parity.runs[1] = "cpu" | .cases[26].status = "pass" | recount' \
+            'del(.parity.fallback_reason)' \
+            'del(.live)' \
+            '.cases[3].evidence = " \t\n "' \
+            'del(.cases[2].expected)' \
+            '.cases[2].scenario = .cases[1].scenario' \
+            '.cases[1].id = "A01"' \
+            '.live = {"status":"pass"}' \
+            '., .'; do
+            invalid_report="$(jq "def recount: .counts = (reduce .cases[] as \$c ({}; .[\$c.status] += 1)); $change" <<< "$REPORT")"
+            if gate <<< "$invalid_report" >/dev/null; then
               echo "The acceptance gate accepted an inconsistent report: $change" >&2
               exit 1
             fi
           done
+          log INFO "Verified all 39 identities and rejected all 14 inconsistent reports."
       - name: Save offline case verdicts
+        id: verdicts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: colorizer-offline-acceptance
           path: ${{ runner.temp }}/offline-acceptance.json
           retention-days: 14
           if-no-files-found: error
+      - name: Link each verdict to the complete evidence
+        env:
+          ARTIFACT_URL: ${{ steps.verdicts.outputs.artifact-url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$ARTIFACT_URL"
+          {
+            printf '## Offline acceptance for `%s`\n\n' "$GITHUB_SHA"
+            printf 'A22 needs live host evidence. A27 requires both depths on a physical GPU.\n\n'
+            printf '| Case | Status | Evidence |\n|---|---|---|\n'
+            jq -r --arg link "$ARTIFACT_URL" '.cases[] | "| \(.id) | \(.status) | [Report](\($link)) |"' "$RUNNER_TEMP/offline-acceptance.json"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Save developer evaluator for local live verification
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -213,11 +244,15 @@ jobs:
           jq -r '.certificate_pem' docs/signing/publisher.json > "$WORK/cert.pem"
           openssl pkey -pubin -in "$WORK/pub.pem" -pubcheck -noout
           openssl x509 -in "$WORK/cert.pem" -noout -subject -dates
+      - name: Validate the Claude plugin and its marketplace with the official CLI
+        shell: bash
+        run: bash .github/scripts/check-claude-marketplace.sh "$GITHUB_WORKSPACE"
 
   workspace:
     name: Rust workspace (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    # ARM64 Windows needs headroom after serialized CLI tests and portable replay.
+    timeout-minutes: ${{ matrix.platform == 'windows-arm64' && 60 || 40 }}
     strategy:
       fail-fast: false
       matrix:
@@ -270,7 +305,12 @@ jobs:
             # Each integration test launches real CLI processes and writes its own workspace.
             export RUST_TEST_THREADS=1
           fi
-          cargo test --workspace --all-targets --all-features --locked --target "$MATRIX_TARGET" --no-fail-fast
+          extra=()
+          if [[ "$MATRIX_TARGET" == "x86_64-unknown-linux-gnu" ]]; then
+            # Include the separate-scan swatch comparison in one native log.
+            extra=(-- --show-output)
+          fi
+          cargo test --workspace --all-targets --all-features --locked --target "$MATRIX_TARGET" --no-fail-fast "${extra[@]}"
       - name: Run both CPU timing entry points
         if: ${{ !cancelled() && matrix.platform == 'linux-x64' && steps.toolchain.outcome == 'success' }}
         shell: bash

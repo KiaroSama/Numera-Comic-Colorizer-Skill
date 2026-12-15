@@ -77,7 +77,8 @@ fn only_the_project_lock_can_block_a_ready_reservation() -> Result<(), Box<dyn s
 fn native_job_without_bindings_requires_current_workspace_inputs_before_spending_an_attempt() {
     let f = Flow::new(1);
     f.lock_palette(1);
-    f.build_masks(1);
+    // Leave the regions unresolved so this fixture still exercises an empty mapping set.
+    f.ok(["masks", "build", "--project", f.project_arg()]);
     capabilities(&f, "supported", Some(0));
     let job = prepare(&f).remove(0);
     assert!(job.references.is_empty() && job.region_mappings.is_empty());

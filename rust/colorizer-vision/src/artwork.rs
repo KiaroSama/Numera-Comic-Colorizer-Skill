@@ -4,11 +4,7 @@ use colorizer_ir::{
     Sha256Digest, WorkRoot,
 };
 use image::{DynamicImage, ImageFormat};
-use std::{
-    collections::VecDeque,
-    fs::File,
-    io::{Cursor, Seek},
-};
+use std::{collections::VecDeque, io::Cursor};
 
 const EDGE_PAPER: u8 = 2;
 
@@ -28,6 +24,7 @@ pub fn decode_gray_plane(
     width: u32,
     height: u32,
 ) -> ColorizerResult<Vec<u8>> {
+    crate::still::inspect_still(bytes, ImageFormat::Png)?;
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(width);
@@ -43,12 +40,22 @@ pub fn decode_gray_plane(
         )));
     }
     // The PNG decoder expands sub-byte samples. Check the original IHDR, too.
-    if img.color() != image::ColorType::L8 || bytes.get(24) != Some(&8) {
+    if img.color() != image::ColorType::L8 || bytes.get(24..26) != Some(&[8, 0]) {
         return Err(invalid(format!(
             "mask override plane {name} PNG must be 8-bit grayscale"
         )));
     }
     Ok(img.into_luma8().into_raw())
+}
+
+/// Read a guide's binary guard, art or support mask without expanding sub-byte inputs.
+pub fn decode_guide_mask(bytes: &[u8], size: (u32, u32)) -> ColorizerResult<image::GrayImage> {
+    let values = decode_gray_plane("guide", bytes, size.0, size.1)?;
+    if values.iter().any(|&v| !matches!(v, 0 | 255)) {
+        return Err(invalid("projected guide mask must be binary"));
+    }
+    image::GrayImage::from_raw(size.0, size.1, values)
+        .ok_or_else(|| invalid("invalid guide mask dimensions"))
 }
 
 /// Four-connected, exactly white opaque source pixels reachable from the physical page edge.
@@ -130,15 +137,12 @@ pub(crate) fn measure(
         ));
     }
     let subjects = decode_gray_plane("reviewed artwork", input.png, page.width, page.height)?;
-    let source_path = root.resolve(&page.canonical_relpath)?;
-    let mut source_file = File::open(source_path)?;
-    if Sha256Digest::from_reader(&mut source_file)? != page.canonical_sha256 {
-        return Err(ColorizerError::DigestMismatch(
-            "reviewed artwork source".into(),
-        ));
-    }
-    source_file.rewind()?;
-    let source = crate::masks::decode_page_raster(page, source_file)?;
+    let source = crate::still::verified_png(
+        &root.resolve(&page.canonical_relpath)?,
+        (page.width, page.height),
+        &page.canonical_sha256,
+        Page::MAX_INPUT_BYTES,
+    )?;
     let exterior = exterior_paper(source);
     let mut coverage = ArtworkCoverage {
         review: review.clone(),
@@ -178,7 +182,11 @@ pub(crate) fn inherit(
             "label-only revision changed protection, uncertainty or editable alpha",
         ));
     }
-    if Sha256Digest::from_file(root.resolve(&page.canonical_relpath)?)? != page.canonical_sha256 {
+    if Sha256Digest::from_bounded_file(
+        root.resolve(&page.canonical_relpath)?,
+        Page::MAX_INPUT_BYTES,
+    )? != page.canonical_sha256
+    {
         return Err(ColorizerError::DigestMismatch(
             "label-only revision source".into(),
         ));

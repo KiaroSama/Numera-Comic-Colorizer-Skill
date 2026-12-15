@@ -1,6 +1,9 @@
 use crate::{Rect, classify::mask_image, crops::union};
 use colorcore_rs::MaskBuffers;
-use colorizer_ir::{ColorizerError, ColorizerResult, DefectFinding, PageId};
+use colorizer_ir::{
+    ColorizerError, ColorizerResult, DefectFinding, PageId, RegionTarget, RelativeWorkPath,
+    Sha256Digest,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -80,6 +83,36 @@ pub(crate) fn census(buffers: &MaskBuffers) -> ColorizerResult<Vec<ArtRegion>> {
         row.pixel_count += 1;
     }
     Ok(regions.into_values().collect())
+}
+
+/// Compute the exact bounds and first member of each nonzero native label.
+pub fn region_targets(
+    buffers: &MaskBuffers,
+    labels_path: &RelativeWorkPath,
+    labels_sha256: &Sha256Digest,
+) -> ColorizerResult<BTreeMap<u16, RegionTarget>> {
+    crate::flatting::validate_labels(buffers)?;
+    let width = buffers.width as usize;
+    let mut targets = BTreeMap::<u16, RegionTarget>::new();
+    for (index, &label) in buffers
+        .r
+        .iter()
+        .enumerate()
+        .filter(|(_, label)| **label != 0)
+    {
+        let x = (index % width) as u32;
+        let y = (index / width) as u32;
+        let pixel = [x, y, 1, 1];
+        let target = targets.entry(label).or_insert_with(|| RegionTarget {
+            label,
+            bounds: pixel,
+            interior: [x, y],
+            labels_relpath: labels_path.clone(),
+            labels_sha256: labels_sha256.clone(),
+        });
+        target.bounds = union(target.bounds, pixel);
+    }
+    Ok(targets)
 }
 
 /// Returns the validated census in ascending label order.

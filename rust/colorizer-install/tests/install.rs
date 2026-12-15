@@ -515,6 +515,109 @@ fn markdown_destinations_are_checked_independently_of_titles_and_formatting() {
 }
 
 #[test]
+fn skill_links_require_exact_markdown_files_but_ignore_other_assets() {
+    let f = Fixture::new();
+    let plan = || {
+        plan_install(
+            &f.source,
+            &f.target,
+            PluginFormat::SkillsOnly,
+            InstallMode::Install,
+            None,
+            false,
+        )
+    };
+    let nested = "skills/numera-comic-colorizer/guide.md/one.md";
+    write(&f.source, SHEETS, b"Sheets");
+    write(&f.source, nested, b"Guide");
+    write(
+        &f.source,
+        "install/skill-files.txt",
+        format!("{COLOR}\n{SHEETS}\n{nested}\n").as_bytes(),
+    );
+    write(&f.source, COLOR, b"[Guide](guide.md)");
+    assert!(matches!(
+        plan(),
+        Err(InstallError::MissingGuide { destination, .. })
+            if destination == "skills/numera-comic-colorizer/guide.md"
+    ));
+    write(
+        &f.source,
+        COLOR,
+        b"[Guide](guide.md/one.md) ![Preview](missing.png) [More](absent/)",
+    );
+    assert!(plan().is_ok());
+}
+
+#[cfg(feature = "verification")]
+mod portable_guides {
+    use colorizer_install::verify_package_links;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn directory_links_resolve_at_the_archive_root_and_below_it() {
+        let entries = BTreeSet::from(["README.md", "docs/guide.md", "docs/章 one/page.png"]);
+        for (file, links) in [
+            (
+                "README.md",
+                "[Here](.) [Here](./) [Docs](docs) [Docs](docs/.)",
+            ),
+            (
+                "docs/guide.md",
+                "[Here](.) [Here](./) [Root](..) [Root](../)",
+            ),
+            (
+                "docs/guide.md",
+                "[Here](%2E#intro) [Pages](章%20one/?view=all)",
+            ),
+        ] {
+            assert!(
+                verify_package_links(file, links, &entries).is_ok(),
+                "{file} {links}"
+            );
+        }
+    }
+
+    #[test]
+    fn directories_require_a_safe_file_below_the_exact_path() {
+        let mut entries = BTreeSet::from(["docs/guide.md", "docs/artwork/page.png", "docs/art/"]);
+        let file = "docs/guide.md";
+        for link in ["art", "art/", "art/.", "guide.md/", "guide.md/."] {
+            assert!(
+                verify_package_links(file, &format!("[Open]({link})"), &entries).is_err(),
+                "{link}"
+            );
+        }
+        entries.insert("docs/art/../elsewhere.png");
+        assert!(verify_package_links(file, "[Art](art/)", &entries).is_err());
+        entries.insert("docs/art/subfolder/page.png");
+        assert!(verify_package_links(file, "[Art](art) [Art](art/)", &entries).is_ok());
+        let empty = BTreeSet::from(["", "docs/", "../outside"]);
+        assert!(verify_package_links("README.md", "[Root](./)", &empty).is_err());
+    }
+
+    #[test]
+    fn directory_normalization_cannot_escape_or_hide_unsafe_segments() {
+        let entries = BTreeSet::from(["README.md", "docs/guide.md"]);
+        for link in [
+            "../..",
+            "../../docs/",
+            "%2e%2e/%2e%2e/docs/",
+            "/",
+            "%2Fdocs/",
+            "C:/docs/",
+            "NUL/../",
+            "%5C/../",
+            ".//../",
+        ] {
+            let result =
+                verify_package_links("docs/guide.md", &format!("[Open]({link})"), &entries);
+            assert!(result.is_err(), "{link}");
+        }
+    }
+}
+
+#[test]
 fn changing_a_validated_document_cannot_retire_its_guide_during_update() {
     let f = Fixture::new();
     let guide = "skills/numera-comic-colorizer/references/recovery.md";

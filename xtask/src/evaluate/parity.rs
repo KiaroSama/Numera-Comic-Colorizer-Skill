@@ -124,7 +124,32 @@ fn exercise(backend: &ComputeBackend, depth: BitDepth) -> Result<(String, String
     ))
 }
 
-pub(super) fn raster_case(device: Device) -> Result<(String, bool)> {
+pub(super) struct Parity {
+    pub(super) details: String,
+    adapter: BackendInfo,
+    // Actual compositor choices in RGBA8, RGBA16 order, including any device loss.
+    runs: [String; 2],
+}
+
+impl Parity {
+    pub(super) fn confirmed(&self) -> bool {
+        physical(&self.adapter, [&self.runs[0], &self.runs[1]])
+    }
+
+    pub(super) fn report(&self) -> serde_json::Value {
+        serde_json::json!({
+            "adapter_name": self.adapter.adapter_name,
+            "backend": self.adapter.backend,
+            "driver": self.adapter.driver,
+            "device_type": self.adapter.device_type,
+            "kind": format!("{:?}", self.adapter.kind),
+            "fallback_reason": self.adapter.fallback_reason,
+            "runs": self.runs,
+        })
+    }
+}
+
+pub(super) fn raster_case(device: Device) -> Result<Parity> {
     let preference = match device {
         Device::Auto => DevicePreference::Auto,
         Device::Gpu => DevicePreference::Gpu,
@@ -153,8 +178,8 @@ pub(super) fn raster_case(device: Device) -> Result<(String, bool)> {
             .as_deref()
             .unwrap_or("Physical GPU parity pending")
     };
-    Ok((
-        format!(
+    Ok(Parity {
+        details: format!(
             "{result}. {} ({}), backend {}, driver {}. GPU budget {} bytes, at most {} pixels per tile for {WIDTH} x {HEIGHT}. {eight}. {sixteen}.",
             info.adapter_name,
             info.device_type,
@@ -167,8 +192,9 @@ pub(super) fn raster_case(device: Device) -> Result<(String, bool)> {
             BUDGET.bytes,
             tile.width
         ),
-        confirmed,
-    ))
+        adapter: info,
+        runs: [used8, used16],
+    })
 }
 
 #[cfg(test)]
@@ -208,8 +234,16 @@ mod tests {
 
     #[test]
     fn cpu_replays_both_depths_but_leaves_hardware_pending() {
-        let (details, hardware) = raster_case(Device::Cpu).unwrap();
-        assert!(!hardware);
-        assert!(details.contains("Rgba8") && details.contains("Rgba16"));
+        let proof = raster_case(Device::Cpu).unwrap();
+        assert!(!proof.confirmed());
+        let record = proof.report();
+        assert_eq!(record["backend"], "CPU");
+        assert_eq!(record["runs"], serde_json::json!(["cpu", "cpu"]));
+        assert!(
+            record["fallback_reason"]
+                .as_str()
+                .is_some_and(|why| !why.is_empty())
+        );
+        assert!(proof.details.contains("Rgba8") && proof.details.contains("Rgba16"));
     }
 }

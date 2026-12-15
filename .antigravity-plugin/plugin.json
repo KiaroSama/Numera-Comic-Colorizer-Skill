@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "numera-comic-colorizer",
   "displayName": "Numera Comic Colorizer",
-  "version": "1.2.3",
-  "description": "Color manga, manhwa, manhua, and comics with approved six-view character sheets. Preserve ink, text, and screentones, resume interrupted work, and verify PNG, CBZ, or PDF exports.",
+  "version": "1.2.4",
+  "description": "Use when coloring manga, manhwa, manhua, or comics. Preserve ink, text, and screentones. Start from page art or resume work. Check requests, review color proposals, and verify PNG, CBZ, or PDF exports. Use approved colors and character sheets if provided.",
   "suggestedPrompts": [
     "Colorize chapter-01.cbz and preserve the original ink and text.",
     "Show me the six-view cast sheets for approval before coloring this chapter.",

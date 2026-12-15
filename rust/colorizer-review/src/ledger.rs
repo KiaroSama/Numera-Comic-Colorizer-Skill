@@ -138,25 +138,84 @@ pub(crate) fn verify_with_reports(
         files::page(project, &row.page_id)?;
     }
     for page in &project.pages {
-        let (current, pack) = evidence(project, root, page, reports.get(&page.page_id))?;
-        for entry in ledger
-            .entries
-            .iter()
-            .filter(|row| row.page_id == page.page_id)
-        {
-            validate_pass(entry, &ledger.run_id, &current)?;
-        }
-        for item in &pack.items {
-            expected.push(entry_for(
-                page,
-                &current,
-                &pack,
-                &ledger.run_id,
-                &item.item_id,
-            )?);
-        }
+        expected.extend(expected_for_page(
+            project,
+            root,
+            page,
+            &ledger,
+            reports.get(&page.page_id),
+        )?);
     }
     ledger.verify(&expected)
+}
+
+fn expected_for_page(
+    project: &Project,
+    root: &WorkRoot,
+    page: &Page,
+    ledger: &ReviewLedger,
+    inspected: Option<&Sha256Digest>,
+) -> ColorizerResult<Vec<ReviewEntry>> {
+    let (current, pack) = evidence(project, root, page, inspected)?;
+    for entry in ledger
+        .entries
+        .iter()
+        .filter(|entry| entry.page_id == page.page_id)
+    {
+        validate_pass(entry, &ledger.run_id, &current)?;
+    }
+    pack.items
+        .iter()
+        .map(|item| entry_for(page, &current, &pack, &ledger.run_id, &item.item_id))
+        .collect()
+}
+
+/// Check marked pages independently so a stale page cannot hide valid progress elsewhere.
+/// This read-only view never reopens a page or authorizes publication.
+pub fn review_blockers_with_lock(
+    project: &Project,
+    root: &WorkRoot,
+    lock: &WorkspaceLock,
+) -> ColorizerResult<BTreeMap<PageId, String>> {
+    root.validate_lock(lock)?;
+    let mut marked = project
+        .pages
+        .iter()
+        .filter(|p| p.has_current_review())
+        .peekable();
+    if marked.peek().is_none() {
+        return Ok(BTreeMap::new());
+    }
+    let Ok(ledger) = load_ledger(root) else {
+        return Ok(marked.map(|page| (
+            page.page_id.clone(),
+            "Review ledger missing or unreadable. Restore review/ledger.json and run qa verify-review.".into(),
+        )).collect());
+    };
+    let mut by_page = BTreeMap::<PageId, Vec<ReviewEntry>>::new();
+    for entry in ledger.entries {
+        by_page
+            .entry(entry.page_id.clone())
+            .or_default()
+            .push(entry);
+    }
+    let mut blocked = BTreeMap::new();
+    for page in marked {
+        let local = ReviewLedger {
+            schema_version: ledger.schema_version,
+            run_id: ledger.run_id.clone(),
+            entries: by_page.remove(&page.page_id).unwrap_or_default(),
+        };
+        if let Err(error) = expected_for_page(project, root, page, &local, None)
+            .and_then(|expected| local.verify(&expected))
+        {
+            blocked.insert(
+                page.page_id.clone(),
+                format!("{error}. Restore the reviewed files and run qa verify-review."),
+            );
+        }
+    }
+    Ok(blocked)
 }
 
 fn evidence(
@@ -165,8 +224,7 @@ fn evidence(
     page: &Page,
     inspected: Option<&Sha256Digest>,
 ) -> ColorizerResult<(Current, ReviewPack)> {
-    let (qa, policy) = qa::review_report(project, root, page, inspected)?;
-    let current = Current::load(project, root, page)?;
+    let (qa, policy, current) = qa::review_report(project, root, page, inspected)?;
     let pack = current_pack(root, page, &current, &qa, policy.as_ref())?;
     Ok((current, pack))
 }

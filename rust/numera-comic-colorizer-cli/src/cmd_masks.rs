@@ -16,50 +16,16 @@ pub(crate) fn load(
     root: &WorkRoot,
     page: &Page,
 ) -> ColorizerResult<(MaskSet, MaskBuffers, RegionEvidence)> {
+    let (masks, buffers, regions, _) = load_snapshot(root, page)?;
+    Ok((masks, buffers, regions))
+}
+
+pub(crate) fn load_snapshot(
+    root: &WorkRoot,
+    page: &Page,
+) -> ColorizerResult<(MaskSet, MaskBuffers, RegionEvidence, Sha256Digest)> {
     let masks: MaskSet = read(&path(root, format!("masks/{}.json", page.page_id))?)?;
-    if masks.schema_version != SCHEMA_VERSION
-        || masks.page_id != page.page_id
-        || Some(masks.revision) != page.mask_rev
-        || masks.source_sha256 != page.canonical_sha256
-        || (masks.width, masks.height) != (page.width, page.height)
-    {
-        return Err(invalid("stale mask identity"));
-    }
-    let raster = |relative: &RelativeWorkPath| -> ColorizerResult<image::DynamicImage> {
-        let f = std::fs::File::open(root.resolve(relative)?)?;
-        let mut r =
-            image::ImageReader::with_format(std::io::BufReader::new(f), image::ImageFormat::Png);
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(page.width);
-        limits.max_image_height = Some(page.height);
-        r.limits(limits);
-        let v = r.decode().map_err(|e| invalid(e.to_string()))?;
-        if (v.width(), v.height()) != (page.width, page.height) {
-            return Err(invalid("mask raster geometry mismatch"));
-        }
-        Ok(v)
-    };
-    let b = MaskBuffers {
-        width: page.width,
-        height: page.height,
-        p: raster(&masks.p_relpath)?.into_luma8().into_raw(),
-        e: raster(&masks.e_relpath)?.into_luma8().into_raw(),
-        u: raster(&masks.u_relpath)?.into_luma8().into_raw(),
-        a: raster(&masks.a_relpath)?.into_luma8().into_raw(),
-        r: raster(&masks.r_relpath)?.into_luma16().into_raw(),
-    };
-    b.validate().map_err(|e| invalid(e.to_string()))?;
-    let auto_p = colorizer_vision::load_auto_protection(page, &masks, root)?;
-    masks.verify_digest(
-        root,
-        colorizer_ir::mask_digest(
-            page,
-            masks.revision,
-            [&b.p, &b.e, &b.u, &b.a],
-            &b.r,
-            auto_p.as_deref(),
-        )?,
-    )?;
+    let (b, labels_sha256) = colorizer_vision::masks::load_verified_masks(root, page, &masks)?;
     let regions: RegionEvidence =
         read(&path(root, format!("masks/{}.regions.json", page.page_id))?)?;
     if regions.schema_version != SCHEMA_VERSION
@@ -72,7 +38,7 @@ pub(crate) fn load(
     {
         return Err(invalid("stale region evidence"));
     }
-    Ok((masks, b, regions))
+    Ok((masks, b, regions, labels_sha256))
 }
 
 #[derive(Deserialize)]

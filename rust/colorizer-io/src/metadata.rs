@@ -1,6 +1,6 @@
 use crate::invalid;
 use colorizer_ir::{ChapterMetadata, ColorizerError, ColorizerResult, Project};
-use std::{collections::HashSet, fmt::Write as _};
+use std::collections::HashSet;
 
 pub(crate) const NAME: &str = "ComicInfo.xml";
 pub(crate) const MAX_BYTES: u64 = 256 << 10;
@@ -19,7 +19,7 @@ pub(crate) fn is_comic_info(path: &str) -> bool {
 pub(crate) fn check_size(size: u64) -> ColorizerResult<()> {
     if size > MAX_BYTES {
         return Err(ColorizerError::BudgetExhausted(
-            "ComicInfo.xml byte limit".into(),
+            "ComicInfo.xml exceeds 256 KiB. Shorten the metadata and retry.".into(),
         ));
     }
     Ok(())
@@ -54,7 +54,7 @@ impl ComicInfo {
 }
 
 fn malformed() -> ColorizerError {
-    invalid("invalid ComicInfo.xml")
+    invalid("Invalid ComicInfo.xml. Correct the XML 1.0 markup, save as UTF-8 and retry.")
 }
 
 fn xml_char(c: char) -> bool {
@@ -94,9 +94,6 @@ fn entity(name: &str) -> ColorizerResult<char> {
 }
 
 fn text(mut value: &str, out: &mut String) -> ColorizerResult<()> {
-    if value.contains("]]>") {
-        return Err(malformed());
-    }
     while let Some((prefix, tail)) = value.split_once('&') {
         out.push_str(prefix);
         let (reference, rest) = tail.split_once(';').ok_or_else(malformed)?;
@@ -124,6 +121,61 @@ fn name(input: &str) -> ColorizerResult<(&str, &str)> {
     Ok(input.split_at(end.unwrap_or(input.len())))
 }
 
+fn quoted_value(tail: &str) -> ColorizerResult<(&str, &str)> {
+    let tail = tail
+        .trim_start_matches(xml_space)
+        .strip_prefix('=')
+        .ok_or_else(malformed)?
+        .trim_start_matches(xml_space);
+    let quote = tail
+        .chars()
+        .next()
+        .filter(|c| matches!(c, '\'' | '"'))
+        .ok_or_else(malformed)?;
+    tail[1..].split_once(quote).ok_or_else(malformed)
+}
+
+// XMLDecl is ordered and has no entity expansion, unlike ordinary attributes.
+fn declaration(mut rest: &str, ascii: bool) -> ColorizerResult<()> {
+    let mut version = false;
+    let mut encoding = false;
+    let mut standalone = false;
+    while !rest.is_empty() {
+        let input = rest.trim_start_matches(xml_space);
+        if input.is_empty() {
+            break;
+        }
+        if input.len() == rest.len() {
+            return Err(malformed());
+        }
+        let (key, tail) = name(input)?;
+        let (value, next) = quoted_value(tail)?;
+        match key {
+            "version" if !version && value == "1.0" => version = true,
+            "encoding" if version && !encoding && !standalone => {
+                if !(value.eq_ignore_ascii_case("UTF-8")
+                    || value.eq_ignore_ascii_case("UTF8")
+                    || ascii && value.eq_ignore_ascii_case("US-ASCII"))
+                {
+                    return Err(invalid(
+                        "ComicInfo.xml encoding does not match the input. Save as UTF-8, update the declaration and retry.",
+                    ));
+                }
+                encoding = true;
+            }
+            "standalone" if version && !standalone && matches!(value, "yes" | "no") => {
+                standalone = true
+            }
+            _ => return Err(malformed()),
+        }
+        rest = next;
+    }
+    if !version {
+        return Err(malformed());
+    }
+    Ok(())
+}
+
 fn start_tag(mut rest: &str) -> ColorizerResult<(bool, &str)> {
     let mut attrs = HashSet::new();
     loop {
@@ -141,17 +193,7 @@ fn start_tag(mut rest: &str) -> ColorizerResult<(bool, &str)> {
         if !attrs.insert(attr) {
             return Err(malformed());
         }
-        let tail = tail
-            .trim_start_matches(xml_space)
-            .strip_prefix('=')
-            .ok_or_else(malformed)?;
-        let tail = tail.trim_start_matches(xml_space);
-        let quote = tail
-            .chars()
-            .next()
-            .filter(|c| matches!(c, '\'' | '"'))
-            .ok_or_else(malformed)?;
-        let (value, next) = tail[1..].split_once(quote).ok_or_else(malformed)?;
+        let (value, next) = quoted_value(tail)?;
         if value.contains('<') {
             return Err(malformed());
         }
@@ -201,9 +243,12 @@ pub(crate) fn parse(bytes: &[u8]) -> ColorizerResult<ComicInfo> {
         } else if let Some(pi) = input.strip_prefix("<?") {
             let (body, rest) = pi.split_once("?>").ok_or_else(malformed)?;
             let (target, tail) = name(body)?;
-            if (!tail.is_empty() && !tail.starts_with(xml_space))
-                || (target.eq_ignore_ascii_case("xml") && !(target == "xml" && declaration_allowed))
-            {
+            if target.eq_ignore_ascii_case("xml") {
+                if target != "xml" || !declaration_allowed {
+                    return Err(malformed());
+                }
+                declaration(tail, bytes.is_ascii())?;
+            } else if !tail.is_empty() && !tail.starts_with(xml_space) {
                 return Err(malformed());
             }
             input = rest;
@@ -248,6 +293,9 @@ pub(crate) fn parse(bytes: &[u8]) -> ColorizerResult<ComicInfo> {
             input = rest;
         } else {
             let (body, rest) = input.split_at(input.find('<').unwrap_or(input.len()));
+            if body.contains("]]>") {
+                return Err(malformed());
+            }
             if stack.is_empty() {
                 if !body.chars().all(xml_space) {
                     return Err(malformed());
@@ -269,7 +317,13 @@ pub(crate) fn parse(bytes: &[u8]) -> ColorizerResult<ComicInfo> {
 
 pub(crate) fn import(bytes: &[u8]) -> ColorizerResult<Option<ChapterMetadata>> {
     // An empty placeholder was treated as an ignored sidecar before metadata support.
-    if bytes.iter().all(u8::is_ascii_whitespace) {
+    check_size(bytes.len() as u64)?;
+    if bytes
+        .strip_prefix(b"\xEF\xBB\xBF")
+        .unwrap_or(bytes)
+        .iter()
+        .all(|&b| xml_space(char::from(b)))
+    {
         Ok(None)
     } else {
         Ok(Some(parse(bytes)?.chapter))
@@ -296,7 +350,9 @@ fn export_chapter(project: &Project) -> Option<ChapterMetadata> {
 }
 
 fn element(xml: &mut String, tag: &str, value: &str) -> ColorizerResult<()> {
-    write!(xml, "  <{tag}>").expect("writing to String");
+    xml.push_str("  <");
+    xml.push_str(tag);
+    xml.push('>');
     for c in value.chars() {
         match c {
             '&' => xml.push_str("&amp;"),
@@ -310,7 +366,9 @@ fn element(xml: &mut String, tag: &str, value: &str) -> ColorizerResult<()> {
         }
         check_size(xml.len() as u64)?;
     }
-    writeln!(xml, "</{tag}>").expect("writing to String");
+    xml.push_str("</");
+    xml.push_str(tag);
+    xml.push_str(">\n");
     Ok(())
 }
 

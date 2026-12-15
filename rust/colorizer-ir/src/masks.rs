@@ -86,7 +86,7 @@ impl MaskSet {
         let actual = if let Some(coverage) = &self.reviewed_artwork {
             let path = root.resolve(&self.artwork_path()?)?;
             if path.metadata()?.len() > 32 * 1024 * 1024
-                || Sha256Digest::from_file(path)? != coverage.review.mask_sha256
+                || Sha256Digest::from_bounded_file(path, 32 << 20)? != coverage.review.mask_sha256
             {
                 return Err(ColorizerError::DigestMismatch(
                     "reviewed artwork PNG".into(),

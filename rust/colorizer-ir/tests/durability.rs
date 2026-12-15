@@ -243,6 +243,17 @@ fn changed_original_bytes_refuse_load_and_commit() {
         review_rev: None,
     });
     let stored = commit_project(&root, &doc).unwrap();
+    assert_eq!(stored.pages[0].original_byte_limit(), 128 << 20);
+    fs::File::create(&path)
+        .unwrap()
+        .set_len(stored.pages[0].original_byte_limit() + 1)
+        .unwrap();
+    assert!(matches!(
+        load_project(&root),
+        Err(ColorizerError::BudgetExhausted(_))
+    ));
+    fs::write(&path, b"original").unwrap();
+    assert_eq!(load_project(&root).unwrap(), stored);
     fs::write(path, b"changed").unwrap();
     assert!(matches!(
         load_project(&root),
@@ -311,4 +322,41 @@ fn recovery_finishes_intent_before_and_after_promotion() {
         assert_eq!(load_project(&root).unwrap(), next);
         assert!(!root.path().join("project.intent.json").exists());
     }
+}
+
+#[test]
+fn bounded_file_digest_distinguishes_a_directory_from_a_large_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("original.pdf");
+    fs::create_dir(&path).unwrap();
+    assert!(matches!(
+        Sha256Digest::from_bounded_file(&path, 1),
+        Err(ColorizerError::InvalidPath(_))
+    ));
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, b"AB").unwrap();
+    assert!(matches!(
+        Sha256Digest::from_bounded_file(&path, 1),
+        Err(ColorizerError::BudgetExhausted(_))
+    ));
+    assert_eq!(
+        Sha256Digest::from_bounded_file(&path, 2).unwrap(),
+        Sha256Digest::from_bytes(b"AB")
+    );
+}
+
+#[test]
+fn bounded_file_digest_rejects_excess_bytes_instead_of_hashing_a_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("candidate.png");
+    fs::write(&path, b"pixel").unwrap();
+    let expected = Sha256Digest::from_bytes(b"pixel");
+    assert_eq!(Sha256Digest::from_bounded_file(&path, 5).unwrap(), expected);
+    fs::write(&path, b"pixels").unwrap();
+    assert!(matches!(
+        Sha256Digest::from_bounded_file(&path, 5),
+        Err(ColorizerError::BudgetExhausted(_))
+    ));
+    fs::write(&path, b"pixel").unwrap();
+    assert_eq!(Sha256Digest::from_bounded_file(&path, 5).unwrap(), expected);
 }

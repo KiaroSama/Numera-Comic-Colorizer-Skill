@@ -1,3 +1,5 @@
+#[path = "../support/sidecars.rs"]
+mod sidecars;
 use super::{encode_fixture, rar};
 use crate::{ExportFormat, ExportSpec, ImportOptions, InputSpec, import_project, verify_package};
 use colorizer_ir::{
@@ -307,8 +309,11 @@ fn legacy_pdf_missing_or_unreadable_original_requires_reimport() {
     .unwrap();
     let legacy = save_legacy_pdf_project(&root, project);
     let original = root.resolve(&legacy.pages[0].original_relpath).unwrap();
+    let saved = fs::read(&original).unwrap();
+    let previous = fs::read(&package).unwrap();
     fs::remove_file(&original).unwrap();
-    let spec = ExportSpec::new(ExportFormat::Pdf, temp.path().join("blocked.pdf"));
+    let output = temp.path().join("blocked.pdf");
+    let spec = ExportSpec::new(ExportFormat::Pdf, &output);
     let cause = "retained original PDF is missing or unreadable";
     for replace_with_directory in [false, true] {
         if replace_with_directory {
@@ -316,7 +321,26 @@ fn legacy_pdf_missing_or_unreadable_original_requires_reimport() {
         }
         assert_legacy_pdf_reimport(encode_fixture(&legacy, &root, &spec).unwrap_err(), cause);
         assert_legacy_pdf_reimport(verify_package(&legacy, &root, &package).unwrap_err(), cause);
+        assert!(!output.exists());
+        assert_eq!(fs::read(&package).unwrap(), previous);
     }
+    fs::remove_dir(&original).unwrap();
+    fs::write(&original, saved).unwrap();
+    assert!(
+        verify_package(&legacy, &root, &package)
+            .unwrap()
+            .lossless_verified
+    );
+    assert!(
+        encode_fixture(&legacy, &root, &spec)
+            .unwrap()
+            .lossless_verified
+    );
+    assert!(
+        verify_package(&legacy, &root, &output)
+            .unwrap()
+            .lossless_verified
+    );
 }
 
 fn chapter_files() -> Vec<(&'static str, Vec<u8>)> {
@@ -458,22 +482,26 @@ fn explicit_direction_wins_and_tampered_comic_info_fails_verification() {
         .unwrap();
     assert!(xml.contains("<Manga>Yes</Manga>"));
     let modified = temp.path().join("modified.cbz");
-    write_zip(
-        &modified,
-        &[
-            ("page-00001.png", page.clone()),
-            (
-                "ComicInfo.xml",
-                xml.replace("<PageCount>1", "<PageCount>2").into_bytes(),
-            ),
-        ],
-    );
-    assert!(
-        verify_package(&project, &root, &modified)
-            .unwrap_err()
-            .to_string()
-            .contains("ComicInfo.xml")
-    );
+    for changed in [
+        xml.replace("<PageCount>1", "<PageCount>2"),
+        xml.replace("utf-8", "UTF-16"),
+        xml.replace("version=\"1.0\"", "version=\"1.0\" version=\"1.0\""),
+    ] {
+        assert_ne!(changed, xml);
+        write_zip(
+            &modified,
+            &[
+                ("page-00001.png", page.clone()),
+                ("ComicInfo.xml", changed.into_bytes()),
+            ],
+        );
+        assert!(
+            verify_package(&project, &root, &modified)
+                .unwrap_err()
+                .to_string()
+                .contains("ComicInfo.xml")
+        );
+    }
     let missing = temp.path().join("missing.cbz");
     write_zip(&missing, &[("page-00001.png", page)]);
     assert!(verify_package(&project, &root, &missing).is_err());
@@ -496,4 +524,86 @@ fn comic_info_rejects_dtds_malformed_xml_and_oversized_members() {
         assert!(import_project(&InputSpec::Cbz(path), &ImportOptions::default(), &root).is_err());
         assert!(load_project(&root).is_err());
     }
+}
+
+#[test]
+fn chapter_declaration_failure_allows_a_corrected_retry_in_each_container() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let folder = dir.join("chapter");
+    fs::create_dir(&folder).unwrap();
+    let cbz = dir.join("chapter.cbz");
+    let cbr = dir.join("chapter.cbr");
+    let specs = [
+        InputSpec::Folder(folder.clone()),
+        InputSpec::Cbz(cbz.clone()),
+        InputSpec::Cbr(cbr.clone()),
+    ];
+    let roots = [0, 1, 2].map(|i| WorkRoot::create(dir.join(i.to_string())).unwrap());
+    let mut files = chapter_files();
+    for (valid, xml) in [
+        (
+            false,
+            "<?xml version='1.0' encoding='utf-16'?><ComicInfo><Title>第１話</Title></ComicInfo>",
+        ),
+        (
+            false,
+            "<?xml standalone='yes'?><ComicInfo><Title>第１話</Title></ComicInfo>",
+        ),
+        (true, sidecars::CORRECTED),
+    ] {
+        files[1].1 = xml.as_bytes().to_vec();
+        for (name, bytes) in &files {
+            fs::write(folder.join(name), bytes).unwrap();
+        }
+        write_zip(&cbz, &files);
+        let entries: Vec<_> = files.iter().map(|(n, b)| (*n, b.as_slice())).collect();
+        fs::write(&cbr, rar::build_rar4(&entries)).unwrap();
+        for (input, root) in specs.iter().zip(&roots) {
+            let outcome = import_project(input, &ImportOptions::default(), root);
+            if valid {
+                let project = outcome.unwrap();
+                assert_eq!(
+                    project
+                        .source_spec
+                        .chapter_metadata
+                        .unwrap()
+                        .title
+                        .as_deref(),
+                    Some("第１話 & ★")
+                );
+                assert_eq!(project.reading_direction.as_deref(), Some("right-to-left"));
+            } else {
+                assert!(matches!(outcome, Err(e) if e.to_string().contains("ComicInfo.xml")));
+                assert!(!root.path().join("project.json").exists());
+                assert!(load_project(root).is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn invalid_declaration_variants_never_publish_a_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("chapter");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("001.png"), &chapter_files()[0].1).unwrap();
+    let root = WorkRoot::create(temp.path().join("reader")).unwrap();
+    for &xml in sidecars::REJECTED {
+        fs::write(folder.join("ComicInfo.xml"), xml).unwrap();
+        let result = import_project(
+            &InputSpec::Folder(folder.clone()),
+            &ImportOptions::default(),
+            &root,
+        );
+        assert!(
+            matches!(result, Err(e) if e.to_string().contains("ComicInfo.xml")),
+            "{xml:?}"
+        );
+        assert!(load_project(&root).is_err());
+    }
+    fs::write(folder.join("ComicInfo.xml"), " \t\r\n").unwrap();
+    let project =
+        import_project(&InputSpec::Folder(folder), &ImportOptions::default(), &root).unwrap();
+    assert!(project.source_spec.chapter_metadata.is_none());
 }

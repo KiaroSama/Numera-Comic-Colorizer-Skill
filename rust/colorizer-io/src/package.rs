@@ -99,10 +99,7 @@ fn verify_raster(
         )));
     }
     let actual = images::decode(bytes, MAX_PIXELS)?.image;
-    if actual.color() != expected.color()
-        || (actual.width(), actual.height()) != (expected.width(), expected.height())
-        || actual.as_bytes() != expected.as_bytes()
-    {
+    if !images::same_pixels(&actual, &expected) {
         return Err(invalid(format!("package pixel mismatch on page {}", i + 1)));
     }
     if bytes != original {

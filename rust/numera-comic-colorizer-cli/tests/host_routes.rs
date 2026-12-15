@@ -158,7 +158,8 @@ fn plan_before_palette_lock_has_no_bound_references() {
 fn cast_attempt_stays_retryable_until_approval_is_replaced() {
     let f = Flow::new(1);
     f.lock_palette(1);
-    f.build_masks(1);
+    // This empty cast packet exercises approval replacement without named regions.
+    f.ok(["masks", "build", "--project", f.project_arg()]);
     write(
         f.temp.path().join("roster.json"),
         &json!({"schema_version": 1, "appearances": []}),

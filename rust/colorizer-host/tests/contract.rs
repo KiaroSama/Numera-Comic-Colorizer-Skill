@@ -433,6 +433,13 @@ fn repair_prompt_only_names_the_failed_region_and_evidence() {
             srgb: [200, 160, 140],
         })
         .collect();
+    ex.job.region_mappings[1].target = Some(RegionTarget {
+        label: 2,
+        bounds: [0, 0, 4, 4],
+        interior: [1, 1],
+        labels_relpath: RelativeWorkPath::new("masks/labels.png").unwrap(),
+        labels_sha256: Sha256Digest::from_bytes(b"labels"),
+    });
     let evidence = Sha256Digest::from_bytes(b"review evidence");
     let prompt = build_repair_prompt(
         &ex.job,
@@ -444,6 +451,22 @@ fn repair_prompt_only_names_the_failed_region_and_evidence() {
     assert!(prompt.prompt.contains(region.as_str()));
     assert!(prompt.prompt.contains(evidence.as_str()));
     assert!(!prompt.prompt.contains("shirt-2"));
+    assert!(!prompt.prompt.contains("target.label"));
+    let spatial = build_repair_prompt(
+        &ex.job,
+        RouteSelection::SourceConditionedLocalMask,
+        &ex.job.region_mappings[1].region_id,
+        &evidence,
+    )
+    .unwrap();
+    assert!(spatial.prompt.contains("target.label"));
+    assert!(!spatial.prompt.contains("face-1"));
+    assert!(
+        build_prompt_pack(&ex.job, RouteSelection::SourceEditNativeMask)
+            .unwrap()
+            .prompt
+            .contains("target.label")
+    );
     assert!(
         build_repair_prompt(
             &ex.job,
@@ -485,4 +508,177 @@ fn oversized_next_receipt_preserves_snapshot_and_attempt_history() {
         ],
         prior
     );
+}
+
+#[test]
+fn multi_image_originals_are_quarantined_without_consuming_the_attempt() {
+    let mut ex = Exchange::new();
+    let dir = ex.root.path().join("candidates");
+    let initial = ex.result.artifacts[0].clone();
+    for (name, bytes) in [
+        (
+            "motion.png",
+            include_bytes!("../../../tests/fixtures/rasters/animated.png").as_slice(),
+        ),
+        (
+            "motion.webp",
+            include_bytes!("../../../tests/fixtures/rasters/animated.webp").as_slice(),
+        ),
+        (
+            "pages.tiff",
+            include_bytes!("../../../tests/fixtures/rasters/pages.tiff").as_slice(),
+        ),
+    ] {
+        let digest = Sha256Digest::from_bytes(bytes);
+        std::fs::write(dir.join(name), bytes).unwrap();
+        ex.result.artifacts[0] = ResultArtifact {
+            relpath: RelativeWorkPath::new(format!("candidates/{name}")).unwrap(),
+            format: None,
+            sha256: Some(digest),
+            ..initial.clone()
+        };
+        let IngestOutcome::Quarantined { reasons } = ex.ingest() else {
+            panic!("accepted multiple frames in {name}");
+        };
+        assert!(
+            reasons
+                .iter()
+                .any(|r| r.contains("animated or multi-image")),
+            "{name}: {reasons:?}"
+        );
+        assert_eq!(ex.state(), JobState::AwaitingHostRender);
+        assert!(
+            load_eligible_candidate(&ex.root, &ex.job.render_job_id)
+                .unwrap()
+                .is_none()
+        );
+    }
+    ex.result.artifacts[0] = initial;
+    assert!(matches!(ex.ingest(), IngestOutcome::CandidateReady(_)));
+}
+
+#[test]
+fn eligibility_rechecks_stored_pixels_and_rejects_disagreeing_receipts() {
+    let ex = Exchange::new();
+    let IngestOutcome::CandidateReady(candidate) = ex.ingest() else {
+        panic!("missing original");
+    };
+    let path = ex.root.resolve(&candidate.artifact.relpath).unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let load = || load_eligible_candidate(&ex.root, &ex.job.render_job_id);
+    image::RgbImage::from_pixel(4, 4, image::Rgb([1, 2, 3]))
+        .save(&path)
+        .unwrap();
+    assert!(load().is_err());
+    std::fs::write(&path, &original).unwrap();
+    let receipt = ex.root.path().join(format!(
+        "jobs/{}.{}.candidate.json",
+        ex.job.render_job_id, candidate.attempt_id
+    ));
+    let saved = std::fs::read(&receipt).unwrap();
+    let mut changed = candidate.clone();
+    changed.artifact.width = Some(5);
+    std::fs::write(&receipt, serde_json::to_vec(&changed).unwrap()).unwrap();
+    assert!(load().is_err());
+    std::fs::write(&receipt, b"{").unwrap();
+    assert!(load().is_err());
+    std::fs::write(&receipt, saved).unwrap();
+    assert_eq!(load().unwrap(), Some(candidate.clone()));
+    let (verified, image) = load_eligible_image(&ex.root, &ex.job.render_job_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(verified, candidate);
+    assert_eq!(image, image::load_from_memory(&original).unwrap());
+    assert_eq!(ex.state(), JobState::Validated);
+}
+
+#[test]
+fn split_scan_host_receipt_binds_the_original_and_the_correct_green() {
+    let mut ex = Exchange::new();
+    let bytes = include_bytes!("../../../tests/fixtures/rasters/split-green.jpg");
+    let artifact = &mut ex.result.artifacts[0];
+    artifact.relpath = RelativeWorkPath::new("candidates/green.jpg").unwrap();
+    artifact.sha256 = Some(Sha256Digest::from_bytes(bytes));
+    artifact.width = Some(16);
+    artifact.height = Some(16);
+    artifact.format = Some("jpg".into());
+    std::fs::write(ex.root.resolve(&artifact.relpath).unwrap(), bytes).unwrap();
+    ex.result.declared_transform =
+        Some(CoordinateTransform::uniform_scale_pad(4, 4, 16, 16).unwrap());
+    let IngestOutcome::CandidateReady(candidate) = ex.ingest() else {
+        panic!("expected a verified separate-scan host image");
+    };
+    let (receipt, pixels) = load_eligible_image(&ex.root, &ex.job.render_job_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt, candidate);
+    assert_eq!(receipt.sha256, Sha256Digest::from_bytes(bytes));
+    let rgb = pixels.into_rgb8();
+    assert_eq!(rgb.dimensions(), (16, 16));
+    assert!(rgb.pixels().all(|p| p[0] <= 2 && p[1] >= 253 && p[2] <= 3));
+}
+
+#[test]
+fn ordinary_stills_keep_their_format_and_measured_bytes() {
+    use image::ImageFormat::{Jpeg, Png, Tiff, WebP};
+
+    for format in [Png, Jpeg, WebP, Tiff] {
+        let mut ex = Exchange::new();
+        let ext = format.extensions_str()[0];
+        let rel = RelativeWorkPath::new(format!("candidates/still.{ext}")).unwrap();
+        let file = ex.root.resolve(&rel).unwrap();
+        image::RgbImage::from_pixel(4, 4, image::Rgb([100, 178, 221]))
+            .save_with_format(&file, format)
+            .unwrap();
+        let digest = Sha256Digest::from_file(&file).unwrap();
+        let artifact = &mut ex.result.artifacts[0];
+        artifact.relpath = rel;
+        artifact.sha256 = None;
+        artifact.format = None;
+        let IngestOutcome::CandidateReady(receipt) = ex.ingest() else {
+            panic!("expected a single {format:?} frame");
+        };
+        assert_eq!(receipt.sha256, digest);
+        assert_eq!(receipt.artifact.format.as_deref(), Some(ext));
+        let (verified, image) = load_eligible_image(&ex.root, &ex.job.render_job_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(verified, receipt);
+        assert_eq!((image.width(), image.height()), (4, 4));
+        assert_eq!(image, image::open(&file).unwrap());
+    }
+}
+
+#[test]
+fn two_originals_for_the_same_role_do_not_choose_a_winner_by_array_order() {
+    let mut ex = Exchange::new();
+    let id = &ex.job.render_job_id;
+    let history = ex.root.path().join(format!("jobs/{id}.attempts.json"));
+    let saved = std::fs::read(&history).unwrap();
+    let attempt: RenderAttempt = load(ex.temp.path(), "attempt.json");
+    let mut other = ex.result.artifacts[0].clone();
+    other.relpath = RelativeWorkPath::new("candidates/second.png").unwrap();
+    other.sha256 = None;
+    image::RgbImage::from_pixel(4, 4, image::Rgb([19, 34, 59]))
+        .save(ex.root.resolve(&other.relpath).unwrap())
+        .unwrap();
+    ex.result.artifacts.push(other);
+    for _ in 0..2 {
+        assert!(ex.result.validate_binding(&ex.job, &attempt).is_err());
+        let IngestOutcome::Quarantined { reasons } = ex.ingest() else {
+            panic!("accepted two different host originals in the same role");
+        };
+        assert!(
+            reasons
+                .iter()
+                .any(|reason| reason.contains("multiple originals"))
+        );
+        assert!(load_eligible_candidate(&ex.root, id).unwrap().is_none());
+        assert_eq!(std::fs::read(&history).unwrap(), saved);
+        ex.result.artifacts.reverse();
+    }
+    ex.result.artifacts[1].role = ArtifactRole::PaletteSheet;
+    assert!(ex.result.validate_binding(&ex.job, &attempt).is_ok());
+    assert!(matches!(ex.ingest(), IngestOutcome::CandidateReady(_)));
+    assert_eq!(ex.state(), JobState::Validated);
 }
