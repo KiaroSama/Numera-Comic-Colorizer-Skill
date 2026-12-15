@@ -78,6 +78,82 @@ fn automatic_selection_identifies_the_unreadable_job_and_preserves_the_render() 
 }
 
 #[test]
+fn request_schema_and_reader_agree_on_required_fields_and_reject_stray_objects() {
+    let f = unbound();
+    let job = prepare(&f).remove(0);
+    let schema: Value =
+        serde_json::from_str(include_str!("../../../../schemas/render-job.schema.json")).unwrap();
+    let request = serde_json::to_value(&job).unwrap();
+    assert_eq!(
+        serde_json::from_value::<RenderJobRequest>(request.clone()).unwrap(),
+        job
+    );
+    let required = schema["required"].as_array().unwrap();
+    let properties = schema["properties"].as_object().unwrap();
+    for field in required {
+        let name = field.as_str().unwrap();
+        assert!(properties.contains_key(name), "{name}");
+        assert!(request.get(name).is_some(), "{name}");
+    }
+    for name in request.as_object().unwrap().keys() {
+        assert!(properties.contains_key(name), "{name}");
+    }
+    for name in properties.keys() {
+        let mut omitted = request.clone();
+        omitted.as_object_mut().unwrap().remove(name);
+        let decoded = serde_json::from_value::<RenderJobRequest>(omitted);
+        assert_eq!(
+            decoded.is_err(),
+            required.iter().any(|field| field == name.as_str()),
+            "{name}"
+        );
+    }
+
+    submit_original(&f, &job);
+    let compose = [
+        "compose",
+        "--project",
+        f.project_arg(),
+        "--mode",
+        "smooth-field",
+        "--device",
+        "cpu",
+    ];
+    f.ok(compose);
+    let jobs = f.work.join("jobs");
+    let rendered = f.work.join("rendered");
+    let before = saved_files(&rendered);
+    let original = saved_files(&jobs);
+    let mut missing = request.clone();
+    missing.as_object_mut().unwrap().remove("prompt_text");
+    let mut wrong_type = request;
+    wrong_type["mask_rev"] = json!([]);
+    for (name, data) in [
+        ("draft", json!({})),
+        ("incomplete", missing),
+        ("wrong-type", wrong_type),
+    ] {
+        let file = jobs.join(format!("{name}.json"));
+        write(&file, &data);
+        let bytes = fs::read(&file).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), data);
+        assert!(serde_json::from_slice::<RenderJobRequest>(&bytes).is_err());
+        let damaged = saved_files(&jobs);
+        let result = run(f.temp.path(), compose);
+        assert!(!String::from_utf8_lossy(&result.stdout).contains(name));
+        assert_rejection(result, "VALIDATION", "JSON:");
+        assert_eq!(saved_files(&jobs), damaged);
+        assert_eq!(saved_files(&rendered), before);
+        let kept = f.temp.path().join(format!("{name}.json"));
+        fs::rename(file, &kept).unwrap();
+        assert_eq!(fs::read(kept).unwrap(), bytes);
+    }
+    f.ok(["status", "--project", f.project_arg()]);
+    f.ok(compose);
+    assert_eq!(saved_files(&jobs), original);
+}
+
+#[test]
 fn misplaced_request_reports_only_the_managed_filename_id_and_recovers() {
     let f = unbound();
     let job = prepare(&f).remove(0);

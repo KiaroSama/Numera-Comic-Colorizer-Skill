@@ -1,7 +1,7 @@
 {
   "name": "numera-comic-colorizer",
   "version": "1.2.4",
-  "description": "Use when coloring manga, manhwa, manhua, or comics. Preserve ink, text, and screentones. Start from page art or resume work. Review proposals, recover job records, and check PNG, CBZ, or PDF exports. Use approved colors and character sheets if provided.",
+  "description": "Use when coloring manga, manhwa, manhua, or comics. Preserve ink, text, and screentones. Start from page art or resume work. Check requests, review color proposals, and verify PNG, CBZ, or PDF exports. Use approved colors and character sheets if provided.",
   "license": "GPL-3.0-or-later",
   "author": "KiaroSama"
 }
