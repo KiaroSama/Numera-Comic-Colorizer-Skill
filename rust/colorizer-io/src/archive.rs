@@ -7,7 +7,7 @@ use rars::{ArchiveReadOptions, ArchiveReader};
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 use zip::{CompressionMethod, ZipArchive};

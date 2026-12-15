@@ -183,11 +183,11 @@ fn inline_images(doc: &Document, stream: &Stream) -> ColorizerResult<Option<Stre
             changed = true;
         }
     }
-    if incomplete {
-        return Err(bad("cannot preserve all inline images"));
-    }
     if !changed {
         return Ok(None);
+    }
+    if incomplete {
+        return Err(bad("cannot preserve all inline images"));
     }
     let encoded = commands.encode().map_err(bad)?;
     if encoded.len() > CONTENT_LIMIT {
@@ -223,9 +223,13 @@ pub(super) fn render_copy(
         .iter()
         .flat_map(|&id| doc.get_page_contents(id))
         .collect();
+    let resources = super::resources::reachable(&doc, pages)?;
     let mut changes = Vec::new();
     let mut size = bytes.len();
     for (&id, object) in &doc.objects {
+        if !contents.contains(&id) && !resources.contains(&id) {
+            continue;
+        }
         let Object::Stream(stream) = object else {
             continue;
         };
@@ -259,4 +263,26 @@ pub(super) fn render_copy(
     let mut buffer = RenderBuffer(Vec::with_capacity(size));
     patch.save_to(&mut buffer).map_err(bad)?;
     Ok(buffer.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lopdf::dictionary;
+
+    #[test]
+    fn an_unparsed_inline_image_only_blocks_a_rewrite() {
+        let doc = Document::new();
+        let mut bytes = b"% DCT\nBI /W 8 /H 1 /F /CCF ID abc EI\n".to_vec();
+        let stream = Stream::new(dictionary! {}, bytes.clone());
+        assert!(inline_images(&doc, &stream).unwrap().is_none());
+        bytes.extend_from_slice(b"BI /W 16 /H 16 /CS /RGB /BPC 8 /F /DCT ID ");
+        bytes.extend_from_slice(include_bytes!(
+            "../../../../tests/fixtures/rasters/split-green.jpg"
+        ));
+        bytes.extend_from_slice(b" EI\n");
+        let stream = Stream::new(dictionary! {}, bytes);
+        let result = inline_images(&doc, &stream);
+        assert!(matches!(result, Err(error) if error.to_string().contains("cannot preserve")));
+    }
 }

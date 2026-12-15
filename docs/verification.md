@@ -6,6 +6,7 @@
 | --- | --- |
 | Put the [green JPEG](../tests/fixtures/rasters/README.md) in an image object, a Flate wrapper and an inline image. Include an ordinary JPEG control. | At 72 DPI all 256 pixels remain green. Check both copies of the original file, the digest, a lossless PDF export and its verification. The Linux x64 summary records the renderer and imported values. |
 | Change the declared dimensions, truncate a scan or reduce the budget to 255 pixels. | No project is published. A corrected retry in the same workspace succeeds. |
+| Give the JPEG and PDF conflicting transforms, put a swatch in a referenced Form, and leave an oversized unused Form in the file. | The Adobe APP14 marker takes precedence. With neither setting, three components default to YCbCr. Only reachable resources affect the rendering copy. |
 | Change the page count, parent or child list. Remove a checksum byte or append data to a color or alpha stream. | Verification fails even if a permissive reader can still display the page. The unmodified file passes. |
 | Change the EXIF orientation in a PDF JPEG or mix recompressed pages with exact pages. | Reject inconsistent packages. Preserve original JPEG passthrough in a lossless CBZ. |
 | Check a real 16-bit PNG file above 128 MiB on Linux x64. | Directory and CBZ delivery checks accept approved bytes. Fresh imports keep their original limits. The test uses legal ancillary chunks to isolate file length from pixel count. |

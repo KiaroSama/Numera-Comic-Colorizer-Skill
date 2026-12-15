@@ -1,4 +1,5 @@
 mod jpeg;
+mod resources;
 
 use crate::{
     archive::check_count,

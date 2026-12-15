@@ -82,6 +82,11 @@ pub fn inspect_still(bytes: &[u8], format: ImageFormat) -> ColorizerResult<Optio
 // Compare component counts only for sequential DCT. Progressive scans normally
 // contain a subset. Skip entire length-delimited payloads, including thumbnails.
 fn separate_scans(bytes: &[u8]) -> Option<bool> {
+    scan_header(bytes).map(|(split, _)| split)
+}
+
+fn scan_header(bytes: &[u8]) -> Option<(bool, Option<u8>)> {
+    let mut adobe = None;
     let mut rest = bytes.strip_prefix(&[0xff, 0xd8])?;
     let mut components = None;
     loop {
@@ -99,10 +104,13 @@ fn separate_scans(bytes: &[u8]) -> Option<bool> {
         let payload = segment.get(2..)?;
         match marker {
             0xc0 | 0xc1 => components = Some(*payload.get(5)?),
-            0xc2 => return Some(false),
+            0xc2 => return Some((false, adobe)),
+            0xee if payload.starts_with(b"Adobe") && payload.len() >= 12 => {
+                adobe = Some(payload[11]);
+            }
             0xda => {
                 let count = *payload.first()?;
-                return Some(count < components?);
+                return Some((count < components?, adobe));
             }
             _ => {}
         }
@@ -145,21 +153,17 @@ pub fn split_pdf_jpeg(
     size: (u32, u32),
     color_transform: Option<i64>,
 ) -> ColorizerResult<Option<Vec<u8>>> {
-    if separate_scans(bytes) != Some(true) {
+    let Some((true, adobe)) = scan_header(bytes) else {
         return Ok(None);
-    }
-    let transform = match color_transform {
-        None => None,
-        Some(0) => Some(jpeg_decoder::ColorTransform::RGB),
-        Some(1) => Some(jpeg_decoder::ColorTransform::YCbCr),
+    };
+    // PDF 1.7, Table 3.11. The Adobe marker takes precedence, and
+    // three components default to YCbCr regardless of their identifiers.
+    let transform = match adobe.map(i64::from).or(color_transform).unwrap_or(1) {
+        0 => jpeg_decoder::ColorTransform::RGB,
+        1 => jpeg_decoder::ColorTransform::YCbCr,
         _ => return Err(invalid("invalid PDF JPEG ColorTransform")),
     };
-    let (format, samples) = separate_samples(bytes, size, transform)?;
-    if format != jpeg_decoder::PixelFormat::RGB24 {
-        return Err(invalid(
-            "separate-scan PDF JPEG needs three components. Export an RGB PDF and retry.",
-        ));
-    }
+    let (_, samples) = separate_samples(bytes, size, Some(transform))?;
     Ok(Some(samples))
 }
 
@@ -182,10 +186,15 @@ fn separate_samples(
     }
     let expected = pixels as usize * info.pixel_format.pixel_bytes();
     if let Some(transform) = transform {
+        if info.pixel_format != jpeg_decoder::PixelFormat::RGB24 {
+            return Err(invalid(
+                "separate-scan PDF JPEG needs three components. Export an RGB PDF and retry.",
+            ));
+        }
         decoder.set_color_transform(transform);
     }
     decoder.set_max_decoding_buffer_size(expected);
-    let mut data = decoder.decode().map_err(invalid)?;
+    let data = decoder.decode().map_err(invalid)?;
     if data.len() != expected {
         return Err(invalid("unexpected JPEG sample count"));
     }

@@ -145,3 +145,76 @@ fn rejected_embedded_scan_can_be_corrected_in_the_same_workspace() {
     options.max_pixels_per_page = 256;
     assert!(import_project(&input, &options, &root).is_ok());
 }
+
+#[test]
+fn pdf_color_transform_obeys_adobe_markers_and_the_three_component_default() {
+    use colorizer_vision::still::split_pdf_jpeg;
+    let samples = |bytes: &[u8], param| split_pdf_jpeg(bytes, (16, 16), param).unwrap().unwrap();
+    let rgb = samples(GREEN, Some(0));
+    let green = samples(GREEN, Some(1));
+    assert_ne!(rgb, green);
+    assert!(split_pdf_jpeg(GREEN, (16, 16), Some(2)).is_err());
+
+    // Do not let decoder heuristics choose RGB based on component names.
+    let mut named = GREEN.to_vec();
+    for (index, &name) in b"RGB".iter().enumerate() {
+        let id = 30 + 3 * index;
+        assert_eq!(named[id], index as u8);
+        named[id] = name;
+        let start = named
+            .windows(6)
+            .position(|s| s == [0xff, 0xda, 0, 8, 1, index as u8])
+            .unwrap();
+        named[start + 5] = name;
+    }
+    assert_eq!(samples(&named, None), green);
+    for (marker, param, expected) in [(1, 0, &green), (0, 1, &rgb)] {
+        let mut bytes = named.clone();
+        let mut app = b"\xff\xee\0\x0eAdobe\0\x64\0\0\0\0".to_vec();
+        app.push(marker);
+        bytes.splice(2..2, app);
+        assert_eq!(&samples(&bytes, Some(param)), expected);
+    }
+}
+
+#[test]
+fn pdf_import_ignores_oversized_orphan_forms_and_keeps_referenced_forms() {
+    let mut doc = Document::load_mem(&make_pdf("inline", 16)).unwrap();
+    let page = doc.page_iter().next().unwrap();
+    let id = doc.get_page_contents(page)[0];
+    let inline = doc
+        .get_object(id)
+        .unwrap()
+        .as_stream()
+        .unwrap()
+        .content
+        .clone();
+    let form = dictionary! {
+        "Type"=>"XObject","Subtype"=>"Form",
+        "BBox"=>vec![0.into(),0.into(),16.into(),16.into()],
+        "Resources"=>dictionary! {}
+    };
+    let mut orphan = Stream::new(form.clone(), vec![b' '; (16 << 20) + 1]);
+    orphan.compress().unwrap();
+    doc.add_object(orphan);
+    let used = doc.add_object(Stream::new(form, inline));
+    doc.get_dictionary_mut(page).unwrap().set(
+        "Resources",
+        dictionary! {"XObject"=>dictionary! {"Panel"=>used}},
+    );
+    doc.set_object(id, Stream::new(dictionary! {}, b"/Panel Do\n".to_vec()));
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("form.pdf");
+    doc.save(&path).unwrap();
+    let root = WorkRoot::create(temp.path()).unwrap();
+    let options = ImportOptions {
+        pdf_dpi: 72.0,
+        ..Default::default()
+    };
+    let project = import_project(&InputSpec::Pdf(path), &options, &root).unwrap();
+    let image = image::open(root.resolve(&project.pages[0].canonical_relpath).unwrap())
+        .unwrap()
+        .into_rgb8();
+    let p = image.get_pixel(8, 8);
+    assert!(p[0] <= 4 && p[1] >= 251 && p[2] <= 4, "{p:?}");
+}
