@@ -218,3 +218,129 @@ fn pdf_import_ignores_oversized_orphan_forms_and_keeps_referenced_forms() {
     let p = image.get_pixel(8, 8);
     assert!(p[0] <= 4 && p[1] >= 251 && p[2] <= 4, "{p:?}");
 }
+
+#[test]
+fn named_colors_and_fragmented_inline_images_keep_their_page_context() {
+    for (layout, valid) in [
+        ("inline", true),
+        ("xobject", true),
+        ("form", true),
+        ("shared", true),
+        ("wrong", false),
+        ("missing", false),
+        ("conflict", false),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("named.pdf");
+        let mut doc = Document::load_mem(&make_pdf("inline", 16)).unwrap();
+        let page = doc.page_iter().next().unwrap();
+        let parent = doc
+            .get_dictionary(page)
+            .unwrap()
+            .get(b"Parent")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let alias = doc.add_object(Object::from("DeviceRGB"));
+        let rgb = dictionary! {"ColorSpace"=>dictionary! {"PanelRGB"=>alias}};
+        let gray = dictionary! {"ColorSpace"=>dictionary! {"PanelRGB"=>"DeviceGray"}};
+        let mut resources = rgb.clone();
+        let mut first = b"q 16 0 0 16 0 0 cm BI /W 16 /H 16 /BPC 8 /CS /PanelRGB /F /DCT ".to_vec();
+        let mut second = b"ID ".to_vec();
+        second.extend_from_slice(&GREEN[..105]);
+        let mut last = GREEN[105..].to_vec();
+        last.extend_from_slice(b" EI Q\n");
+        let ids = match layout {
+            "xobject" => {
+                let image = doc.add_object(Stream::new(
+                    dictionary! {
+                        "Type"=>"XObject", "Subtype"=>"Image", "Width"=>16, "Height"=>16,
+                        "BitsPerComponent"=>8, "ColorSpace"=>"PanelRGB", "Filter"=>"DCTDecode"
+                    },
+                    GREEN.to_vec(),
+                ));
+                resources.set("XObject", dictionary! {"Photo"=>image});
+                vec![doc.add_object(Stream::new(
+                    dictionary! {},
+                    b"q 16 0 0 16 0 0 cm /Photo Do Q".to_vec(),
+                ))]
+            }
+            "form" => {
+                first.extend(second);
+                first.extend(last);
+                let form = doc.add_object(Stream::new(
+                    dictionary! {
+                        "Type"=>"XObject","Subtype"=>"Form",
+                        "BBox"=>vec![0.into(),0.into(),16.into(),16.into()],
+                        "Resources"=>rgb.clone()
+                    },
+                    first,
+                ));
+                resources = gray.clone();
+                resources.set("XObject", dictionary! {"Panel"=>form});
+                vec![doc.add_object(Stream::new(dictionary! {}, b"/Panel Do".to_vec()))]
+            }
+            _ => {
+                if layout == "wrong" {
+                    resources = gray.clone();
+                }
+                if layout == "missing" {
+                    resources = dictionary! {};
+                }
+                [first, second, last]
+                    .into_iter()
+                    .map(|part| {
+                        let mut stream = Stream::new(dictionary! {}, part);
+                        stream.compress().unwrap();
+                        doc.add_object(stream)
+                    })
+                    .collect()
+            }
+        };
+        let array = doc.add_object(Object::Array(
+            ids.into_iter().map(Object::Reference).collect(),
+        ));
+        let p = doc.get_dictionary_mut(page).unwrap();
+        p.remove(b"Resources");
+        p.set("Contents", array);
+        doc.get_dictionary_mut(parent)
+            .unwrap()
+            .set("Resources", resources);
+        let shared = matches!(layout, "shared" | "conflict");
+        if shared {
+            let mut copy = doc.get_dictionary(page).unwrap().clone();
+            copy.set("Resources", if valid { rgb } else { gray });
+            let other = doc.add_object(copy);
+            let pages = doc.get_dictionary_mut(parent).unwrap();
+            pages.set(
+                "Kids",
+                vec![Object::Reference(page), Object::Reference(other)],
+            );
+            pages.set("Count", 2);
+        }
+        doc.save(&path).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let root = WorkRoot::create(temp.path()).unwrap();
+        let options = ImportOptions {
+            pdf_dpi: 72.0,
+            ..Default::default()
+        };
+        let project = import_project(&InputSpec::Pdf(path.clone()), &options, &root);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        if !valid {
+            assert!(project.is_err(), "{layout}");
+            continue;
+        }
+        let project = project.unwrap_or_else(|e| panic!("{layout}: {e}"));
+        assert_eq!(project.pages.len(), if shared { 2 } else { 1 });
+        for page in project.pages {
+            let rgb = image::open(root.resolve(&page.canonical_relpath).unwrap())
+                .unwrap()
+                .into_rgb8();
+            assert_eq!(rgb.dimensions(), (16, 16));
+            for p in rgb.pixels() {
+                assert!(p[0] <= 4 && p[1] >= 251 && p[2] <= 4, "{layout}: {p:?}");
+            }
+        }
+    }
+}

@@ -270,8 +270,6 @@ pub(crate) fn rasterize(
     let transforms = pages
         .iter()
         .map(|&id| {
-            doc.get_page_content_with_limit(id, 16 << 20)
-                .map_err(|e| invalid(format!("PDF page content: {e}")))?;
             let page = doc
                 .get_dictionary(id)
                 .map_err(|e| invalid(format!("PDF page: {e}")))?;

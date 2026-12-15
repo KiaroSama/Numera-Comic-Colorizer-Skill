@@ -1,5 +1,6 @@
 //! The PDF renderer has its own JPEG decoder. Normalize only the split scans
 //! it cannot render reliably. Append replacements to a temporary render copy.
+use super::resources;
 use crate::{
     export::zlib,
     images::{MAX_INPUT, MAX_PAGE_BYTES},
@@ -11,7 +12,6 @@ use lopdf::{
 };
 use std::{
     borrow::Cow,
-    collections::HashSet,
     io::{self, Write},
 };
 
@@ -37,7 +37,12 @@ fn resolved<'a>(doc: &'a Document, obj: &'a Object) -> ColorizerResult<&'a Objec
 }
 
 // Decode any wrapper filters without sending the final DCT stream to lopdf.
-fn replacement(doc: &Document, stream: &Stream, inline: bool) -> ColorizerResult<Option<Stream>> {
+fn replacement(
+    doc: &Document,
+    stream: &Stream,
+    inline: bool,
+    scopes: &[&Dictionary],
+) -> ColorizerResult<Option<Stream>> {
     let get = |short: &[u8], long: &[u8]| field(doc, &stream.dict, short, long);
     let Some(filter) = get(b"F", b"Filter") else {
         return Ok(None);
@@ -100,23 +105,8 @@ fn replacement(doc: &Document, stream: &Stream, inline: bool) -> ColorizerResult
     let Some(samples) = colorizer_vision::still::split_pdf_jpeg(&jpeg, size, transform)? else {
         return Ok(None);
     };
-    let color = get(b"CS", b"ColorSpace");
-    let rgb = match color {
-        Some(Object::Name(n)) => matches!(n.as_slice(), b"RGB" | b"DeviceRGB"),
-        Some(Object::Array(items)) => match items.as_slice() {
-            [kind, profile] if resolved(doc, kind)?.as_name().ok() == Some(b"ICCBased") => {
-                resolved(doc, profile)?
-                    .as_stream()
-                    .ok()
-                    .and_then(|p| p.dict.get_deref(b"N", doc).ok())
-                    .and_then(|v| v.as_i64().ok())
-                    == Some(3)
-            }
-            [kind, _] => resolved(doc, kind)?.as_name().ok() == Some(b"CalRGB"),
-            _ => false,
-        },
-        _ => false,
-    };
+    let rgb =
+        get(b"CS", b"ColorSpace").is_some_and(|color| resources::supported(doc, color, scopes));
     if !rgb || dimension(b"BPC", b"BitsPerComponent")? != 8 {
         return Err(bad(
             "unsupported separate-scan JPEG color space. Export an 8-bit RGB PDF and retry.",
@@ -153,14 +143,15 @@ fn ascii_hex(data: &[u8]) -> ColorizerResult<Vec<u8>> {
     Ok(encoded)
 }
 
-fn inline_images(doc: &Document, stream: &Stream) -> ColorizerResult<Option<Stream>> {
-    let content = stream
-        .get_plain_content_with_limit(CONTENT_LIMIT)
-        .map_err(bad)?;
+fn inline_images(
+    doc: &Document,
+    content: &[u8],
+    scopes: &[&Dictionary],
+) -> ColorizerResult<Option<Vec<u8>>> {
     if !content.windows(2).any(|w| w == b"BI") || !content.windows(3).any(|w| w == b"DCT") {
         return Ok(None);
     }
-    let mut commands = Content::decode_strict(&content).map_err(bad)?;
+    let mut commands = Content::decode_strict(content).map_err(bad)?;
     let mut changed = false;
     let mut incomplete = false;
     let mut size = content.len();
@@ -172,7 +163,7 @@ fn inline_images(doc: &Document, stream: &Stream) -> ColorizerResult<Option<Stre
             incomplete = true;
             continue;
         };
-        if let Some(fixed) = replacement(doc, image, true)? {
+        if let Some(fixed) = replacement(doc, image, true, scopes)? {
             size = size
                 .saturating_sub(image.content.len())
                 .saturating_add(fixed.content.len());
@@ -193,9 +184,32 @@ fn inline_images(doc: &Document, stream: &Stream) -> ColorizerResult<Option<Stre
     if encoded.len() > CONTENT_LIMIT {
         return Err(bad("page content exceeds limit"));
     }
-    let mut out = Stream::new(stream.dict.clone(), Vec::new());
-    out.set_plain_content(encoded);
-    Ok(Some(out))
+    Ok(Some(encoded))
+}
+
+// Concatenate in order with one budget. Adding a separator here may change
+// binary image data when the stream boundary falls inside a JPEG scan.
+fn page_content(doc: &Document, id: ObjectId) -> ColorizerResult<Vec<u8>> {
+    let mut content = Vec::new();
+    for stream_id in doc.get_page_contents(id) {
+        let stream = doc
+            .get_object(stream_id)
+            .and_then(Object::as_stream)
+            .map_err(bad)?;
+        let part = stream
+            .get_plain_content_with_limit(CONTENT_LIMIT - content.len())
+            .map_err(bad)?;
+        content.extend_from_slice(&part);
+    }
+    Ok(content)
+}
+
+fn charge(size: &mut usize, extra: usize) -> ColorizerResult<()> {
+    *size = size.saturating_add(extra);
+    if *size > MAX_INPUT as usize {
+        return Err(ColorizerError::BudgetExhausted("PDF render copy".into()));
+    }
+    Ok(())
 }
 
 struct RenderBuffer(Vec<u8>);
@@ -219,47 +233,56 @@ pub(super) fn render_copy(
     doc: Document,
     pages: &[ObjectId],
 ) -> ColorizerResult<Vec<u8>> {
-    let contents: HashSet<_> = pages
-        .iter()
-        .flat_map(|&id| doc.get_page_contents(id))
-        .collect();
-    let resources = super::resources::reachable(&doc, pages)?;
-    let mut changes = Vec::new();
+    let mut update = Document::new_from_prev(&doc);
     let mut size = bytes.len();
-    for (&id, object) in &doc.objects {
-        if !contents.contains(&id) && !resources.contains(&id) {
-            continue;
+    for &page in pages {
+        let content = page_content(&doc, page)?;
+        let scope = resources::page_scope(&doc, page)?;
+        if let Some(fixed) = inline_images(&doc, &content, scope.as_slice())? {
+            charge(&mut size, fixed.len())?;
+            // Never replace individual streams that another page may share.
+            let id = update
+                .try_add_object(Stream::new(Dictionary::new(), fixed))
+                .map_err(bad)?;
+            let mut dict = doc.get_dictionary(page).map_err(bad)?.clone();
+            dict.set("Contents", id);
+            update.set_object(page, dict);
         }
-        let Object::Stream(stream) = object else {
-            continue;
-        };
+    }
+    for (id, scopes) in resources::reachable(&doc, pages)? {
+        let stream = doc
+            .get_object(id)
+            .and_then(Object::as_stream)
+            .map_err(bad)?;
         let subtype = stream
             .dict
             .get_deref(b"Subtype", &doc)
             .and_then(Object::as_name)
             .ok();
-        let update = if subtype == Some(b"Image") {
-            replacement(&doc, stream, false)?
-        } else if contents.contains(&id) || subtype == Some(b"Form") {
-            inline_images(&doc, stream)?
-        } else {
-            None
-        };
-        if let Some(fixed) = update {
-            size = size.saturating_add(fixed.content.len());
-            if size > MAX_INPUT as usize {
-                return Err(ColorizerError::BudgetExhausted("PDF render copy".into()));
+        let fixed = match subtype {
+            Some(b"Image") => replacement(&doc, stream, false, &scopes)?,
+            Some(b"Form") => {
+                let content = stream
+                    .get_plain_content_with_limit(CONTENT_LIMIT)
+                    .map_err(bad)?;
+                inline_images(&doc, &content, &scopes)?.map(|bytes| {
+                    let mut form = Stream::new(stream.dict.clone(), Vec::new());
+                    form.set_plain_content(bytes);
+                    form
+                })
             }
-            changes.push((id, fixed));
+            _ => None,
+        };
+        if let Some(fixed) = fixed {
+            charge(&mut size, fixed.content.len())?;
+            update.set_object(id, fixed);
         }
     }
-    if changes.is_empty() {
+    if update.objects.is_empty() {
         return Ok(bytes);
     }
     let mut patch = IncrementalDocument::create_from(bytes, doc);
-    for (id, stream) in changes {
-        patch.new_document.set_object(id, stream);
-    }
+    patch.new_document = update;
     let mut buffer = RenderBuffer(Vec::with_capacity(size));
     patch.save_to(&mut buffer).map_err(bad)?;
     Ok(buffer.0)
@@ -268,21 +291,18 @@ pub(super) fn render_copy(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lopdf::dictionary;
 
     #[test]
     fn an_unparsed_inline_image_only_blocks_a_rewrite() {
         let doc = Document::new();
         let mut bytes = b"% DCT\nBI /W 8 /H 1 /F /CCF ID abc EI\n".to_vec();
-        let stream = Stream::new(dictionary! {}, bytes.clone());
-        assert!(inline_images(&doc, &stream).unwrap().is_none());
+        assert!(inline_images(&doc, &bytes, &[]).unwrap().is_none());
         bytes.extend_from_slice(b"BI /W 16 /H 16 /CS /RGB /BPC 8 /F /DCT ID ");
         bytes.extend_from_slice(include_bytes!(
             "../../../../tests/fixtures/rasters/split-green.jpg"
         ));
         bytes.extend_from_slice(b" EI\n");
-        let stream = Stream::new(dictionary! {}, bytes);
-        let result = inline_images(&doc, &stream);
+        let result = inline_images(&doc, &bytes, &[]);
         assert!(matches!(result, Err(error) if error.to_string().contains("cannot preserve")));
     }
 }
