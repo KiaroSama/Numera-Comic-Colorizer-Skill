@@ -149,6 +149,23 @@ pub(crate) fn jobs(action: Jobs) -> ColorizerResult<Value> {
     }
 }
 
+/// Keep parser details and stable codes without echoing an arbitrary workspace filename.
+pub(crate) fn job_record_error(id: &str, error: ColorizerError) -> ColorizerError {
+    let Some(digest) = id.strip_prefix("job-") else {
+        return error;
+    };
+    if Sha256Digest::new(digest).is_err() {
+        return error;
+    }
+    match error {
+        ColorizerError::Validation(reason) => invalid(format!("render job {id}: {reason}")),
+        ColorizerError::Conflict(reason) => {
+            ColorizerError::Conflict(format!("render job {id}: {reason}"))
+        }
+        other => other,
+    }
+}
+
 pub(crate) fn requests(root: &WorkRoot) -> ColorizerResult<Vec<RenderJobRequest>> {
     let mut requests = Vec::new();
     let mut entries = fs::read_dir(path(root, "jobs")?)?.collect::<Result<Vec<_>, _>>()?;
@@ -156,11 +173,15 @@ pub(crate) fn requests(root: &WorkRoot) -> ColorizerResult<Vec<RenderJobRequest>
     for entry in entries {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        if !name.ends_with(".json") || name == "plan.json" || name.matches('.').count() != 1 {
+        let Some(id) = name.strip_suffix(".json") else {
+            continue;
+        };
+        if id == "plan" || id.contains('.') {
             continue;
         }
-        let request: RenderJobRequest = read(&path(root, format!("jobs/{name}"))?)?;
-        if name != format!("{}.json", request.render_job_id) {
+        let request: RenderJobRequest = read(&path(root, format!("jobs/{name}"))?)
+            .map_err(|error| job_record_error(id, error))?;
+        if id != request.render_job_id {
             return Err(invalid("request filename differs from the recorded job ID"));
         }
         requests.push(request);
@@ -177,7 +198,8 @@ pub(crate) fn history(
         let all: Option<Vec<RenderAttempt>> = optional(&path(
             root,
             format!("jobs/{}.attempts.json", request.render_job_id),
-        )?)?;
+        )?)
+        .map_err(|error| job_record_error(&request.render_job_id, error))?;
         if let Some(all) = all {
             attempts.extend(all);
         }
