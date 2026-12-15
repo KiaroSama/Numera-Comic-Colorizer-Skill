@@ -7,7 +7,7 @@
   "plugins": [
     {
       "name": "numera-comic-colorizer",
-      "description": "Use when coloring manga, manhwa, manhua, or comics. Preserve ink, text, and screentones. Start from page art or resume work. Review proposals, resolve job errors, and verify PNG, CBZ, or PDF exports. Use approved colors and character sheets if provided.",
+      "description": "Use when coloring manga, manhwa, manhua, or comics. Preserve ink, text, and screentones. Start from page art or resume work. Review proposals, recover job records, and check PNG, CBZ, or PDF exports. Use approved colors and character sheets if provided.",
       "source": {
         "source": "url",
         "url": "https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill.git"

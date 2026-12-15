@@ -1,6 +1,6 @@
 ---
 name: numera-comic-colorizer
-description: Use when coloring manga, manhwa, manhua, or comics. Preserve ink, text, and screentones. Start from page art or resume work. Review proposals, resolve job errors, and verify PNG, CBZ, or PDF exports. Use approved colors and character sheets if provided.
+description: Use when coloring manga, manhwa, manhua, or comics. Preserve ink, text, and screentones. Start from page art or resume work. Review proposals, recover job records, and check PNG, CBZ, or PDF exports. Use approved colors and character sheets if provided.
 license: GPL-3.0-or-later
 metadata:
   version: "1.2.4"
@@ -86,7 +86,7 @@ Run `qa package` on the delivery. It verifies exact decoded pixels for lossless 
 
 - A changed protected or uncertain pixel, or any change outside the editable mask. Preserve ink, text, sound effects, gutters, and screentone details as defined by the masks. Read [preservation](references/preservation.md) before editing masks or composing.
 - A missing, stale, failed, or self-approved review receipt. Run `qa check --fail-on-defects`, `qa verify-review`, `export`, then `qa package`. Stop when a step fails. Mark any `preview` as unfinished and never present it as verified delivery.
-- If two verified proposals tie, compare them before choosing one with `compose --mode smooth-field --job <job-id>`. Keep both receipts. Choosing a job does not change its eligibility. If verification fails, use the job ID in the diagnostic when available. Check the saved requests and receipts before retrying.
+- If two verified proposals tie, compare them before choosing one with `compose --mode smooth-field --job <job-id>`. Keep both receipts. Choosing a job does not change its eligibility. If verification fails, use the job ID in the diagnostic when available. Check the full job directory against the saved requests and receipts before retrying.
 - When a page uses a host result, a missing original, unverified crop placement or unknown submission outcome blocks delivery. A waiting host request cannot supply that page. Consult its saved recovery reason before retrying. A separately composed local render can ship after it passes its own QA and review. See [host image tools](references/host-image-tools.md) and [recovery](references/recovery.md).
 
 Read [reference research](references/reference-research.md) for source priority and search limits, [color policy](references/color-policy.md) for character states and scene light, [quality review](references/quality-review.md) before Stage 5, and [GPU policy](references/gpu-policy.md) when selecting or diagnosing a compute device.

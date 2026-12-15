@@ -1,9 +1,9 @@
 {
   "$schema": "https://code.claude.com/schemas/marketplace.json",
   "name": "numera-comic-colorizer-skill",
-  "description": "Use when coloring manga, manhwa, manhua, or comics. Preserve ink, text, and screentones. Start from page art or resume work. Review proposals, resolve job errors, and verify PNG, CBZ, or PDF exports. Use approved colors and character sheets if provided.",
+  "description": "Use when coloring manga, manhwa, manhua, or comics. Preserve ink, text, and screentones. Start from page art or resume work. Review proposals, recover job records, and check PNG, CBZ, or PDF exports. Use approved colors and character sheets if provided.",
   "metadata": {
-    "description": "Use when coloring manga, manhwa, manhua, or comics. Preserve ink, text, and screentones. Start from page art or resume work. Review proposals, resolve job errors, and verify PNG, CBZ, or PDF exports. Use approved colors and character sheets if provided."
+    "description": "Use when coloring manga, manhwa, manhua, or comics. Preserve ink, text, and screentones. Start from page art or resume work. Review proposals, recover job records, and check PNG, CBZ, or PDF exports. Use approved colors and character sheets if provided."
   },
   "owner": {
     "name": "Kiaro Sama",
@@ -14,7 +14,7 @@
     {
       "name": "numera-comic-colorizer",
       "source": "./",
-      "description": "Use when coloring manga, manhwa, manhua, or comics. Preserve ink, text, and screentones. Start from page art or resume work. Review proposals, resolve job errors, and verify PNG, CBZ, or PDF exports. Use approved colors and character sheets if provided.",
+      "description": "Use when coloring manga, manhwa, manhua, or comics. Preserve ink, text, and screentones. Start from page art or resume work. Review proposals, recover job records, and check PNG, CBZ, or PDF exports. Use approved colors and character sheets if provided.",
       "version": "1.2.4",
       "author": {
         "name": "Kiaro Sama",

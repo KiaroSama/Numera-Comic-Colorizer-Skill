@@ -182,7 +182,10 @@ pub(crate) fn requests(root: &WorkRoot) -> ColorizerResult<Vec<RenderJobRequest>
         let request: RenderJobRequest = read(&path(root, format!("jobs/{name}"))?)
             .map_err(|error| job_record_error(id, error))?;
         if id != request.render_job_id {
-            return Err(invalid("request filename differs from the recorded job ID"));
+            return Err(job_record_error(
+                id,
+                invalid("request filename differs from the recorded job ID"),
+            ));
         }
         requests.push(request);
     }
