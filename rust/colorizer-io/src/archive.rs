@@ -72,6 +72,13 @@ impl ZipPages {
         }
         let bad = |e| invalid(format!("ZIP archive: {e}"));
         let mut archive = ZipArchive::new(file).map_err(bad)?;
+        // ZipArchive indexes by raw name. Its length and indexed entries
+        // already collapse exact duplicates before our normalized-name check.
+        if archive.has_duplicate_names() {
+            return Err(invalid(
+                "duplicate archive member name in CBZ. Give each page a unique name and keep only one ComicInfo.xml before retrying.",
+            ));
+        }
         if archive.len() > MAX_MEMBERS {
             return Err(ColorizerError::BudgetExhausted("ZIP member limit".into()));
         }

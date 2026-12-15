@@ -26,6 +26,86 @@ fn write_zip(path: &Path, files: &[(&str, &[u8])]) {
     zip.finish().unwrap();
 }
 
+// ZipWriter requires unique names. Rename both the local and central records
+// without changing their lengths, compressed data or checksums.
+fn duplicate_name(path: &Path, from: &str, to: &str) {
+    assert_eq!(from.len(), to.len());
+    let mut bytes = fs::read(path).unwrap();
+    let offsets: Vec<_> = bytes
+        .windows(from.len())
+        .enumerate()
+        .filter_map(|(i, s)| (s == from.as_bytes()).then_some(i))
+        .collect();
+    assert_eq!(offsets.len(), 2);
+    for i in offsets {
+        bytes[i..i + from.len()].copy_from_slice(to.as_bytes());
+    }
+    fs::write(path, bytes).unwrap();
+}
+
+fn check_duplicate_members(f: &Flow, page: &[u8], xml: &[u8]) {
+    let dir = f.temp.path();
+    let path = dir.join("duplicate.cbz");
+    let image = ("page-00001.png", page);
+    let info = ("ComicInfo.xml", xml);
+    for (alias, original, files) in [
+        (
+            "page-00002.png",
+            image.0,
+            [("page-00002.png", page), image, info],
+        ),
+        (
+            "OtherInfo.xml",
+            info.0,
+            [image, ("OtherInfo.xml", b"<ComicInfo/>".as_slice()), info],
+        ),
+    ] {
+        write_zip(&path, &files);
+        duplicate_name(&path, alias, original);
+        let rejected = [
+            run(dir, ["import", "duplicate.cbz", "--out", "Recovered"]),
+            run(
+                dir,
+                [
+                    "qa",
+                    "package",
+                    "--project",
+                    f.project_arg(),
+                    "--package",
+                    "duplicate.cbz",
+                ],
+            ),
+        ];
+        for output in rejected {
+            let message = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                !output.status.success() && message.contains("duplicate archive member"),
+                "{alias}: {message}"
+            );
+        }
+        assert!(!dir.join("Recovered/work/project.json").exists());
+    }
+    write_zip(&path, &[image, info]);
+    assert_eq!(
+        f.ok(["import", "duplicate.cbz", "--out", "Recovered"])["pages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        f.ok([
+            "qa",
+            "package",
+            "--project",
+            f.project_arg(),
+            "--package",
+            "duplicate.cbz"
+        ])["lossless_verified"],
+        true
+    );
+}
+
 fn chapter(dir: &Path, name: &str, png: &[u8], xml: &str) {
     let input = dir.join(name);
     let files = [("page-00001.png", png), ("ComicInfo.xml", xml.as_bytes())];
@@ -73,6 +153,9 @@ fn verify_delivery(f: &Flow, original: &[u8]) {
         .unwrap();
     assert!(metadata.contains("<Title>第１話 &amp; ★</Title>"));
     assert!(metadata.contains("<Manga>YesAndRightToLeft</Manga>"));
+    if f.project().source_spec.kind == colorizer_ir::SourceKind::Cbz {
+        check_duplicate_members(f, &page, metadata.as_bytes());
+    }
     let changed = metadata.replacen("encoding=\"utf-8\"", "encoding=\"UTF-16\"", 1);
     assert_ne!(metadata, changed);
     let path = dir.join("copy.cbz");
