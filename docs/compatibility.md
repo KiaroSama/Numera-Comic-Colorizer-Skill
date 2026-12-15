@@ -45,6 +45,8 @@ If an older import looks wrong, keep the existing workspace and import the origi
 
 A chapter sidecar can omit the XML declaration. If present, it must begin with `version="1.0"` after `<?xml`, followed by optional `encoding` and then optional `standalone="yes"` or `standalone="no"`. Use UTF-8 with or without a byte order mark. The reader also accepts the UTF8 spelling and US-ASCII for an entirely ASCII file. Empty or XML-whitespace-only sidecars count as absent. Correct an invalid declaration at the source before retrying. Package verification applies the same rules to a delivered CBZ.
 
+CBZ import and package QA reject duplicate member names, including repeated page paths and repeated `ComicInfo.xml` entries. Rebuild the archive with a unique path for every page and at most one chapter sidecar. Retry a rejected import in the same workspace. For a chapter already imported with an older CLI, inspect the original archive's complete entry list, then reimport a corrected copy into a new workspace if a page was omitted. Keep the previous workspace until you have compared page order and reviewed the corrected chapter.
+
 CBZ, CBR, and folder imports read `ComicInfo.xml` when present. The ten fields supported through CBZ export are `Title`, `Series`, `Number`, `Volume`, `Summary`, `Writer`, `Penciller`, `Colorist`, `LanguageISO`, and `Manga`. Export regenerates `PageCount` from the delivery and writes `BlackAndWhite=No` when it emits `ComicInfo.xml`. It drops unsupported fields such as `Publisher` and XML comments.
 
 `<Manga>YesAndRightToLeft</Manga>` sets right-to-left unless you pass `--reading-direction ltr` or `--reading-direction rtl`. Export updates `Manga` to reflect that choice.
