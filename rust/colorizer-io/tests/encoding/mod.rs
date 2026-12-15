@@ -2,9 +2,11 @@ use crate::{ExportSpec, PackageReport};
 use colorizer_ir::{ColorizerResult, Project, WorkRoot};
 
 mod audit_packaging_io;
+mod delivery;
 mod import_export;
 mod pdf_crop_and_metadata;
 mod pdf_icc_profile;
+mod pdf_jpeg;
 mod pdf_user_units;
 #[path = "../support/rar.rs"]
 mod rar;

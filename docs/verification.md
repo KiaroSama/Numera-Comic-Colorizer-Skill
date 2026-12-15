@@ -1,5 +1,20 @@
 # Verification
 
+## PDF color and delivery regressions
+
+| Check | Required result |
+| --- | --- |
+| Put the [green JPEG](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/blob/946c09d18dfb7a0e37407ecf2797265796c03899/tests/fixtures/rasters/README.md) in an image object, a Flate wrapper and an inline image. Include an ordinary JPEG control. | At 72 DPI all 256 pixels remain green. Check both copies of the original file, the digest, a lossless PDF export and its verification. The Linux x64 summary records the renderer and imported values. |
+| Change the declared dimensions, truncate a scan or reduce the budget to 255 pixels. | No project is published. A corrected retry in the same workspace succeeds. |
+| Give the JPEG and PDF conflicting transforms, put a swatch in a referenced Form, and leave an oversized unused Form in the file. | The Adobe APP14 marker takes precedence. With neither setting, three components default to YCbCr. Only reachable resources affect the rendering copy. |
+| Split an inline JPEG across three page streams and use a named RGB space in inherited resources, a Form and a shared page. | Preserve the image in all valid contexts. Reject missing or incompatible color mappings. Do not modify content shared with another page. |
+| Check a Type 3 font with a local RGB name and one that inherits its page mapping. Exercise the resource work limit. | Resolve colors in each scope and reject a conflicting shared use. Accept the exact budget and reject a larger batch before adding it. |
+| Change the page count, parent or child list. Remove a checksum byte or append data to a color or alpha stream. | Verification fails even if a permissive reader can still display the page. The unmodified file passes. |
+| Change the EXIF orientation in a PDF JPEG or mix recompressed pages with exact pages. | Reject inconsistent packages. Preserve original JPEG passthrough in a lossless CBZ. |
+| Check a real 16-bit PNG file above 128 MiB on Linux x64. | Directory and CBZ delivery checks accept approved bytes. Fresh imports keep their original limits. The test uses legal ancillary chunks to isolate file length from pixel count. |
+
+See [Hayro's DCT reader](https://github.com/LaurenzV/hayro/blob/3edadef18b22fa36c9e836306beac99282fa1ff7/hayro-syntax/src/filter/dct.rs), [the upstream JPEG reproduction](https://github.com/etemesi254/zune-image/issues/496), [RFC 1950](https://www.rfc-editor.org/rfc/rfc1950.html) and [flate2 stream completion](https://docs.rs/flate2/1.1.11/flate2/enum.Status.html).
+
 ## Dependency refresh after 1.2.3
 
 The 1.2.4 lockfile includes these updates and a separate decoder for JPEGs with split component scans.
