@@ -2,6 +2,8 @@
 
 Run `status --project <path>` and `resume --project <path>` on the existing project. Read the journal and `work/logs/` to locate the last committed step. Preserve original files, accepted pages, and passing receipts whose evidence has not changed. Resume only missing or invalidated work.
 
+An older PDF project needs its retained original to verify page size and cropping. A directory at that path cannot stand in for the file. Restore the exact original from your backup and rerun package verification. If the original is lost or the saved crop differs, reimport the source into a new project and review the affected pages again.
+
 If a reviewed page appears under `unaccepted_pages`, look for its entry in `recovery.blocked_review_reasons`. Restore the matching QA, original files and review ledger. Run `qa verify-review` and check `resume` again. This also records an older approval for an unchanged color page without rendering it. Keep a missing receipt out of the host queue until the reviewer explicitly reopens the page.
 
 `ready_job_ids` contains requests whose stored route and current project inputs allow a new attempt. Read `blocked_job_reasons` for each blocked ID. Re-prepare obsolete requests after updating the palette or host. Use `reconcile_attempts` to look up an existing attempt by its original job and attempt IDs. The CLI checks the supplied host capabilities again before recording a new intent.

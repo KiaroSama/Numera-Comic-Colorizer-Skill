@@ -36,6 +36,24 @@ macro_rules! validated_string {
     };
 }
 
+/// Check the source type before opening and the actual handle before reading.
+/// Callers must still cap the stream in case a regular file grows after this check.
+pub fn open_regular_input(path: &Path, limit: u64) -> ColorizerResult<File> {
+    let invalid = || ColorizerError::InvalidPath("expected a regular input file".into());
+    if !path.metadata()?.is_file() {
+        return Err(invalid());
+    }
+    let file = File::open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(invalid());
+    }
+    if metadata.len() > limit {
+        return Err(ColorizerError::BudgetExhausted("input byte limit".into()));
+    }
+    Ok(file)
+}
+
 validated_string!(Sha256Digest);
 impl Sha256Digest {
     pub fn new(value: impl Into<String>) -> ColorizerResult<Self> {
@@ -60,16 +78,11 @@ impl Sha256Digest {
     }
     /// Check the open handle and cap the stream in case the file grows during hashing.
     pub fn from_bounded_file(path: impl AsRef<Path>, limit: u64) -> ColorizerResult<Self> {
-        let file = File::open(path)?;
-        let meta = file.metadata()?;
-        let exceeded = || ColorizerError::BudgetExhausted("file digest size".into());
-        if !meta.is_file() || meta.len() > limit {
-            return Err(exceeded());
-        }
+        let file = open_regular_input(path.as_ref(), limit)?;
         let mut bytes = file.take(limit.saturating_add(1));
         let digest = Self::from_reader(&mut bytes)?;
         if bytes.limit() == 0 {
-            return Err(exceeded());
+            return Err(ColorizerError::BudgetExhausted("file digest size".into()));
         }
         Ok(digest)
     }

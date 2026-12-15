@@ -325,6 +325,27 @@ fn recovery_finishes_intent_before_and_after_promotion() {
 }
 
 #[test]
+fn bounded_file_digest_distinguishes_a_directory_from_a_large_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("original.pdf");
+    fs::create_dir(&path).unwrap();
+    assert!(matches!(
+        Sha256Digest::from_bounded_file(&path, 1),
+        Err(ColorizerError::InvalidPath(_))
+    ));
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, b"AB").unwrap();
+    assert!(matches!(
+        Sha256Digest::from_bounded_file(&path, 1),
+        Err(ColorizerError::BudgetExhausted(_))
+    ));
+    assert_eq!(
+        Sha256Digest::from_bounded_file(&path, 2).unwrap(),
+        Sha256Digest::from_bytes(b"AB")
+    );
+}
+
+#[test]
 fn bounded_file_digest_rejects_excess_bytes_instead_of_hashing_a_prefix() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("candidate.png");

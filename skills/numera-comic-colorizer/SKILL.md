@@ -1,6 +1,6 @@
 ---
 name: numera-comic-colorizer
-description: Use when coloring manga, manhwa, manhua, or comics with approved six-view character sheets and per-region colors. Preserve ink, text, and screentones, resume interrupted chapters, review proposals, and verify PNG, CBZ, or PDF exports.
+description: Use when coloring manga, manhwa, manhua, or comics with six-view character sheets and approved region colors. Preserve ink, text, and screentones. Resume work from verified originals, review proposals, and check PNG, CBZ, or PDF exports.
 license: GPL-3.0-or-later
 metadata:
   version: "1.2.4"

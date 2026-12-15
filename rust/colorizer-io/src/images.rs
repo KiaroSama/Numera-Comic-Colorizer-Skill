@@ -27,12 +27,7 @@ pub(crate) fn read_limited(reader: impl Read, max: u64) -> ColorizerResult<Vec<u
 }
 
 pub(crate) fn read_file(path: &Path, max: u64) -> ColorizerResult<Vec<u8>> {
-    let file = File::open(path)?;
-    if !file.metadata()?.is_file() || file.metadata()?.len() > max {
-        return Err(ColorizerError::BudgetExhausted(
-            "file size or type is outside input limits".into(),
-        ));
-    }
+    let file = colorizer_ir::open_regular_input(path, max)?;
     read_limited(file, max)
 }
 

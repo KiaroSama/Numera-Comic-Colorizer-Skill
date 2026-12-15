@@ -309,8 +309,11 @@ fn legacy_pdf_missing_or_unreadable_original_requires_reimport() {
     .unwrap();
     let legacy = save_legacy_pdf_project(&root, project);
     let original = root.resolve(&legacy.pages[0].original_relpath).unwrap();
+    let saved = fs::read(&original).unwrap();
+    let previous = fs::read(&package).unwrap();
     fs::remove_file(&original).unwrap();
-    let spec = ExportSpec::new(ExportFormat::Pdf, temp.path().join("blocked.pdf"));
+    let output = temp.path().join("blocked.pdf");
+    let spec = ExportSpec::new(ExportFormat::Pdf, &output);
     let cause = "retained original PDF is missing or unreadable";
     for replace_with_directory in [false, true] {
         if replace_with_directory {
@@ -318,7 +321,26 @@ fn legacy_pdf_missing_or_unreadable_original_requires_reimport() {
         }
         assert_legacy_pdf_reimport(encode_fixture(&legacy, &root, &spec).unwrap_err(), cause);
         assert_legacy_pdf_reimport(verify_package(&legacy, &root, &package).unwrap_err(), cause);
+        assert!(!output.exists());
+        assert_eq!(fs::read(&package).unwrap(), previous);
     }
+    fs::remove_dir(&original).unwrap();
+    fs::write(&original, saved).unwrap();
+    assert!(
+        verify_package(&legacy, &root, &package)
+            .unwrap()
+            .lossless_verified
+    );
+    assert!(
+        encode_fixture(&legacy, &root, &spec)
+            .unwrap()
+            .lossless_verified
+    );
+    assert!(
+        verify_package(&legacy, &root, &output)
+            .unwrap()
+            .lossless_verified
+    );
 }
 
 fn chapter_files() -> Vec<(&'static str, Vec<u8>)> {
