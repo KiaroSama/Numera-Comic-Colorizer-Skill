@@ -126,6 +126,48 @@ pub fn split_jpeg_pixels(
 }
 
 fn decode_separate_scans(bytes: &[u8], size: (u32, u32)) -> ColorizerResult<DynamicImage> {
+    let (format, mut data) = separate_samples(bytes, size, None)?;
+    match format {
+        jpeg_decoder::PixelFormat::RGB24 => {}
+        jpeg_decoder::PixelFormat::CMYK32 => cmyk_to_rgb(&mut data),
+        _ => return Err(invalid("unexpected separate-scan JPEG color format")),
+    }
+    image::RgbImage::from_raw(size.0, size.1, data)
+        .map(DynamicImage::ImageRgb8)
+        .ok_or_else(|| invalid("invalid JPEG dimensions"))
+}
+
+/// PDF stores the sample grid and color transform separately from EXIF.
+/// Only return replacement bytes for sequential split scans. Never reduce a
+/// four-component PDF image to three channels under its original dictionary.
+pub fn split_pdf_jpeg(
+    bytes: &[u8],
+    size: (u32, u32),
+    color_transform: Option<i64>,
+) -> ColorizerResult<Option<Vec<u8>>> {
+    if separate_scans(bytes) != Some(true) {
+        return Ok(None);
+    }
+    let transform = match color_transform {
+        None => None,
+        Some(0) => Some(jpeg_decoder::ColorTransform::RGB),
+        Some(1) => Some(jpeg_decoder::ColorTransform::YCbCr),
+        _ => return Err(invalid("invalid PDF JPEG ColorTransform")),
+    };
+    let (format, samples) = separate_samples(bytes, size, transform)?;
+    if format != jpeg_decoder::PixelFormat::RGB24 {
+        return Err(invalid(
+            "separate-scan PDF JPEG needs three components. Export an RGB PDF and retry.",
+        ));
+    }
+    Ok(Some(samples))
+}
+
+fn separate_samples(
+    bytes: &[u8],
+    size: (u32, u32),
+    transform: Option<jpeg_decoder::ColorTransform>,
+) -> ColorizerResult<(jpeg_decoder::PixelFormat, Vec<u8>)> {
     let pixels = u64::from(size.0) * u64::from(size.1);
     if pixels == 0 || pixels > 32 << 20 {
         return Err(ColorizerError::BudgetExhausted("JPEG pixel limit".into()));
@@ -139,19 +181,15 @@ fn decode_separate_scans(bytes: &[u8], size: (u32, u32)) -> ColorizerResult<Dyna
         return Err(invalid("JPEG decoders disagree on the image dimensions"));
     }
     let expected = pixels as usize * info.pixel_format.pixel_bytes();
+    if let Some(transform) = transform {
+        decoder.set_color_transform(transform);
+    }
     decoder.set_max_decoding_buffer_size(expected);
     let mut data = decoder.decode().map_err(invalid)?;
     if data.len() != expected {
         return Err(invalid("unexpected JPEG sample count"));
     }
-    match info.pixel_format {
-        jpeg_decoder::PixelFormat::RGB24 => {}
-        jpeg_decoder::PixelFormat::CMYK32 => cmyk_to_rgb(&mut data),
-        _ => return Err(invalid("unexpected separate-scan JPEG color format")),
-    }
-    image::RgbImage::from_raw(size.0, size.1, data)
-        .map(DynamicImage::ImageRgb8)
-        .ok_or_else(|| invalid("invalid JPEG dimensions"))
+    Ok((info.pixel_format, data))
 }
 
 // jpeg-decoder returns non-inverted CMYK. Compact it to RGB in place.

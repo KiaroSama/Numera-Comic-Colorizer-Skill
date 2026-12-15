@@ -156,7 +156,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Status failed.' }
 
 Use `--json` for structured output on stdout. Diagnostics go to stderr. `compose --device auto` prefers a supported hardware GPU and reports any CPU fallback. `--device gpu` requires a GPU. Use `--device cpu` to select the CPU path.
 
-Use one still image for each page or host original. Split animated PNGs, animated WebPs and multipage TIFFs before submitting them. Numera reads JPEGs with separate component scans directly. [Check colors after an older import](docs/compatibility.md#still-images-and-chapter-metadata)
+Use one still image for each page or host original. Split animated PNGs, animated WebPs and multipage TIFFs before submitting them. Numera reads JPEGs with separate component scans directly, including supported RGB images embedded in PDFs. [Check colors after an older import](docs/compatibility.md#still-images-and-chapter-metadata)
 
 Save `ComicInfo.xml` as UTF-8. If you include an XML declaration, put it first and use XML 1.0. Fix a rejected sidecar and retry the same import.
 

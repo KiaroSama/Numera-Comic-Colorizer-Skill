@@ -1,3 +1,5 @@
+mod jpeg;
+
 use crate::{
     archive::check_count,
     images::{MAX_INPUT, check_pixels, read_file},
@@ -301,7 +303,7 @@ pub(crate) fn rasterize(
             )?;
         }
     }
-    drop(doc);
+    let bytes = jpeg::render_copy(bytes, doc, &pages)?;
     let pdf = Pdf::new(bytes).map_err(|e| invalid(format!("PDF renderer parse: {e:?}")))?;
     if pdf.pages().len() != pages.len() {
         return Err(invalid("PDF parsers disagree on page count"));

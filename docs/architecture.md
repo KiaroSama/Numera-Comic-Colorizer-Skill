@@ -2,6 +2,12 @@
 
 Numera Comic Colorizer Skill splits deterministic image processing for manga, manhwa, manhua, and comics from external tool invocation. The Rust workspace prepares inputs, maintains reference and palette memory, enforces protection masks, composites color fields, verifies outputs, and writes final packages. The host agent reads prepared jobs, invokes whichever image or web search tools it has, retrieves original output bytes into the workspace, and writes a normalized result manifest.
 
+## PDF rendering and delivery verification
+
+The PDF importer records the original bytes before rasterization. Hayro uses a separate JPEG decoder, so affected image objects and inline operations receive replacement samples in a bounded, in-memory PDF revision. The importer keeps the page transforms, color space, transparency and drawing operations. Unaffected PDFs go to the original renderer unchanged.
+
+The package reader checks the PDF page tree before comparing each leaf to the approved page. Every Flate stream must finish with a valid checksum and consume the exact input. Directory and CBZ checks compare lossless deliveries in blocks against the bytes that the exporter already decoded and checked. The single-image import limit remains 128 MiB. The canonical PNG limit is 512 MiB and the rendered limit is 256 MiB. The full CBZ remains bounded at 512 MiB. A large verified output can exceed the single-image import limit, so retain the original project for future edits.
+
 ## Crate boundaries and acyclic dependencies
 
 | Crate | Sibling dependencies |

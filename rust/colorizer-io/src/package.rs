@@ -1,17 +1,18 @@
+mod pdf_checks;
+
 use crate::{
     archive::ZipPages,
     export::{
         ExportFormat, PREVIEW, entry_name, page_buffer, pdf_channels, pdf_page_buffer, white_rgb,
     },
-    images::{self, MAX_INPUT, MAX_PAGE_BYTES, MAX_PIXELS, read_file, read_limited},
+    images::{self, MAX_INPUT, MAX_PAGE_BYTES, read_file, read_limited},
     invalid, metadata, pdf,
 };
 use colorizer_ir::{ColorizerError, ColorizerResult, PdfTransform, Project, WorkRoot};
-use flate2::bufread::ZlibDecoder;
 use lopdf::{Dictionary, Document, Object, Stream, content::Content};
 use std::{
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
 };
 
@@ -74,6 +75,25 @@ fn same_count(actual: usize, expected: usize) -> ColorizerResult<()> {
     Ok(())
 }
 
+// A single export preset applies to every page. An original JPEG kept byte
+// for byte has a page-xxxxx name and belongs to the exact family.
+#[derive(Default)]
+struct Encoding(Option<bool>);
+impl Encoding {
+    fn record(&mut self, lossless: bool) -> ColorizerResult<()> {
+        if self.0.is_some_and(|prior| prior != lossless) {
+            return Err(invalid(
+                "mixed lossless and recompressed pages in one delivery",
+            ));
+        }
+        self.0 = Some(lossless);
+        Ok(())
+    }
+    fn lossless(self) -> ColorizerResult<bool> {
+        self.0.ok_or_else(|| invalid("empty package"))
+    }
+}
+
 fn verify_raster(
     project: &Project,
     root: &WorkRoot,
@@ -81,7 +101,7 @@ fn verify_raster(
     preview: bool,
     i: usize,
     named: &str,
-    bytes: &[u8],
+    (size, mut reader): (u64, impl Read),
 ) -> ColorizerResult<bool> {
     let page = &project.pages[i];
     let (expected, original, ext) = page_buffer(page, root, format, preview)?;
@@ -90,7 +110,11 @@ fn verify_raster(
             .iter()
             .any(|ext| named == format!("{:04}.{ext}", i + 1))
     {
-        verify_jpeg(bytes, &expected)?;
+        let bytes = read_limited(reader, size.min(MAX_PAGE_BYTES))?;
+        if bytes.len() as u64 != size {
+            return Err(invalid("JPEG member size mismatch"));
+        }
+        verify_jpeg(&bytes, &expected, false)?;
         return Ok(false);
     }
     if named != entry_name(i, ext) {
@@ -98,28 +122,48 @@ fn verify_raster(
             "package page order or name mismatch: {named}"
         )));
     }
-    let actual = images::decode(bytes, MAX_PIXELS)?.image;
-    if !images::same_pixels(&actual, &expected) {
-        return Err(invalid(format!("package pixel mismatch on page {}", i + 1)));
-    }
-    if bytes != original {
-        return Err(invalid(format!(
+    // page_buffer has already decoded the approved bytes and, for a
+    // passthrough, compared their pixels with the canonical page. Require
+    // exact equality including EOF without allocating a second full image.
+    let mismatch = || {
+        invalid(format!(
             "package bytes differ from the approved file on page {}",
             i + 1
-        )));
+        ))
+    };
+    if size != original.len() as u64 {
+        return Err(mismatch());
+    }
+    let mut buffer = vec![0; 64 * 1024];
+    for block in original.chunks(buffer.len()) {
+        reader.read_exact(&mut buffer[..block.len()])?;
+        if &buffer[..block.len()] != block {
+            return Err(mismatch());
+        }
+    }
+    if reader.read(&mut buffer[..1])? != 0 {
+        return Err(mismatch());
     }
     Ok(true)
 }
 
-fn verify_jpeg(bytes: &[u8], expected: &image::DynamicImage) -> ColorizerResult<()> {
+fn verify_jpeg(
+    bytes: &[u8],
+    expected: &image::DynamicImage,
+    embedded: bool,
+) -> ColorizerResult<()> {
     if image::guess_format(bytes).ok() != Some(image::ImageFormat::Jpeg) {
         return Err(invalid("expected JPEG data"));
     }
     let actual = images::decode(
         bytes,
         u64::from(expected.width()) * u64::from(expected.height()),
-    )?
-    .image;
+    )?;
+    // A PDF viewer uses the XObject grid and page matrix, not EXIF.
+    if embedded && actual.orientation.is_some_and(|n| n != 1) {
+        return Err(invalid("unexpected EXIF orientation in a PDF JPEG"));
+    }
+    let actual = actual.image;
     if (actual.width(), actual.height()) != (expected.width(), expected.height()) {
         return Err(invalid("JPEG dimensions differ from the approved page"));
     }
@@ -150,7 +194,7 @@ pub(crate) fn verify_at(
     preview: bool,
 ) -> ColorizerResult<PackageReport> {
     crate::archive::check_count(project.pages.len())?;
-    let mut lossless_verified = true;
+    let mut encoding = Encoding::default();
     match format {
         ExportFormat::PngDir => {
             if path.join(PREVIEW).is_file() != preview {
@@ -179,19 +223,20 @@ pub(crate) fn verify_at(
             same_count(entries.len(), project.pages.len())?;
             entries.sort_by(|a, b| crate::natural_cmp(&a.0, &b.0));
             for (i, (name, path)) in entries.into_iter().enumerate() {
-                lossless_verified &= verify_raster(
+                let file = colorizer_ir::open_regular_input(&path, MAX_INPUT)?;
+                encoding.record(verify_raster(
                     project,
                     root,
                     format,
                     preview,
                     i,
                     &name,
-                    &read_file(&path, MAX_PAGE_BYTES)?,
-                )?;
+                    (file.metadata()?.len(), file),
+                )?)?;
             }
         }
         ExportFormat::Cbz => {
-            let mut zip = ZipPages::open(path, false, &mut Vec::new())?;
+            let mut zip = ZipPages::delivery(path)?;
             let has_metadata = metadata::expected(project);
             same_count(
                 zip.member_count,
@@ -215,18 +260,25 @@ pub(crate) fn verify_at(
                 if index != i {
                     return Err(invalid("CBZ entries are not in page order"));
                 }
-                lossless_verified &=
-                    verify_raster(project, root, format, false, i, &name, &zip.read(index)?)?;
+                encoding.record(verify_raster(
+                    project,
+                    root,
+                    format,
+                    false,
+                    i,
+                    &name,
+                    zip.member(index)?,
+                )?)?;
             }
         }
-        ExportFormat::Pdf => lossless_verified = verify_pdf(project, root, path)?,
+        ExportFormat::Pdf => encoding.record(verify_pdf(project, root, path)?)?,
     }
     Ok(PackageReport {
         path: path.to_path_buf(),
         format,
         page_count: project.pages.len(),
         preview,
-        lossless_verified,
+        lossless_verified: encoding.lossless()?,
     })
 }
 
@@ -278,12 +330,7 @@ fn check_stream(s: &Stream, w: u32, h: u32, depth: u8, expected: &[u8]) -> Color
     {
         return Err(invalid("PDF image sample layout mismatch"));
     }
-    let mut decoder = ZlibDecoder::new(s.content.as_slice());
-    let actual = read_limited(&mut decoder, expected.len() as u64)?;
-    if actual != expected || decoder.total_in() != s.content.len() as u64 {
-        return Err(invalid("PDF decompressed pixels or stream length differ"));
-    }
-    Ok(())
+    pdf_checks::samples(&s.content, expected)
 }
 
 fn check_pdf_color_space(
@@ -354,13 +401,10 @@ fn placement_matches(operands: &[Object], expected: &PdfTransform) -> ColorizerR
 }
 
 fn verify_pdf(project: &Project, root: &WorkRoot, path: &Path) -> ColorizerResult<bool> {
-    let mut lossless = true;
+    let mut encoding = Encoding::default();
     let bytes = read_file(path, MAX_INPUT)?;
     let doc = pdf::inspect(&bytes)?;
-    let ids = doc
-        .page_iter()
-        .take(crate::archive::MAX_PAGES + 1)
-        .collect::<Vec<_>>();
+    let ids = pdf_checks::pages(&doc)?;
     same_count(ids.len(), project.pages.len())?;
     for (i, id) in ids.into_iter().enumerate() {
         let page = &project.pages[i];
@@ -456,10 +500,11 @@ fn verify_pdf(project: &Project, root: &WorkRoot, path: &Path) -> ColorizerResul
             {
                 return Err(invalid("invalid PDF JPEG image layout"));
             }
-            verify_jpeg(&scan.content, &expected)?;
-            lossless = false;
+            encoding.record(false)?;
+            verify_jpeg(&scan.content, &expected, true)?;
             continue;
         }
+        encoding.record(true)?;
         let (rgb, alpha) = pdf_channels(&expected);
         check_stream(scan, w, h, page.bit_depth, &rgb)?;
         if page.has_alpha {
@@ -473,5 +518,5 @@ fn verify_pdf(project: &Project, root: &WorkRoot, path: &Path) -> ColorizerResul
             return Err(invalid("unexpected PDF alpha mask"));
         }
     }
-    Ok(lossless)
+    encoding.lossless()
 }

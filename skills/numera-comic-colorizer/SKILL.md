@@ -3,7 +3,7 @@ name: numera-comic-colorizer
 description: Use when coloring manga, manhwa, manhua, or comics. Preserve ink, text, and screentones. Start from page art or resume work. Check requests, review color proposals, and verify PNG, CBZ, or PDF exports. Use approved colors and character sheets if provided.
 license: GPL-3.0-or-later
 metadata:
-  version: "1.2.4"
+  version: "1.2.5"
 compatibility: Requires the portable numera-comic-colorizer binary on Windows or Linux (x64 or arm64). Local color proposals work offline. A compatible host image tool is optional.
 ---
 
@@ -38,7 +38,7 @@ Give `import --out` the project base directory. The CLI creates `work/` inside i
 
 Save the live evidence manifest beside the project folder and the export. Set `project_dir` and `package` relative to the manifest's directory. Use paths relative to `work/` for rendered pages. For example, if `manifest.json`, `Book/` and `Book.cbz` are in the same directory, use `"project_dir": "Book"`, `"package": "Book.cbz"` and `"path": "rendered/p00001.png"`. The evaluator rejects absolute paths and `..` components. Use forward slashes on every platform.
 
-Use one still image per page and per host original. Supply JPEGs with separate component scans directly. If an older import changed a known color, keep the existing workspace and reimport the original in a fresh one. Use UTF-8 for `ComicInfo.xml` and XML 1.0 if it has a declaration.
+Use one still image per page and per host original. Supply JPEGs with separate component scans directly. For a PDF, keep the original file and check a known color on the imported page, including inline artwork. If an older import changed a known color, keep the existing workspace and reimport the original in a fresh one. Use UTF-8 for `ComicInfo.xml` and XML 1.0 if it has a declaration.
 
 Use `import --reading-direction ltr` or `--reading-direction rtl` to override the direction. Otherwise import reads `ComicInfo.xml` from a CBZ, CBR, or folder, and `<Manga>YesAndRightToLeft</Manga>` selects right-to-left.
 
@@ -80,7 +80,7 @@ Import the proposal with `references correspondence-import`. Inspect its mapping
 
 Use `export --quality lossless` (the default) for lossless PNG folders, CBZ, or Flate-compressed raster PDF. The optional pure Rust JPEG levels are `very-low` (50), `low` (68), `medium` (82), and `high` (92). They write `.jpg` pages in folders or CBZ, or `DCTDecode` raster streams in PDF. They affect only delivery files. Leave `work/originals/` and `work/rendered/` untouched. `preview` is a lossless PNG folder and has no `--quality` flag.
 
-Run `qa package` on the delivery. It verifies exact decoded pixels for lossless exports (`lossless_verified: true`) and checks decoded RGB fidelity for JPEG (`lossless_verified: false`). It checks chapter metadata in CBZ and page geometry in raster PDF, including the visible crop and image placement.
+Export every page with one quality setting. Run `qa package` on the delivery. If it flags mixed encodings, regenerate the whole package from the approved revision. It verifies exact decoded pixels for lossless exports (`lossless_verified: true`) and checks decoded RGB fidelity for JPEG (`lossless_verified: false`). It checks chapter metadata in CBZ and page geometry in raster PDF, including the visible crop and image placement.
 
 ## What blocks publication
 
