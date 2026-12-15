@@ -258,6 +258,9 @@ fn host_input(
             let result = match colorizer_host::load_eligible_image(root, &request.render_job_id) {
                 Ok(Some(result)) => result,
                 Ok(None) => continue,
+                Err(error) if jobs.chosen == Some(request.render_job_id.as_str()) => {
+                    return Err(error);
+                }
                 Err(error) => {
                     failure.get_or_insert(error);
                     continue;

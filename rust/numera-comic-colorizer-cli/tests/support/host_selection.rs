@@ -1,6 +1,17 @@
 //! Check page-level selection without mutating the job ledger.
 use super::*;
 
+fn assert_rejection(output: Output, code: &str, reason: &str) {
+    assert!(!output.status.success());
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(error["ok"], false);
+    assert_eq!(error["code"], code);
+    assert!(
+        error["message"].as_str().unwrap().contains(reason),
+        "{error}"
+    );
+}
+
 #[test]
 fn repeated_choices_select_one_verified_job_per_page_in_any_order() {
     let f = Flow::new(2);
@@ -101,7 +112,7 @@ fn complete_corrected_colors_precede_legacy_results_without_breaking_ties() {
         let saved = fs::read(broken).unwrap();
         let previous: Value = read(&proof);
         fs::write(broken, b"{").unwrap();
-        assert!(!choose(&current.render_job_id).status.success());
+        assert_rejection(choose(&current.render_job_id), "VALIDATION", "JSON:");
         assert_eq!(read::<Value>(&proof), previous);
         f.ok(args);
         assert_eq!(
@@ -123,15 +134,27 @@ fn complete_corrected_colors_precede_legacy_results_without_breaking_ties() {
     let fallback: Value = read(&proof);
     assert_eq!(fallback["source_render_job_id"], legacy.render_job_id);
     fs::write(archive(&legacy), b"{").unwrap();
-    let bad = run(f.temp.path(), args);
-    assert!(!bad.status.success());
-    assert!(
-        !String::from_utf8_lossy(&bad.stdout).contains("verified full-page smooth-field candidate")
+    assert_rejection(run(f.temp.path(), args), "VALIDATION", "JSON:");
+    assert_eq!(read::<Value>(&proof), fallback);
+
+    // A different failure on the older job must survive the first job's parse error.
+    fs::write(archive(&legacy), &complete_receipt).unwrap();
+    let damaged = saved_files(&f.work.join("jobs"));
+    assert_rejection(
+        choose(&legacy.render_job_id),
+        "CONFLICT",
+        "host candidate receipts disagree",
     );
+    assert_rejection(run(f.temp.path(), args), "VALIDATION", "JSON:");
+    assert_eq!(damaged, saved_files(&f.work.join("jobs")));
     assert_eq!(read::<Value>(&proof), fallback);
     fs::write(archive(&legacy), legacy_receipt).unwrap();
     fs::write(archive(&current), complete_receipt).unwrap();
-    assert!(!choose(&legacy.render_job_id).status.success());
+    assert_rejection(
+        choose(&legacy.render_job_id),
+        "VALIDATION",
+        "selected job is ineligible",
+    );
     assert_eq!(read::<Value>(&proof), fallback);
 
     let mut other: Value = read(f.temp.path().join("caps.json"));

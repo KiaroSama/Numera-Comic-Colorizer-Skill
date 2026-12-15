@@ -1,6 +1,6 @@
 ---
 name: numera-comic-colorizer
-description: Use when coloring manga, manhwa, manhua, or comics with six-view character sheets and approved region colors. Preserve ink, text, and screentones. Resume work from verified originals, review proposals, and check PNG, CBZ, or PDF exports.
+description: Use when coloring manga, manhwa, manhua, or comics while preserving ink, lettering, and screentones. Start from page art or resume verified work. Use approved region colors and character sheets when provided. Check PNG, CBZ, or PDF exports.
 license: GPL-3.0-or-later
 metadata:
   version: "1.2.4"
@@ -44,7 +44,7 @@ Use `import --reading-direction ltr` or `--reading-direction rtl` to override th
 
 ## Cast approval before coloring
 
-For a new chapter with a cast-driven palette or an explicit cast review, use `numera-comic-colorizer-character-sheets` after import. Register each appearance, show the actual current sheets to the human, and wait for acceptance of the packet before palette lock or page coloring. When resuming a project with a cast roster, check the current decision with `cast status`. [Character sheet workflow](../numera-comic-colorizer-character-sheets/SKILL.md)
+You can import a chapter from the page art alone. For a new chapter with a cast-driven palette or an explicit cast review, use `numera-comic-colorizer-character-sheets` after import. Register each appearance, show the actual current sheets to the human, and wait for acceptance of the packet before palette lock or page coloring. When resuming a project with a cast roster, check the current decision with `cast status`. [Character sheet workflow](../numera-comic-colorizer-character-sheets/SKILL.md)
 
 Bind each named region to the exact accepted character and state, including when the swatch uses manual RGB. Use the roster's explicit non-cast prop entry for a named prop. If the diagnostic names a missing appearance, amend the roster, register its sheet, and obtain acceptance for the current packet.
 
