@@ -25,7 +25,7 @@ Numera Comic Colorizer Skill (`numera-comic-colorizer` / `numera-comic-colorizer
 | R10 | Zero required provider, server, model ID, API key, HTTP or TLS client, or MCP client in Rust core | `colorizer-host`, `deny.toml`, `xtask` |
 | R11 | Single provider-neutral local job, attempt, and result exchange contract for native, MCP, or fixture tools | `colorizer-host`, `schemas/`, `examples/host-exchange/` |
 | R12 | Safe PNG, JPEG, WebP, TIFF, CBZ, CBR, and PDF import. Verified lossless export by default, with optional JPEG encoding for delivery only | `colorizer-io`, CLI |
-| R13 | Optional `wgpu` compute (`--device auto\|gpu\|cpu`, 512 MiB working buffer budget) with CPU parity fallback | `colorcore-rs`, `colorizer-gpu` |
+| R13 | Optional `wgpu` compute (`--device auto\|gpu\|cpu`, 512 MiB managed buffer budget) with CPU fallback in auto mode | `colorcore-rs`, `colorizer-gpu` |
 | R14 | Atomic journaled state, resumable jobs, stale-work rejection, and bounded retries or repairs (3 and 3) | `colorizer-ir`, `colorizer-host`, `colorizer-review` |
 | R15 | Four-level redacted UTC logs (`DEBUG`, `INFO`, `WARNING`, `ERROR`), English documentation, and PowerShell 7 examples | `colorizer-ir`, CLI, `README.md`, `docs/` |
 | R16 | Artifact-bound `review/ledger.json`, machine QA hard gates (15 defect codes), and real visual review | `colorizer-review`, `xtask` |
@@ -65,7 +65,7 @@ Final protected-pixel restoration runs in canonical encoded representation after
 
 ## Revision and delivery contracts
 
-- Composition and review use `compose-v2`. Overlapping 32-, 64-, and 128-pixel windows retain local source shading while allowing bounded smooth variation. CPU composition uses horizontal strips with a default 32 MiB scratch budget separate from inputs and output.
+- Composition and review use `compose-v2`. Overlapping 32-, 64-, and 128-pixel windows retain local source shading while allowing bounded smooth variation. CPU strips use up to 32 MiB within the shared composition budget. Guide projection has its own managed buffer budget. Both commands default to 512 MiB.
 - Each new mask revision binds `auto_p_relpath` into `mask_sha256`. A semantic edit or justified correction preserves the untouched automatic protection still in `P`. Manual or reviewed protection cannot be removed, and `masks build` refuses atomically before any write if any selected page has confirmed or manual protection (`masks revise` is used instead). Accepted revisions invalidate dependent color, render, and review state.
 - PDF import cross-checks `hayro` and `lopdf` on the effective visible rectangle from direct or inherited `/CropBox` intersected with `/MediaBox`. Each page's positive, finite `/UserUnit` scales both rasterization and physical coordinates. `PdfTransform.crop_box` stores the crop in physical PDF points and `PdfTransform.geometry_version` records version `3`. Export places the raster in that normalized rectangle, and `qa package` checks `/MediaBox`, `/CropBox`, `/Rotate`, and placement (`cm`) independently. Legacy saves with `geometry_version < 3` are checked against the retained original PDF: matching media box, rotation, and crop continue working, including ordinary version-2 pages. Missing crops or previously unscaled nondefault units fail explicitly and ask for reimport.
 - `jobs begin-attempt` and `jobs ingest` hash the current canonical PNG on disk under the workspace lock. A missing, unreadable, or changed source costs no attempt and causes ingestion to quarantine the result without replacing accepted work.

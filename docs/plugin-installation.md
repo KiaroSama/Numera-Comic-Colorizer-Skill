@@ -154,6 +154,8 @@ Use a separate target outside the source for each plugin. The CLI checks both sk
 
 Use `portable-binary` only with a platform source and its own target. It installs the CLI under `bin/`.
 
+On Windows, the installer creates its lock under `%LOCALAPPDATA%\numera-comic-colorizer\locks`. A packaged app can redirect that directory on first use. The installer rechecks the resolved directory and file identity before making changes. Run one installer at a time for a given target across different profiles or packaged and unpackaged shells. Their lock directories can differ.
+
 Add `--preview --json` to install, update or uninstall to see relative paths in `write` and `remove`. Preview refuses a pending transaction and leaves it alone. A regular operation checks the target again and handles recovery under its lock. Back up edits before using `--overwrite-modified`. Unowned files at a required path block installation.
 
 Choose a target that supports hard links, such as NTFS on Windows. Install, update and removal check link support before moving any existing files. The installer retains a staged link until it commits or rolls back. If recovery stops, close the host and back up the installation, including hidden files, before retrying. Keep the transaction directory, backups and journal intact. Check the marker in `.numera-comic-colorizer-transaction/`.

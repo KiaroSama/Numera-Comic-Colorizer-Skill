@@ -3,7 +3,7 @@ name: numera-comic-colorizer
 description: Use when coloring manga, manhwa, manhua, or comics. Preserve ink, text, and screentones. Start from page art or resume work. Check requests, review color proposals, and verify PNG, CBZ, or PDF exports. Use approved colors and character sheets if provided.
 license: GPL-3.0-or-later
 metadata:
-  version: "1.5.0"
+  version: "1.5.1"
 compatibility: Requires the portable numera-comic-colorizer binary on Windows or Linux (x64 or arm64). Local color proposals work offline. A compatible host image tool is optional.
 ---
 
@@ -86,6 +86,7 @@ Export every page with one quality setting. Run `qa package` on the delivery. If
 
 - A changed protected or uncertain pixel, or any change outside the editable mask. Preserve ink, text, sound effects, gutters, and screentone details as defined by the masks. Read [preservation](references/preservation.md) before editing masks or composing.
 - A missing, stale, failed, or self-approved review receipt. Run `qa check --fail-on-defects`, `qa verify-review`, `export`, then `qa package`. Stop when a step fails. Mark any `preview` as unfinished and never present it as verified delivery.
+- For a resampled proposal that disturbs screentones, use `compose --mode smooth-field --chroma-only --job <job-id>` to keep the approved material brightness. Check masks and run the same QA and independent review before export.
 - If two verified proposals tie, compare them before choosing one with `compose --mode smooth-field --job <job-id>`. Keep both receipts. Choosing a job does not change its eligibility. If verification fails, use the job ID in the diagnostic when available. Before retrying, inspect the full job directory and check each request against the render job schema in the matching platform ZIP.
 - When a page uses a host result, a missing original, unverified crop placement or unknown submission outcome blocks delivery. A waiting host request cannot supply that page. Consult its saved recovery reason before retrying. A separately composed local render can ship after it passes its own QA and review. See [host image tools](references/host-image-tools.md) and [recovery](references/recovery.md).
 

@@ -96,9 +96,35 @@ pub fn build_render_evidence(
     prior_workers: Vec<String>,
     candidate: Option<&ValidatedCandidate>,
 ) -> ColorizerResult<RenderEvidence> {
+    build_render_evidence_with_mask_budget(
+        project,
+        root,
+        page_id,
+        worker_id,
+        prior_workers,
+        candidate,
+        None,
+    )
+}
+
+/// Build the same evidence while bounding the encoded and decoder mask buffers.
+pub fn build_render_evidence_with_mask_budget(
+    project: &Project,
+    root: &WorkRoot,
+    page_id: &PageId,
+    worker_id: &str,
+    prior_workers: Vec<String>,
+    candidate: Option<&ValidatedCandidate>,
+    mask_buffer_budget: Option<u64>,
+) -> ColorizerResult<RenderEvidence> {
     let page = files::page(project, page_id)?;
     source_digests(root, page)?;
-    let inputs = EditInputs::load(project, root, page)?;
+    let inputs = EditInputs::from_masks(
+        project,
+        root,
+        page,
+        load_masks_with_budget(root, page, mask_buffer_budget)?,
+    )?;
     let (candidate_path, candidate_digest, verified_original) = match candidate {
         Some(item) => {
             if item
@@ -257,8 +283,21 @@ pub(crate) fn rendered_path(
 }
 
 pub(crate) fn load_masks(root: &WorkRoot, page: &Page) -> ColorizerResult<(MaskSet, MaskBuffers)> {
+    load_masks_with_budget(root, page, None)
+}
+
+fn load_masks_with_budget(
+    root: &WorkRoot,
+    page: &Page,
+    mask_buffer_budget: Option<u64>,
+) -> ColorizerResult<(MaskSet, MaskBuffers)> {
     let masks: MaskSet = json(&path(root, format!("masks/{}.json", page.page_id))?)?;
-    let (rasters, _) = colorizer_vision::masks::load_verified_masks(root, page, &masks)?;
+    let (rasters, _) = match mask_buffer_budget {
+        Some(bytes) => colorizer_vision::masks::load_verified_masks_with_buffer_budget(
+            root, page, &masks, bytes,
+        )?,
+        None => colorizer_vision::masks::load_verified_masks(root, page, &masks)?,
+    };
     Ok((masks, rasters))
 }
 

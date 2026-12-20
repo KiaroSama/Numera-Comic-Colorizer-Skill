@@ -1,5 +1,13 @@
 # Verification
 
+## 1.5.1 checks
+
+Run `cargo run --locked -p xtask -- verify-live path/to/manifest.json` to check one private A22 bundle. It uses the same validator as the acceptance matrix and returns a failure status when the host receipt is missing. Keep the manifest, artwork and review files together outside version control.
+
+One 1404 × 2000 illustration passed A22 using a built-in image editor. The host returned a 1051 × 1496 original with a declared scale. Independent review caught color in a cutout on the first pass. After correcting the masks and submitting a fresh proposal, CPU composition with `--mode smooth-field --chroma-only` changed 54,647 pixels. All 2,753,353 inactive or guarded pixels and all alpha samples matched the source. The render differed from the flat control at 14,030 pixels. The review ledger, source-bound receipt and lossless CBZ passed verification. The receipt attests to the host exchange. It cannot independently authenticate the provider or approve other pages.
+
+Targeted tests cover first-use Windows profile redirection, lock contention between processes, rejection before oversized allocations, rollback and exact RGB and RGBA samples at both PNG depths. On a packaged Windows host, test first use with a new lock directory and repeat the update preview after installation.
+
 ## 1.5 release checks
 
 Run both device checks on the same workstation. The CPU diagnostic skips GPU discovery. The strict GPU diagnostic must show a hardware adapter or fail. The local development tests on an RTX 4070 Ti measured a maximum editable RGB difference of zero on both RGBA8 and RGBA16 with DX12 (32.0.16.2147) and Vulkan (621.47). Protected samples and alpha matched. These checks cover the test images and the composition kernel.

@@ -422,7 +422,11 @@ fn validate_paths(page: &Page, masks: &MaskSet) -> ColorizerResult<()> {
 
 mod snapshot;
 use snapshot::gray8;
-pub use snapshot::{load_auto_protection, load_mask_buffers, load_verified_masks};
+pub use snapshot::{
+    load_auto_protection, load_mask_buffers, load_verified_masks,
+    load_verified_masks_with_buffer_budget, load_verified_masks_with_buffer_limits,
+    load_verified_masks_with_limit,
+};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MaskRevisionOptions<'a> {

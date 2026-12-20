@@ -584,9 +584,14 @@ fn eligibility_rechecks_stored_pixels_and_rejects_disagreeing_receipts() {
     assert!(load().is_err());
     std::fs::write(&receipt, saved).unwrap();
     assert_eq!(load().unwrap(), Some(candidate.clone()));
-    let (verified, image) = load_eligible_image(&ex.root, &ex.job.render_job_id)
-        .unwrap()
-        .unwrap();
+    assert!(matches!(
+        load_eligible_image_with_budget(&ex.root, &ex.job.render_job_id, Some(1)),
+        Err(ColorizerError::BudgetExhausted(_))
+    ));
+    let (verified, image) =
+        load_eligible_image_with_budget(&ex.root, &ex.job.render_job_id, Some(1 << 20))
+            .unwrap()
+            .unwrap();
     assert_eq!(verified, candidate);
     assert_eq!(image, image::load_from_memory(&original).unwrap());
     assert_eq!(ex.state(), JobState::Validated);

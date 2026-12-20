@@ -22,6 +22,7 @@ colorizer-host.workspace = true
 colorizer-review.workspace = true
 colorizer-install.workspace = true
 image.workspace = true
+png = "=0.18.1"
 serde.workspace = true
 serde_json.workspace = true
 time.workspace = true

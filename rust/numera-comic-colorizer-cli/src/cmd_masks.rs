@@ -24,8 +24,48 @@ pub(crate) fn load_snapshot(
     root: &WorkRoot,
     page: &Page,
 ) -> ColorizerResult<(MaskSet, MaskBuffers, RegionEvidence, Sha256Digest)> {
+    load_snapshot_with_buffer_limits(root, page, Page::MAX_PNG_BYTES, 256 << 20)
+}
+
+pub(crate) fn load_snapshot_with_buffer_budget(
+    root: &WorkRoot,
+    page: &Page,
+    buffer_bytes: u64,
+) -> ColorizerResult<(MaskSet, MaskBuffers, RegionEvidence, Sha256Digest)> {
+    load_snapshot_using(root, page, |masks| {
+        colorizer_vision::masks::load_verified_masks_with_buffer_budget(
+            root,
+            page,
+            masks,
+            buffer_bytes,
+        )
+    })
+}
+
+pub(crate) fn load_snapshot_with_buffer_limits(
+    root: &WorkRoot,
+    page: &Page,
+    mask_file_limit: u64,
+    mask_decode_limit: u64,
+) -> ColorizerResult<(MaskSet, MaskBuffers, RegionEvidence, Sha256Digest)> {
+    load_snapshot_using(root, page, |masks| {
+        colorizer_vision::masks::load_verified_masks_with_buffer_limits(
+            root,
+            page,
+            masks,
+            mask_file_limit,
+            mask_decode_limit,
+        )
+    })
+}
+
+fn load_snapshot_using(
+    root: &WorkRoot,
+    page: &Page,
+    load: impl FnOnce(&MaskSet) -> ColorizerResult<(MaskBuffers, Sha256Digest)>,
+) -> ColorizerResult<(MaskSet, MaskBuffers, RegionEvidence, Sha256Digest)> {
     let masks: MaskSet = read(&path(root, format!("masks/{}.json", page.page_id))?)?;
-    let (b, labels_sha256) = colorizer_vision::masks::load_verified_masks(root, page, &masks)?;
+    let (b, labels_sha256) = load(&masks)?;
     let regions: RegionEvidence =
         read(&path(root, format!("masks/{}.regions.json", page.page_id))?)?;
     if regions.schema_version != SCHEMA_VERSION

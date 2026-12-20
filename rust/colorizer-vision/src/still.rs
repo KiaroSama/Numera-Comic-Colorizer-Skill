@@ -215,14 +215,16 @@ fn cmyk_to_rgb(data: &mut Vec<u8>) {
 }
 
 pub(crate) fn png_bytes(path: &Path, limit: u64) -> ColorizerResult<Vec<u8>> {
-    let file = File::open(path)?;
+    let mut file = File::open(path)?;
     let info = file.metadata()?;
     if !info.is_file() || info.len() > limit {
         return Err(ColorizerError::BudgetExhausted("PNG file size".into()));
     }
-    let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit {
+    let len = usize::try_from(info.len())
+        .map_err(|_| ColorizerError::BudgetExhausted("PNG file size".into()))?;
+    let mut bytes = vec![0; len];
+    file.read_exact(&mut bytes)?;
+    if file.read(&mut [0])? != 0 {
         return Err(ColorizerError::BudgetExhausted("PNG file size".into()));
     }
     Ok(bytes)
@@ -240,7 +242,14 @@ fn decode_png(bytes: &[u8], size: (u32, u32), max_alloc: u64) -> ColorizerResult
     reader.limits(limits);
     inspect_still(bytes, ImageFormat::Png)?;
     // ImageReader::decode applies limits to PNG metadata and reserves the pixel buffer.
-    let image = reader.decode().map_err(invalid)?;
+    let image = reader.decode().map_err(|error| match error {
+        image::ImageError::Limits(limit)
+            if limit.kind() == image::error::LimitErrorKind::InsufficientMemory =>
+        {
+            ColorizerError::BudgetExhausted("PNG decoder workspace".into())
+        }
+        other => invalid(other),
+    })?;
     if (image.width(), image.height()) != size {
         return Err(invalid("PNG dimensions do not match the page"));
     }
@@ -254,21 +263,57 @@ pub fn verified_png(
     expected: &Sha256Digest,
     max_bytes: u64,
 ) -> ColorizerResult<DynamicImage> {
+    verified_png_with_buffer_limits(path, size, expected, max_bytes, 512 << 20)
+}
+
+/// Bound the encoded snapshot and the decoder's allocation allowance separately.
+pub fn verified_png_with_buffer_limits(
+    path: &Path,
+    size: (u32, u32),
+    expected: &Sha256Digest,
+    max_bytes: u64,
+    max_decode_bytes: u64,
+) -> ColorizerResult<DynamicImage> {
     let bytes = png_bytes(path, max_bytes.min(colorizer_ir::Page::MAX_INPUT_BYTES))?;
     if Sha256Digest::from_bytes(&bytes) != *expected {
         return Err(ColorizerError::DigestMismatch("page PNG".into()));
     }
-    decode_png(&bytes, size, 512 << 20)
+    decode_png(&bytes, size, max_decode_bytes.min(512 << 20))
 }
 
-pub(crate) fn mask_png(bytes: &[u8], size: (u32, u32), depth: u8) -> ColorizerResult<DynamicImage> {
+/// Bound one encoded source plus the decoder's concurrent allocations.
+pub fn verified_png_with_buffer_budget(
+    path: &Path,
+    size: (u32, u32),
+    expected: &Sha256Digest,
+    budget: u64,
+) -> ColorizerResult<DynamicImage> {
+    let encoded = path.metadata()?.len();
+    let minimum_decoded = u64::from(size.0)
+        .checked_mul(u64::from(size.1))
+        .and_then(|pixels| pixels.checked_mul(8));
+    let decode = budget
+        .checked_sub(encoded)
+        .filter(|&remaining| minimum_decoded.is_some_and(|minimum| minimum <= remaining))
+        .ok_or_else(|| {
+            ColorizerError::BudgetExhausted("PNG file size and decoded source buffers".into())
+        })?;
+    verified_png_with_buffer_limits(path, size, expected, encoded, decode)
+}
+
+pub(crate) fn mask_png(
+    bytes: &[u8],
+    size: (u32, u32),
+    depth: u8,
+    max_decode_bytes: u64,
+) -> ColorizerResult<DynamicImage> {
     // Image decoders can expand palettes and sub-byte grayscale. Require native samples.
     if bytes.get(24..26) != Some(&[depth, 0]) {
         return Err(invalid(format!(
             "expected a native grayscale PNG{depth} mask"
         )));
     }
-    decode_png(bytes, size, 256 << 20).map_err(|error| match error {
+    decode_png(bytes, size, max_decode_bytes.min(256 << 20)).map_err(|error| match error {
         ColorizerError::UnsupportedInput(_) => invalid("masks require a still PNG image"),
         other => other,
     })
@@ -287,7 +332,10 @@ mod tests {
         let bytes = png.into_inner();
         assert!(bytes.len() < 4096);
         assert!(!png_declarations(&bytes).unwrap().animated);
-        assert!(decode_png(&bytes, (64, 64), 4095).is_err());
+        assert!(matches!(
+            decode_png(&bytes, (64, 64), 4095),
+            Err(ColorizerError::BudgetExhausted(_))
+        ));
         assert!(decode_png(&bytes, (64, 64), 128 << 20).is_ok());
     }
 

@@ -71,9 +71,12 @@ pub enum Command {
         project: PathBuf,
         #[arg(long, value_enum, default_value = "auto")]
         device: Device,
-        /// Limit composition strip scratch and GPU tile buffers in MiB.
+        /// Limit managed page buffers, including CPU strips and GPU tiles, in MiB.
         #[arg(long, default_value_t = 512)]
         budget_mib: u64,
+        /// Use the smooth host field for chroma while retaining the approved local tone.
+        #[arg(long)]
+        chroma_only: bool,
         #[arg(long, value_enum, default_value = "region-flat")]
         mode: Mode,
         /// Select a verified smooth-field candidate. Repeat for different pages.
@@ -659,6 +662,9 @@ pub enum Guide {
         donor_project: PathBuf,
         #[arg(long)]
         donor_page: String,
+        /// Limit managed projection buffers in MiB.
+        #[arg(long, default_value_t = 512)]
+        budget_mib: u64,
         #[arg(long)]
         request: PathBuf,
     },

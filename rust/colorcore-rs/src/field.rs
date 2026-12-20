@@ -2,6 +2,9 @@ use crate::local_tone::{FEATHER_PIXELS, ToneRange, baseline_luminance, visit_loc
 use crate::*;
 use std::collections::BTreeMap;
 
+/// Per-pixel transient storage while smooth-field ratios and edge distances coexist.
+pub const SMOOTH_FIELD_WORKING_BYTES_PER_PIXEL: usize = size_of::<Option<[f32; 3]>>() + 1;
+
 pub const COMPOSE_ALGORITHM_VERSION: &str = "compose-v2";
 pub fn build_region_flat_field(
     masks: &MaskBuffers,

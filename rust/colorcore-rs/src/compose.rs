@@ -40,7 +40,7 @@ impl ComputeKernel for CpuComputeKernel {
         Ok(())
     }
 }
-const WORKING_BYTES_PER_PIXEL: usize = 3 * size_of::<[f32; 4]>();
+pub const COMPOSE_STRIP_BYTES_PER_PIXEL: usize = 3 * size_of::<[f32; 4]>();
 
 #[derive(Clone, Copy, Debug)]
 pub struct ComposeBudget {
@@ -71,7 +71,7 @@ pub fn plan_compose_strips(
     max_working_bytes: usize,
 ) -> CoreResult<StripPlan> {
     let n = crate::types::pixel_count(width, height)?;
-    let bytes_per_row = width as usize * WORKING_BYTES_PER_PIXEL;
+    let bytes_per_row = width as usize * COMPOSE_STRIP_BYTES_PER_PIXEL;
     let rows_per_strip = (max_working_bytes / bytes_per_row).min(height as usize);
     if rows_per_strip == 0 {
         return Err(CoreError::Invalid("composition budget cannot fit one row"));

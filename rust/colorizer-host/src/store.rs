@@ -9,15 +9,18 @@ pub fn path(root: &WorkRoot, name: impl Into<String>) -> ColorizerResult<PathBuf
     root.resolve(&RelativeWorkPath::new(name)?)
 }
 pub fn read_bounded(path: &Path, max: u64) -> ColorizerResult<Vec<u8>> {
-    let file = fs::File::open(path)?;
-    if !file.metadata()?.is_file() || file.metadata()?.len() > max {
+    let mut file = fs::File::open(path)?;
+    let info = file.metadata()?;
+    if !info.is_file() || info.len() > max {
         return Err(ColorizerError::Validation(
             "expected a bounded regular file".into(),
         ));
     }
-    let mut bytes = Vec::new();
-    file.take(max + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max {
+    let len = usize::try_from(info.len())
+        .map_err(|_| ColorizerError::BudgetExhausted("host file bytes".into()))?;
+    let mut bytes = vec![0; len];
+    file.read_exact(&mut bytes)?;
+    if file.read(&mut [0])? != 0 {
         return Err(ColorizerError::Validation(
             "file exceeded size limit".into(),
         ));

@@ -96,6 +96,7 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
             artifact,
             transform,
             result.declared_transform.is_some(),
+            None,
         ) {
             Ok(VerifiedArtifact {
                 artifact: checked,
@@ -259,6 +260,15 @@ pub fn load_eligible_image(
     root: &WorkRoot,
     render_job_id: &str,
 ) -> ColorizerResult<Option<(ValidatedCandidate, DynamicImage)>> {
+    load_eligible_image_with_budget(root, render_job_id, None)
+}
+
+/// Admit encoded and decoded original buffers within the caller's remaining allowance.
+pub fn load_eligible_image_with_budget(
+    root: &WorkRoot,
+    render_job_id: &str,
+    buffer_bytes: Option<u64>,
+) -> ColorizerResult<Option<(ValidatedCandidate, DynamicImage)>> {
     let job = read_request(root, render_job_id)?;
     let candidate: Option<ValidatedCandidate> =
         optional_json(&candidate_path(root, render_job_id)?)?;
@@ -286,7 +296,7 @@ pub fn load_eligible_image(
             "host candidate receipts disagree".into(),
         ));
     }
-    let image = verified_pixels(root, &job, &candidate)?;
+    let image = verified_pixels(root, &job, &candidate, buffer_bytes)?;
     Ok(Some((candidate, image)))
 }
 
@@ -337,7 +347,7 @@ pub fn verify_render_ingestion(
             "validated host original receipt".into(),
         ));
     }
-    verified_pixels(root, job, &candidate)?;
+    verified_pixels(root, job, &candidate, None)?;
     Ok(candidate)
 }
 
@@ -393,20 +403,25 @@ fn verified_pixels(
     root: &WorkRoot,
     job: &RenderJobRequest,
     candidate: &ValidatedCandidate,
+    buffer_bytes: Option<u64>,
 ) -> ColorizerResult<DynamicImage> {
     let transform = effective_transform(job, candidate.declared_transform.as_ref())?;
     let VerifiedArtifact {
         artifact,
         digest,
         image,
-        ..
+        bytes,
     } = verify_artifact(
         root,
         &candidate.artifact,
         transform,
         candidate.declared_transform.is_some(),
+        buffer_bytes,
     )?;
-    crate::guide::verify_stored(root, candidate, &digest, job, transform)?;
+    drop(bytes);
+    let guide_budget =
+        buffer_bytes.map(|bytes| bytes.saturating_sub(image.as_bytes().len() as u64));
+    crate::guide::verify_stored(root, candidate, &digest, job, transform, guide_budget)?;
     if candidate.render_job_id != job.render_job_id
         || candidate.artifact.role != job.expected_role
         || candidate.artifact != artifact
@@ -457,13 +472,31 @@ fn verify_artifact(
     artifact: &ResultArtifact,
     transform: &CoordinateTransform,
     has_declared_transform: bool,
+    buffer_bytes: Option<u64>,
 ) -> ColorizerResult<VerifiedArtifact> {
     if !artifact.is_original {
         return Err(ColorizerError::Validation(
             "preview and thumbnail artifacts are not allowed".into(),
         ));
     }
-    let bytes = read_bounded(&root.resolve(&artifact.relpath)?, ResultArtifact::MAX_BYTES)?;
+    let artifact_path = root.resolve(&artifact.relpath)?;
+    let mut encoded_limit = ResultArtifact::MAX_BYTES;
+    if let Some(budget) = buffer_bytes {
+        let (w, h) = artifact
+            .width
+            .zip(artifact.height)
+            .unwrap_or((transform.dst_width, transform.dst_height));
+        let error = || ColorizerError::BudgetExhausted("encoded and decoded host original".into());
+        let decoded = u64::from(w)
+            .checked_mul(u64::from(h))
+            .and_then(|pixels| pixels.checked_mul(16))
+            .ok_or_else(error)?;
+        encoded_limit = encoded_limit.min(budget.checked_sub(decoded).ok_or_else(error)?);
+        if fs::metadata(&artifact_path)?.len() > encoded_limit {
+            return Err(error());
+        }
+    }
+    let bytes = read_bounded(&artifact_path, encoded_limit)?;
     let mut reader = ImageReader::new(Cursor::new(&bytes)).with_guessed_format()?;
     let format = reader
         .format()
@@ -471,7 +504,9 @@ fn verify_artifact(
     let mut limits = Limits::default();
     limits.max_image_width = Some(16384);
     limits.max_image_height = Some(16384);
-    limits.max_alloc = Some(256 * 1024 * 1024);
+    limits.max_alloc = Some(buffer_bytes.map_or(256 << 20, |limit| {
+        (256 << 20).min(limit.saturating_sub(bytes.len() as u64))
+    }));
     let mut metadata = ImageReader::with_format(Cursor::new(&bytes), format);
     metadata.limits(limits.clone());
     let (w, h) = metadata.into_dimensions().map_err(image_error)?;
@@ -485,6 +520,13 @@ fn verify_artifact(
     {
         return Err(ColorizerError::Validation(
             "image dimensions do not match the declared transform".into(),
+        ));
+    }
+    if buffer_bytes
+        .is_some_and(|limit| bytes.len() as u64 + 16 * u64::from(w) * u64::from(h) > limit)
+    {
+        return Err(ColorizerError::BudgetExhausted(
+            "encoded and decoded host original".into(),
         ));
     }
     colorizer_vision::still::inspect_still(&bytes, format)?;

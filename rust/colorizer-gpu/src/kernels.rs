@@ -7,6 +7,8 @@ use std::sync::{
 use std::time::Duration;
 use wgpu::util::DeviceExt;
 
+pub const COMPOSE_TILE_BYTES_PER_PIXEL: u64 = 4 * size_of::<[f32; 4]>() as u64;
+
 pub struct GpuComputeKernel {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -37,6 +39,17 @@ impl Readback {
     }
 }
 impl GpuComputeKernel {
+    /// End the preceding render's buffer reservation before beginning a new render.
+    pub fn set_memory_budget(&mut self, budget: MemoryBudget) -> CoreResult<()> {
+        let readback = self
+            .dispatch
+            .get_mut()
+            .map_err(|_| CoreError::Backend("GPU dispatch lock poisoned".into()))?;
+        *readback = None;
+        self.budget = budget;
+        Ok(())
+    }
+
     pub(crate) fn new(
         adapter: &wgpu::Adapter,
         budget: MemoryBudget,
@@ -169,7 +182,8 @@ impl ComputeKernel for GpuComputeKernel {
                 .min(u64::from(limits.max_compute_workgroups_per_dimension) * 64 * 64),
         };
         let width = u32::try_from(source.len()).map_err(backend)?;
-        let tile = compute_tile_plan(width, 1, 64, budget)?.width as usize;
+        let tile =
+            compute_tile_plan(width, 1, COMPOSE_TILE_BYTES_PER_PIXEL, budget)?.width as usize;
         let tile_bytes = (tile * size_of::<[f32; 4]>()) as u64;
         if readback
             .as_ref()
@@ -239,7 +253,8 @@ mod tests {
             return;
         };
         // A software adapter can exercise native queue semantics on headless CI.
-        let kernel = GpuComputeKernel::new(&adapter, MemoryBudget { bytes: 128 }, false).unwrap();
+        let mut kernel =
+            GpuComputeKernel::new(&adapter, MemoryBudget { bytes: 128 }, false).unwrap();
         let source = [[1.0, 0.5, 0.25, 1.0], [0.5; 4], [0.25; 4]];
         let field = [[0.5, 0.25, 1.0, 1.0], [1.0; 4], [0.0; 4]];
         let mut output = [[-1.0; 4]; 3];
@@ -268,5 +283,16 @@ mod tests {
         assert_eq!(output[0], [0.125, 0.0625, 0.25, 0.25]);
         let readback = kernel.dispatch.lock().unwrap();
         assert_eq!(readback.as_ref().unwrap().staging.size(), 32);
+        drop(readback);
+        kernel
+            .set_memory_budget(MemoryBudget {
+                bytes: COMPOSE_TILE_BYTES_PER_PIXEL,
+            })
+            .unwrap();
+        assert!(kernel.dispatch.lock().unwrap().is_none());
+        kernel
+            .compose_linear_buffer(&source, &field, &mut output)
+            .unwrap();
+        assert_eq!(output, [[0.5, 0.125, 0.25, 1.0], [0.5; 4], [0.25; 4]]);
     }
 }

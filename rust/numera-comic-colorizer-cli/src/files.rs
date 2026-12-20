@@ -1,7 +1,5 @@
 pub(crate) use colorizer_ir::journal::atomic_write as bytes;
-use colorizer_ir::{
-    ColorizerError, ColorizerResult, Page, Project, RelativeWorkPath, WorkRoot, load_project,
-};
+use colorizer_ir::{ColorizerError, ColorizerResult, Page, Project, RelativeWorkPath, WorkRoot};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     fs::File,
@@ -34,11 +32,6 @@ pub(crate) fn open(path: &Path) -> ColorizerResult<WorkRoot> {
     } else {
         WorkRoot::open(path)
     }
-}
-pub(crate) fn project(path: &Path) -> ColorizerResult<(WorkRoot, Project)> {
-    let root = open(path)?;
-    let p = load_project(&root)?;
-    Ok((root, p))
 }
 pub(crate) fn path(root: &WorkRoot, name: impl Into<String>) -> ColorizerResult<PathBuf> {
     root.resolve(&RelativeWorkPath::new(name)?)
@@ -101,14 +94,12 @@ pub(crate) fn canonical(
     use colorcore_rs::{BitDepth, CanonicalImage};
     let (w, h) = (img.width(), img.height());
     let (bit_depth, bytes) = if depth > 8 {
-        (
-            BitDepth::Rgba16,
-            img.into_rgba16()
-                .into_raw()
-                .into_iter()
-                .flat_map(u16::to_le_bytes)
-                .collect(),
-        )
+        let samples = img.into_rgba16().into_raw();
+        let mut bytes = Vec::with_capacity(std::mem::size_of_val(samples.as_slice()));
+        for sample in samples {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        (BitDepth::Rgba16, bytes)
     } else {
         (BitDepth::Rgba8, img.into_rgba8().into_raw())
     };

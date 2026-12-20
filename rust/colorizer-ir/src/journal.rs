@@ -22,11 +22,19 @@ struct Intent {
 /// Publish a file through a unique sibling, then sync its directory where supported.
 /// The caller validates the destination and holds the appropriate workspace lock.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> ColorizerResult<()> {
+    atomic_write_with(path, |file| Ok(file.write_all(bytes)?))
+}
+
+/// Stream a file into the same atomic publication path as a byte slice.
+pub fn atomic_write_with(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> ColorizerResult<()>,
+) -> ColorizerResult<()> {
     let parent = path
         .parent()
         .ok_or_else(|| ColorizerError::InvalidPath("path has no parent".into()))?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    file.write_all(bytes)?;
+    write(file.as_file_mut())?;
     file.as_file().sync_all()?;
     file.persist(path).map_err(|e| e.error)?;
     sync_dir(parent)?;

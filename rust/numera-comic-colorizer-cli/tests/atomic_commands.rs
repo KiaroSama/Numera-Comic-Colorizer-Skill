@@ -23,6 +23,64 @@ fn assert_unchanged(paths: &[PathBuf], before: &[Vec<u8>]) {
 }
 
 #[test]
+fn composition_admits_encoded_planes_before_decoding_or_publication() {
+    let f = Flow::new(1);
+    f.lock_palette(1);
+    f.build_masks(1);
+    let page = &f.project().pages[0];
+    let manifest: colorizer_ir::MaskSet = read(f.work.join(format!("masks/{}.json", page.page_id)));
+    let png_path = f.work.join(manifest.p_relpath.as_str());
+    let paths = [f.work.join("project.json")];
+    let before = snapshots(&paths);
+    let oversized_mask = fs::OpenOptions::new().write(true).open(&png_path).unwrap();
+    let original_len = oversized_mask.metadata().unwrap().len();
+    oversized_mask.set_len(4 << 20).unwrap();
+    drop(oversized_mask);
+
+    let output = run(
+        f.temp.path(),
+        [
+            "compose",
+            "--project",
+            f.project_arg(),
+            "--device",
+            "cpu",
+            "--budget-mib",
+            "4",
+        ],
+    );
+    assert!(!output.status.success());
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(error["code"], "BUDGET_EXHAUSTED", "{error}");
+    assert!(
+        error["message"].as_str().unwrap().contains("PNG file size"),
+        "{error}"
+    );
+    assert_unchanged(&paths, &before);
+    assert!(
+        !f.work
+            .join(format!("rendered/{}.png", page.page_id))
+            .exists()
+    );
+    fs::OpenOptions::new()
+        .write(true)
+        .open(png_path)
+        .unwrap()
+        .set_len(original_len)
+        .unwrap();
+    let report = f.ok([
+        "compose",
+        "--project",
+        f.project_arg(),
+        "--device",
+        "cpu",
+        "--budget-mib",
+        "4",
+    ]);
+    assert_eq!(report[0]["backend"], "cpu");
+}
+
+#[test]
 fn failed_later_page_compose_preserves_earlier_accepted_artifacts() {
     let f = Flow::new(2);
     f.lock_palette(2);

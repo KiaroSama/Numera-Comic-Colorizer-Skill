@@ -299,6 +299,15 @@ fn live(path: &Path) -> Result<LiveEvidence> {
     })
 }
 
+pub(crate) fn verify_live(path: &Path) -> Result<()> {
+    let report = live(path)?;
+    emit(&report, None)?;
+    require(
+        report.status == "pass",
+        "A22 needs a verified host original",
+    )
+}
+
 pub(crate) fn run(
     root: &Path,
     live_path: Option<&Path>,
@@ -519,6 +528,10 @@ mod tests {
         let result = live(&base.join("live.json"));
         assert_eq!(live_case(String::new(), Some(&result)).0, expected);
         assert_eq!(result?.local_export, "pass");
+        assert_eq!(
+            verify_live(&base.join("live.json")).is_ok(),
+            expected == "pass"
+        );
         Ok(())
     }
 

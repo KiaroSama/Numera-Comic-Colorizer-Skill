@@ -10,9 +10,9 @@ mod policy;
 mod qa;
 
 pub use evidence::{
-    RegionEvidence, RenderEvidence, RequiredRegion, build_render_evidence, layer_digest,
-    mask_digest, scene_region_color, verify_render_evidence, write_region_evidence,
-    write_render_evidence,
+    RegionEvidence, RenderEvidence, RequiredRegion, build_render_evidence,
+    build_render_evidence_with_mask_budget, layer_digest, mask_digest, scene_region_color,
+    verify_render_evidence, write_region_evidence, write_render_evidence,
 };
 pub use gate::{PublicationApproval, publication_gate, publication_gate_with_lock};
 pub use ledger::{

@@ -346,6 +346,63 @@ fn project_reviewed_fixture_guide(f: &Flow) -> (Value, Value) {
     (request, projected)
 }
 
+#[test]
+fn guide_projection_respects_the_buffer_budget_and_keeps_exact_png_bytes() {
+    let f = Flow::new(1);
+    f.lock_palette(1);
+    f.build_masks(1);
+    let (mut request, projected) = project_reviewed_fixture_guide(&f);
+    assert!(projected["colored_pixels"].as_u64().unwrap() > 0);
+    for output in ["candidate", "support"] {
+        let relative = projected[format!("{output}_relpath")].as_str().unwrap();
+        let original = fs::read(f.work.join(relative)).unwrap();
+        let mut legacy = std::io::Cursor::new(Vec::new());
+        image::load_from_memory(&original)
+            .unwrap()
+            .write_to(&mut legacy, image::ImageFormat::Png)
+            .unwrap();
+        assert_eq!(legacy.into_inner(), original);
+    }
+    let directory = f.temp.path();
+    let output_dir = f.work.join("guides");
+    let artifacts = || fs::read_dir(&output_dir).unwrap().count();
+    let prior = artifacts();
+    let project = fs::read(f.work.join("project.json")).unwrap();
+    let large = directory.join("large.png");
+    RgbaImage::from_pixel(768, 768, Rgba([240, 140, 80, 255]))
+        .save(&large)
+        .unwrap();
+    request["guide"] =
+        json!({"path": "large.png", "sha256": Sha256Digest::from_file(large).unwrap()});
+    let id = request["page_id"].as_str().unwrap();
+    write(directory.join("projection.json"), &request);
+    for limit in ["0", "1", "18446744073709551615"] {
+        let result = run(
+            directory,
+            [
+                "guide",
+                "project",
+                "--project",
+                f.project_arg(),
+                "--page",
+                id,
+                "--donor-project",
+                f.project_arg(),
+                "--donor-page",
+                id,
+                "--request",
+                "projection.json",
+                "--budget-mib",
+                limit,
+            ],
+        );
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stdout).contains("BUDGET_EXHAUSTED"));
+        assert_eq!(artifacts(), prior);
+        assert_eq!(fs::read(f.work.join("project.json")).unwrap(), project);
+    }
+}
+
 fn reviewed_guide_manifest(f: &Flow, receipt: &Value, original_receipt: &[u8]) -> Value {
     let project = f.project();
     let page = &project.pages[0];

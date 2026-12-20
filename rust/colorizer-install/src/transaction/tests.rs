@@ -1,5 +1,31 @@
 use super::*;
 
+#[cfg(windows)]
+#[test]
+fn windows_profile_lock_requires_stable_directory_identity() -> InstallResult<()> {
+    let temp = tempfile::tempdir()?;
+    let expected = normalize_root(&temp.path().join("LOCKS"))?;
+    fs::create_dir(expected.with_file_name("locks"))?;
+    let actual = normalize_root(&expected)?;
+    assert_ne!(actual, expected);
+    assert_eq!(
+        verify_lock_dir(expected.clone(), actual.clone(), true)?,
+        actual
+    );
+    assert!(matches!(
+        verify_lock_dir(expected.clone(), actual, false),
+        Err(InstallError::UnsafePath(_))
+    ));
+
+    let other = temp.path().join("other");
+    fs::create_dir(&other)?;
+    assert!(matches!(
+        verify_lock_dir(expected, normalize_root(&other)?, true),
+        Err(InstallError::UnsafePath(_))
+    ));
+    Ok(())
+}
+
 fn interrupted_fixture(root: &Path) -> Transaction<'_> {
     fs::write(root.join("a.txt"), b"v1").unwrap();
     fs::write(root.join("b.txt"), b"original").unwrap();

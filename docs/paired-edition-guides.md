@@ -7,6 +7,8 @@ numera-comic-colorizer guide project --project translated --page p00001 \
   --donor-project original --donor-page p00001 --request registration/page.json --json
 ```
 
+The default `--budget-mib 512` covers managed buffers for both editions, the proposal, masks and PNG output. If the command reports a budget error, check available memory before raising the limit. See [buffer accounting](performance.md).
+
 Place the proposal PNG, three reviewed masks and request together. All file paths in the request are relative to its directory. Set each SHA-256 to the lowercase digest of the exact file bytes. Copy each canonical source digest from its imported `work/project.json`. Set `mask_sha256` to the current target `MaskSet.mask_sha256`, or `null` before building masks.
 
 ```json

@@ -28,6 +28,10 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     Verify,
+    /// Verify one private A22 bundle without running the offline matrix.
+    VerifyLive {
+        manifest: PathBuf,
+    },
     Package {
         #[arg(long)]
         target: String,
@@ -122,6 +126,7 @@ fn run() -> Result<()> {
     .canonicalize()?;
     match cli.command {
         Command::Verify => verify::run(&root, cli.json),
+        Command::VerifyLive { manifest } => evaluate::verify_live(&manifest),
         Command::Package {
             target,
             binary,

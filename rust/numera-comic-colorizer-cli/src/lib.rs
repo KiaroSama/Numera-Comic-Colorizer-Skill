@@ -1,6 +1,7 @@
 //! Command-line entry points and local workflow orchestration.
 #![forbid(unsafe_code)]
 mod character_import;
+mod chroma;
 pub mod cli;
 mod cmd_batch;
 mod cmd_cast;
@@ -130,9 +131,10 @@ fn execute(command: Command) -> ColorizerResult<Value> {
             project,
             device,
             budget_mib,
+            chroma_only,
             mode,
             jobs,
-        } => cmd_compose::run(&project, device, budget_mib, mode, &jobs),
+        } => cmd_compose::run(&project, device, budget_mib, mode, &jobs, chroma_only),
         Command::Qa { action } => cmd_export::qa(action),
         Command::Repair {
             action: Repair::Plan { project },

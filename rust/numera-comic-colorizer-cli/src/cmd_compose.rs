@@ -4,88 +4,33 @@ use crate::{
     files::*,
 };
 use colorcore_rs::{
-    BitDepth, CanonicalImage, ComposeBudget, ComposeOptions, DeclaredTransform, RegionColorPlan,
-    SmoothFieldConfig, build_region_flat_field, compose_page_with_budget, extract_smooth_field,
+    CanonicalImage, ComposeOptions, DeclaredTransform, RegionColorPlan, SmoothFieldConfig,
+    build_region_flat_field, compose_page_with_budget, extract_smooth_field,
     validate_and_register_candidate,
 };
 use colorizer_ir::*;
 use colorizer_review::{
-    RegionEvidence, build_render_evidence, layer_digest, scene_region_color, write_render_evidence,
+    RegionEvidence, build_render_evidence_with_mask_budget, layer_digest, scene_region_color,
+    write_render_evidence,
 };
-use image::{DynamicImage, ImageBuffer, ImageFormat};
+use image::DynamicImage;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, io::Cursor, path::Path};
+use std::{
+    collections::BTreeMap,
+    io::{BufWriter, Write},
+    path::Path,
+};
+
+#[path = "compose_buffers.rs"]
+mod compose_buffers;
+use compose_buffers::{PageBuffers, page_buffer_limit};
+
+#[path = "compose_png.rs"]
+mod compose_png;
+use compose_png::write_rendered;
 
 fn core<T>(v: colorcore_rs::CoreResult<T>) -> ColorizerResult<T> {
     v.map_err(|e| invalid(e.to_string()))
-}
-fn png(img: DynamicImage) -> ColorizerResult<Vec<u8>> {
-    let mut writer = Cursor::new(Vec::new());
-    img.write_to(&mut writer, ImageFormat::Png)
-        .map_err(|e| invalid(e.to_string()))?;
-    let bytes = writer.into_inner();
-    if bytes.len() as u64 > Page::MAX_PNG_BYTES {
-        return Err(ColorizerError::BudgetExhausted("rendered PNG size".into()));
-    }
-    Ok(bytes)
-}
-fn rendered(img: &CanonicalImage, has_alpha: bool) -> ColorizerResult<Vec<u8>> {
-    let (w, h) = img.dimensions();
-    if !has_alpha {
-        return match img.bit_depth() {
-            BitDepth::Rgba8 => png(DynamicImage::ImageRgb8(
-                ImageBuffer::from_raw(
-                    w,
-                    h,
-                    img.bytes()
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .flat_map(|p| [p[0], p[1], p[2]])
-                        .collect(),
-                )
-                .ok_or_else(|| invalid("RGB8 dimensions"))?,
-            )),
-            BitDepth::Rgba16 => png(DynamicImage::ImageRgb16(
-                ImageBuffer::from_raw(
-                    w,
-                    h,
-                    img.bytes()
-                        .as_chunks::<8>()
-                        .0
-                        .iter()
-                        .flat_map(|p| {
-                            [
-                                u16::from_le_bytes([p[0], p[1]]),
-                                u16::from_le_bytes([p[2], p[3]]),
-                                u16::from_le_bytes([p[4], p[5]]),
-                            ]
-                        })
-                        .collect(),
-                )
-                .ok_or_else(|| invalid("RGB16 dimensions"))?,
-            )),
-        };
-    }
-    match img.bit_depth() {
-        BitDepth::Rgba8 => png(DynamicImage::ImageRgba8(
-            ImageBuffer::from_raw(w, h, img.bytes().to_vec())
-                .ok_or_else(|| invalid("RGBA8 dimensions"))?,
-        )),
-        BitDepth::Rgba16 => png(DynamicImage::ImageRgba16(
-            ImageBuffer::from_raw(
-                w,
-                h,
-                img.bytes()
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|p| u16::from_le_bytes([p[0], p[1]]))
-                    .collect(),
-            )
-            .ok_or_else(|| invalid("RGBA16 dimensions"))?,
-        )),
-    }
 }
 fn colors(
     p: &Page,
@@ -199,6 +144,7 @@ impl<'a> ReviewedColors<'a> {
 struct PageJobs<'a> {
     requests: &'a [RenderJobRequest],
     chosen: Option<&'a str>,
+    buffers: Option<PageBuffers>,
 }
 
 fn selected_jobs<'a>(
@@ -250,14 +196,26 @@ fn host_input(
             .count()
             == required
     });
-    let mut matched = None;
+    let mut matched: Option<(&RenderJobRequest, (ValidatedCandidate, DynamicImage))> = None;
     let mut failure = None;
     for group in [complete, legacy] {
         let mut available = false;
         for request in group {
-            let result = match colorizer_host::load_eligible_image(root, &request.render_job_id) {
+            let retained = matched
+                .as_ref()
+                .map_or(0, |(_, (_, image))| image.as_bytes().len() as u64);
+            let limit = jobs
+                .buffers
+                .map(|plan| plan.host_limit(retained))
+                .transpose()?;
+            let result = match colorizer_host::load_eligible_image_with_budget(
+                root,
+                &request.render_job_id,
+                limit,
+            ) {
                 Ok(Some(result)) => result,
                 Ok(None) => continue,
+                Err(error @ ColorizerError::BudgetExhausted(_)) => return Err(error),
                 Err(error) => {
                     let id = request.render_job_id.as_str();
                     let error = cmd_workflow::job_record_error(id, error);
@@ -303,6 +261,9 @@ fn host_input(
         .declared_transform
         .as_ref()
         .unwrap_or(&request.transform);
+    if let Some(plan) = jobs.buffers {
+        plan.admit_registration(img.width(), img.height())?;
+    }
     let img = canonical(img, page.bit_depth)?;
     let transform = match t.kind {
         TransformKind::Identity => DeclaredTransform::Identity,
@@ -333,12 +294,21 @@ pub(crate) fn run(
     budget_mib: u64,
     mode: Mode,
     choices: &[String],
+    chroma_only: bool,
 ) -> ColorizerResult<Value> {
+    if chroma_only && !matches!(mode, Mode::SmoothField) {
+        return Err(invalid("--chroma-only requires --mode smooth-field"));
+    }
     if !choices.is_empty() && !matches!(mode, Mode::SmoothField) {
         return Err(invalid("--job requires --mode smooth-field"));
     }
     let root = open(project_path)?;
     let lock = root.lock()?;
+    if !matches!(budget_mib.checked_mul(1024 * 1024), Some(1..)) {
+        return Err(invalid("invalid compute memory budget"));
+    }
+    let smooth = matches!(mode, Mode::SmoothField);
+    let available = page_buffer_limit(&root, budget_mib, smooth)?;
     let mut p = load_project_unlocked(&root)?;
     let approved_cast = colorizer_ir::cast::approved_cast(&root, &p)?;
     let revision = |n: Option<u64>| {
@@ -362,25 +332,10 @@ pub(crate) fn run(
     if scene.revision != revisions[2] {
         return Err(invalid("scene context is stale"));
     }
-    let budget = budget_mib
-        .checked_mul(1024 * 1024)
-        .filter(|&n| n > 0)
-        .ok_or_else(|| invalid("invalid compute memory budget"))?;
     let preference = device.into();
-    let cpu_cap = if preference == colorizer_gpu::DevicePreference::Cpu {
-        budget
-    } else {
-        // Leave room for GPU buffers while CPU strip scratch is live.
-        budget / 2
-    };
-    let strip_budget = ComposeBudget {
-        max_working_bytes: cpu_cap.min(ComposeBudget::default().max_working_bytes as u64) as usize,
-    };
-    let (backend, info) = core(colorizer_gpu::select_backend(
+    let (mut backend, info) = core(colorizer_gpu::select_backend(
         preference,
-        colorizer_gpu::MemoryBudget {
-            bytes: budget - strip_budget.max_working_bytes as u64,
-        },
+        colorizer_gpu::MemoryBudget { bytes: 0 },
     ))?;
     let requests = if matches!(mode, Mode::SmoothField) {
         // load_eligible_image verifies the attempt history for each candidate.
@@ -425,7 +380,32 @@ pub(crate) fn run(
             {
                 continue;
             }
-            let (masks, buffers, regions, labels_sha256) = cmd_masks::load_snapshot(&root, page)?;
+            let page_buffers = PageBuffers::new(available, page, smooth)?;
+            let mask_buffer_budget = page_buffers.mask_buffer_budget()?;
+            let (masks, buffers, regions, labels_sha256) =
+                cmd_masks::load_snapshot_with_buffer_budget(&root, page, mask_buffer_budget)?;
+            let mut labels = [0u64; 1024];
+            for &label in &buffers.r {
+                labels[usize::from(label) / 64] |= 1 << (label % 64);
+            }
+            let label_count = labels
+                .iter()
+                .map(|word| word.count_ones() as usize)
+                .sum::<usize>();
+            let page_buffers = page_buffers.reserve_regions(
+                label_count.max(regions.regions.len()),
+                masks.r_relpath.as_str().len(),
+            )?;
+            page_buffers.admit_field(smooth)?;
+            let gpu = matches!(backend, colorizer_gpu::ComputeBackend::Gpu(_));
+            let mut budget_fallback = None;
+            let (strip_budget, gpu_budget) = match page_buffers.compute(gpu) {
+                Err(err) if gpu && preference == colorizer_gpu::DevicePreference::Auto => {
+                    budget_fallback = Some(err.to_string());
+                    page_buffers.compute(false)?
+                }
+                result => result?,
+            };
             let mut has_material_targets = false;
             for scope in bible
                 .characters
@@ -437,7 +417,15 @@ pub(crate) fn run(
                 scope.validate(page, &masks)?;
                 has_material_targets = true;
             }
-            let src = canonical(source(&root, page)?, page.bit_depth)?;
+            let src = canonical(
+                colorizer_vision::still::verified_png_with_buffer_budget(
+                    &root.resolve(&page.canonical_relpath)?,
+                    (page.width, page.height),
+                    &page.canonical_sha256,
+                    page_buffers.source_buffer_budget()?,
+                )?,
+                page.bit_depth,
+            )?;
             deps.retain(|d| d.page_id != page.page_id);
             let plan = colors(
                 page,
@@ -447,7 +435,7 @@ pub(crate) fn run(
                 scene.lighting_for(&page.page_id)?,
                 &mut deps,
             )?;
-            let (field, candidate) = match mode {
+            let (mut field, candidate) = match mode {
                 Mode::RegionFlat => (core(build_region_flat_field(&buffers, &plan))?, None),
                 Mode::SmoothField => {
                     let (aligned, candidate) = host_input(
@@ -458,6 +446,7 @@ pub(crate) fn run(
                         PageJobs {
                             requests: &requests,
                             chosen: selected.remove(&page.page_id),
+                            buffers: Some(page_buffers),
                         },
                         revisions,
                         approved_cast.as_ref().map(|cast| cast.packet_sha256()),
@@ -493,19 +482,34 @@ pub(crate) fn run(
                     )
                 }
             };
+            if chroma_only {
+                core(crate::chroma::retain_tone(&src, &mut field, &plan))?;
+            }
+            let kernel: &dyn colorcore_rs::ComputeKernel = if budget_fallback.is_some() {
+                &colorcore_rs::CpuComputeKernel
+            } else {
+                if let colorizer_gpu::ComputeBackend::Gpu(kernel) = &mut backend {
+                    core(kernel.set_memory_budget(gpu_budget))?;
+                }
+                &backend
+            };
             let compute = compose_page_with_budget(
                 &src,
                 &buffers,
                 &field,
                 &ComposeOptions::default(),
-                &backend,
+                kernel,
                 strip_budget,
             );
+            if let colorizer_gpu::ComputeBackend::Gpu(kernel) = &mut backend {
+                core(kernel.set_memory_budget(colorizer_gpu::MemoryBudget { bytes: 0 }))?;
+            }
             let (output, fallback) = match compute {
                 Ok(output) => {
                     let fallback = output
                         .fallback_reason
                         .clone()
+                        .or(budget_fallback)
                         .or_else(|| info.fallback_reason.clone());
                     (output, fallback)
                 }
@@ -527,6 +531,8 @@ pub(crate) fn run(
                 }
                 Err(e) => return Err(invalid(e.to_string())),
             };
+            drop(src);
+            drop(buffers);
             let next = p
                 .revision
                 .checked_add(1)
@@ -534,14 +540,16 @@ pub(crate) fn run(
             let id = &page.page_id;
             let field_relpath = RelativeWorkPath::new(format!("layers/{id}-{next}.rgb-f32le"))?;
             let alpha_relpath = RelativeWorkPath::new(format!("layers/{id}-{next}.alpha"))?;
-            let field_bytes: Vec<_> = field
-                .field_linear_rgb
-                .iter()
-                .flatten()
-                .flat_map(|v| v.to_le_bytes())
-                .collect();
-            bytes(&root.resolve(&field_relpath)?, &field_bytes)?;
+            let field_path = root.resolve(&field_relpath)?;
+            colorizer_ir::journal::atomic_write_with(&field_path, |file| {
+                let mut writer = BufWriter::new(file);
+                for v in field.field_linear_rgb.iter().flatten() {
+                    writer.write_all(&v.to_le_bytes())?;
+                }
+                Ok(writer.flush()?)
+            })?;
             bytes(&root.resolve(&alpha_relpath)?, &field.alpha)?;
+            let field_len = std::mem::size_of_val(field.field_linear_rgb.as_slice()) as u64;
             let mut layer = ColorLayer {
                 page_id: id.clone(),
                 revision: next,
@@ -554,19 +562,23 @@ pub(crate) fn run(
                 scene_rev: revisions[2],
                 field_relpath,
                 alpha_relpath,
-                layer_sha256: Sha256Digest::from_bytes(&field_bytes),
+                layer_sha256: Sha256Digest::from_bounded_file(&field_path, field_len)?,
             };
             layer.layer_sha256 = layer_digest(&root, &layer)?;
             crate::files::json(&root, format!("layers/{id}.json"), &layer)?;
-            bytes(
+            drop(field.field_linear_rgb);
+            drop(field.alpha);
+            drop(field.region_ids);
+            write_rendered(
+                &output.image,
+                page.has_alpha,
                 &path(&root, format!("rendered/{id}.png"))?,
-                &rendered(&output.image, page.has_alpha)?,
             )?;
             page.layer_rev = Some(next);
             page.rendered_rev = Some(next);
             page.review_rev = None;
-            proofs.insert(id.clone(), candidate);
-            rows.push(json!({"page_id":id,"revision":next,"backend":output.backend_used,"fallback_reason":fallback,"protected_changed_pixels":output.protected_changed_pixels}));
+            proofs.insert(id.clone(), (candidate, mask_buffer_budget));
+            rows.push(json!({"page_id":id,"revision":next,"backend":output.backend_used,"fallback_reason":fallback,"protected_changed_pixels":output.protected_changed_pixels,"chroma_only":chroma_only}));
         }
         if !selected.is_empty() {
             return Err(invalid(
@@ -574,14 +586,15 @@ pub(crate) fn run(
             ));
         }
         if !rows.is_empty() {
-            for (page_id, candidate) in &proofs {
-                let evidence = build_render_evidence(
+            for (page_id, (candidate, mask_buffer_budget)) in &proofs {
+                let evidence = build_render_evidence_with_mask_budget(
                     &p,
                     &root,
                     page_id,
                     "coordinator",
                     vec![],
                     candidate.as_ref(),
+                    Some(*mask_buffer_budget),
                 )?;
                 write_render_evidence(&root, &evidence)?;
             }
@@ -620,6 +633,7 @@ mod tests {
         let jobs = PageJobs {
             requests: std::slice::from_ref(&request),
             chosen: None,
+            buffers: None,
         };
         let colors = ReviewedColors::default();
         colorizer_host::ingest_result(&root, &result).unwrap();

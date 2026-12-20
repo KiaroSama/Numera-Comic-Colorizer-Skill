@@ -95,10 +95,14 @@ impl Fixture {
     }
 
     fn command(&self) -> Command {
+        self.action("install")
+    }
+
+    fn action(&self, action: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_numera-comic-colorizer"));
         command
             .current_dir(self.temp.path())
-            .args(["--json", "install", "--source"])
+            .args(["--json", action, "--source"])
             .arg(&self.source)
             .arg("--target")
             .arg(&self.target)
@@ -177,4 +181,55 @@ fn symlinked_state_directory_does_not_change_destination_permissions() {
     let mut command = fixture.command();
     command.env("XDG_STATE_HOME", state);
     fixture.assert_rejected_without_changes(command, "unsafe installer path:");
+}
+
+#[test]
+fn profile_lock_uses_one_key_across_processes() {
+    let fixture = Fixture::new();
+    let profile = fixture
+        .temp
+        .path()
+        .join("profile-directory".repeat(8))
+        .join("state-directory".repeat(10));
+    let locks = profile.join("numera-comic-colorizer/locks");
+    assert!(locks.as_os_str().len() > 260);
+    assert!(!locks.exists());
+    let run = |action| {
+        fixture
+            .action(action)
+            .env("LOCALAPPDATA", &profile)
+            .env("XDG_STATE_HOME", &profile)
+            .output()
+            .unwrap()
+    };
+    let installed = run("install");
+    assert!(installed.status.success(), "{installed:?}");
+    let path = fs::read_dir(&locks)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    held.try_lock().unwrap();
+    let before = snapshot(&fixture.target);
+    let rejected = run("update");
+    assert!(!rejected.status.success());
+    let error: Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("another installer is using this directory"),
+        "{error}"
+    );
+    assert_eq!(before, snapshot(&fixture.target));
+    drop(held);
+    let updated = run("update");
+    assert!(updated.status.success(), "{updated:?}");
+    assert_eq!(fs::read_dir(locks).unwrap().count(), 1);
 }

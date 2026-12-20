@@ -6,11 +6,11 @@ use colorizer_ir::{
 };
 use image::DynamicImage;
 
-fn plane_bytes(root: &WorkRoot, path: &RelativeWorkPath) -> ColorizerResult<Vec<u8>> {
+fn plane_bytes(root: &WorkRoot, path: &RelativeWorkPath, limit: u64) -> ColorizerResult<Vec<u8>> {
     if !path.as_str().starts_with("masks/") {
         return Err(invalid("expected a local mask artifact"));
     }
-    crate::still::png_bytes(&root.resolve(path)?, colorizer_ir::Page::MAX_PNG_BYTES)
+    crate::still::png_bytes(&root.resolve(path)?, limit.min(Page::MAX_PNG_BYTES))
 }
 
 pub(super) fn gray8(
@@ -18,7 +18,17 @@ pub(super) fn gray8(
     relative: &RelativeWorkPath,
     size: (u32, u32),
 ) -> ColorizerResult<Vec<u8>> {
-    match crate::still::mask_png(&plane_bytes(root, relative)?, size, 8)? {
+    gray8_with_limit(root, relative, size, Page::MAX_PNG_BYTES, 256 << 20)
+}
+
+fn gray8_with_limit(
+    root: &WorkRoot,
+    relative: &RelativeWorkPath,
+    size: (u32, u32),
+    limit: u64,
+    decode_limit: u64,
+) -> ColorizerResult<Vec<u8>> {
+    match crate::still::mask_png(&plane_bytes(root, relative, limit)?, size, 8, decode_limit)? {
         DynamicImage::ImageLuma8(img) => Ok(img.into_raw()),
         _ => Err(invalid("protection masks must be grayscale PNG8")),
     }
@@ -27,14 +37,20 @@ pub(super) fn gray8(
 /// Read the native planes without converting color channels or label depths.
 /// Callers must also check the manifest identity and the complete mask digest.
 pub fn load_mask_buffers(root: &WorkRoot, masks: &MaskSet) -> ColorizerResult<MaskBuffers> {
-    Ok(snapshot(root, masks)?.0)
+    Ok(snapshot(root, masks, Page::MAX_PNG_BYTES, 256 << 20)?.0)
 }
 
-fn snapshot(root: &WorkRoot, masks: &MaskSet) -> ColorizerResult<(MaskBuffers, Sha256Digest)> {
+fn snapshot(
+    root: &WorkRoot,
+    masks: &MaskSet,
+    limit: u64,
+    decode_limit: u64,
+) -> ColorizerResult<(MaskBuffers, Sha256Digest)> {
     let (width, height) = (masks.width, masks.height);
-    let read_plane = |p: &RelativeWorkPath| gray8(root, p, (width, height));
-    let bytes = plane_bytes(root, &masks.r_relpath)?;
-    let r = match crate::still::mask_png(&bytes, (width, height), 16)? {
+    let read_plane =
+        |p: &RelativeWorkPath| gray8_with_limit(root, p, (width, height), limit, decode_limit);
+    let bytes = plane_bytes(root, &masks.r_relpath, limit)?;
+    let r = match crate::still::mask_png(&bytes, (width, height), 16, decode_limit)? {
         DynamicImage::ImageLuma16(img) => img.into_raw(),
         _ => return Err(invalid("region IDs must be grayscale PNG16")),
     };
@@ -59,13 +75,23 @@ pub fn load_auto_protection(
     masks: &MaskSet,
     root: &WorkRoot,
 ) -> ColorizerResult<Option<Vec<u8>>> {
+    auto_protection_with_limit(page, masks, root, Page::MAX_PNG_BYTES, 256 << 20)
+}
+
+fn auto_protection_with_limit(
+    page: &Page,
+    masks: &MaskSet,
+    root: &WorkRoot,
+    limit: u64,
+    decode_limit: u64,
+) -> ColorizerResult<Option<Vec<u8>>> {
     let Some(path) = &masks.auto_p_relpath else {
         return Ok(None);
     };
     if path != &mask_path(page, masks.revision, &masks.mask_sha256, "auto-p")? {
         return Err(invalid("invalid automatic protection artifact binding"));
     }
-    gray8(root, path, (page.width, page.height)).map(Some)
+    gray8_with_limit(root, path, (page.width, page.height), limit, decode_limit).map(Some)
 }
 
 /// Check the current revision, decoded coverage, automatic protection and digest.
@@ -74,6 +100,59 @@ pub fn load_verified_masks(
     root: &WorkRoot,
     page: &Page,
     masks: &MaskSet,
+) -> ColorizerResult<(MaskBuffers, Sha256Digest)> {
+    load_verified_masks_with_limit(root, page, masks, Page::MAX_PNG_BYTES)
+}
+
+/// Bound each encoded plane before allocation, preserving full snapshot validation.
+pub fn load_verified_masks_with_limit(
+    root: &WorkRoot,
+    page: &Page,
+    masks: &MaskSet,
+    max_encoded_bytes: u64,
+) -> ColorizerResult<(MaskBuffers, Sha256Digest)> {
+    load_verified_masks_with_buffer_limits(root, page, masks, max_encoded_bytes, 256 << 20)
+}
+
+/// Bound the current plane's encoded and decoder buffers after other planes are reserved.
+pub fn load_verified_masks_with_buffer_budget(
+    root: &WorkRoot,
+    page: &Page,
+    masks: &MaskSet,
+    budget: u64,
+) -> ColorizerResult<(MaskBuffers, Sha256Digest)> {
+    let mut encoded = 0;
+    for relative in [
+        &masks.p_relpath,
+        &masks.e_relpath,
+        &masks.u_relpath,
+        &masks.a_relpath,
+        &masks.r_relpath,
+    ]
+    .into_iter()
+    .chain(masks.auto_p_relpath.as_ref())
+    {
+        encoded = encoded.max(root.resolve(relative)?.metadata()?.len());
+    }
+    let minimum_decoded = u64::from(page.width)
+        .checked_mul(u64::from(page.height))
+        .and_then(|pixels| pixels.checked_mul(2));
+    let decode = budget
+        .checked_sub(encoded)
+        .filter(|&remaining| minimum_decoded.is_some_and(|minimum| minimum <= remaining))
+        .ok_or_else(|| {
+            ColorizerError::BudgetExhausted("PNG file size and decoded mask buffers".into())
+        })?;
+    load_verified_masks_with_buffer_limits(root, page, masks, encoded, decode)
+}
+
+/// Bound both one encoded plane and the allocation allowance of its decoder.
+pub fn load_verified_masks_with_buffer_limits(
+    root: &WorkRoot,
+    page: &Page,
+    masks: &MaskSet,
+    max_encoded_bytes: u64,
+    max_decode_bytes: u64,
 ) -> ColorizerResult<(MaskBuffers, Sha256Digest)> {
     if masks.schema_version != SCHEMA_VERSION
         || masks.page_id != page.page_id
@@ -89,8 +168,8 @@ pub fn load_verified_masks(
     if masks.auto_p_relpath.is_some() {
         super::validate_paths(page, masks)?;
     }
-    let (buffers, labels_sha256) = snapshot(root, masks)?;
-    let auto = load_auto_protection(page, masks, root)?;
+    let (buffers, labels_sha256) = snapshot(root, masks, max_encoded_bytes, max_decode_bytes)?;
+    let auto = auto_protection_with_limit(page, masks, root, max_encoded_bytes, max_decode_bytes)?;
     masks.verify_digest(
         root,
         digest(page, masks.revision, &buffers, auto.as_deref())?,

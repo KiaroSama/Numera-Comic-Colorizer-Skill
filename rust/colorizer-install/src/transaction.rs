@@ -98,20 +98,47 @@ fn profile_lock_dir() -> InstallResult<PathBuf> {
 }
 
 pub(crate) fn lock(root: &Path) -> InstallResult<File> {
-    lock_in(root, &profile_lock_dir()?)
+    lock_at(
+        root,
+        &prepare_lock_dir(&profile_lock_dir()?, cfg!(windows))?,
+    )
 }
 
+#[cfg(feature = "verification")]
 pub(crate) fn lock_in(root: &Path, dir: &Path) -> InstallResult<File> {
+    lock_at(root, &prepare_lock_dir(dir, false)?)
+}
+
+fn prepare_lock_dir(dir: &Path, windows_profile: bool) -> InstallResult<PathBuf> {
     // Refuse redirected state paths before creating files or changing permissions.
-    let dir = normalize_root(dir)?;
-    fs::create_dir_all(&dir)?;
-    if normalize_root(&dir)? != dir {
-        return Err(InstallError::UnsafePath(dir));
+    let expected = normalize_root(dir)?;
+    fs::create_dir_all(&expected)?;
+    let actual = normalize_root(&expected)?;
+    verify_lock_dir(expected, actual, windows_profile)
+}
+
+fn verify_lock_dir(
+    expected: PathBuf,
+    actual: PathBuf,
+    windows_profile: bool,
+) -> InstallResult<PathBuf> {
+    // MSIX can redirect newly created LocalAppData directories to private package state.
+    if actual != expected
+        && !(windows_profile
+            && cfg!(windows)
+            && normalize_root(&actual)? == actual
+            && same_file::is_same_file(&expected, &actual)?)
+    {
+        return Err(InstallError::UnsafePath(expected));
     }
+    Ok(actual)
+}
+
+fn lock_at(root: &Path, dir: &Path) -> InstallResult<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     }
     let key = if cfg!(windows) {
         root.to_string_lossy().to_uppercase()
