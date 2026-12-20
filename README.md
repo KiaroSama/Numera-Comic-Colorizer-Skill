@@ -7,7 +7,7 @@
 Colorize manga, manhwa, manhua, and comics while preserving the original ink, text, and screentones.
 
 [![CI status](https://img.shields.io/github/actions/workflow/status/KiaroSama/Numera-Comic-Colorizer-Skill/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/ci.yml)
-[![Workspace line coverage](https://img.shields.io/badge/dynamic/regex?style=flat-square&label=coverage&url=https%3A%2F%2Fapi.github.com%2Frepos%2FKiaroSama%2FNumera-Comic-Colorizer-Skill%2Fcommits%2Fmain%2Fstatuses&search=%22description%22%5Cs*%3A%5Cs*%22Rust%20workspace%20line%20coverage%20%28%5B0-9%5D%7B1%2C3%7D%5C.%5B0-9%5D%7B2%7D%25%29%22&replace=%241)](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/coverage.yml?query=branch%3Amain)
+[![Workspace line coverage](https://kiarosama.github.io/Numera-Comic-Colorizer-Skill/coverage.svg)](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/coverage.yml?query=branch%3Amain)
 [![Gitleaks](https://img.shields.io/github/actions/workflow/status/KiaroSama/Numera-Comic-Colorizer-Skill/gitleaks.yml?branch=main&event=push&style=flat-square&label=Gitleaks)](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/gitleaks.yml?query=event%3Apush)
 [![License](https://img.shields.io/github/license/KiaroSama/Numera-Comic-Colorizer-Skill?style=flat-square&color=2563eb)](LICENSE)
 [![Latest tag](https://img.shields.io/github/v/tag/KiaroSama/Numera-Comic-Colorizer-Skill?style=flat-square&color=ea580c&label=tag)](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags)
@@ -230,7 +230,7 @@ The logger redacts credentials, authorization headers, credentialed URLs, and ra
 
 ## Testing and verification
 
-Use the toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml). Every push runs CI, Gitleaks and a separate workspace line coverage check. Coverage must exceed 85%. The badge reads the measured percentage from the latest main commit status. Each native job sets `MATRIX_TARGET` to its Rust target triple. A separate job runs the offline evaluator from a staged executable. [CI workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/ci.yml)
+Use the toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml). Every push runs CI, Gitleaks and a separate workspace line coverage check. Coverage must exceed 85%. The coverage workflow publishes the measured percentage for `main` as a single SVG on GitHub Pages. The commit status and badge use the same line counts. Each native job sets `MATRIX_TARGET` to its Rust target triple. A separate job runs the offline evaluator from a staged executable. [CI workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/ci.yml)
 
 The PowerShell examples below use the CI target when set. In a fresh shell they use the pinned compiler's host target.
 
