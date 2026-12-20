@@ -91,10 +91,13 @@ pub(crate) fn page_buffer(
         page.page_id.as_str()
     ))?)?;
     let bytes = if preview && page.rendered_rev.is_some() && rendered.is_file() {
-        read_file(&rendered, MAX_PAGE_BYTES)?
+        read_file(&rendered, Page::MAX_PNG_BYTES)?
     } else if preview || is_color_passthrough(page) {
         verified(
-            read_file(&root.resolve(&page.canonical_relpath)?, MAX_PAGE_BYTES)?,
+            read_file(
+                &root.resolve(&page.canonical_relpath)?,
+                Page::MAX_INPUT_BYTES,
+            )?,
             &page.canonical_sha256,
         )?
     } else {
@@ -104,7 +107,7 @@ pub(crate) fn page_buffer(
                 page.page_id.as_str()
             )));
         }
-        read_file(&rendered, MAX_PAGE_BYTES)?
+        read_file(&rendered, Page::MAX_PNG_BYTES)?
     };
     if image::guess_format(&bytes).ok() != Some(ImageFormat::Png) {
         return Err(invalid("rendered page is not PNG"));
@@ -437,7 +440,7 @@ fn jpeg(image: &DynamicImage, quality: u8) -> ColorizerResult<Vec<u8>> {
     Ok(bytes)
 }
 
-fn zlib(bytes: &[u8]) -> ColorizerResult<Vec<u8>> {
+pub(crate) fn zlib(bytes: &[u8]) -> ColorizerResult<Vec<u8>> {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(bytes)?;
     Ok(encoder.finish()?)

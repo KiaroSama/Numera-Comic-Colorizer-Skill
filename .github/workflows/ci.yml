@@ -307,10 +307,22 @@ jobs:
           fi
           extra=()
           if [[ "$MATRIX_TARGET" == "x86_64-unknown-linux-gnu" ]]; then
-            # Include the separate-scan swatch comparison in one native log.
+            # Keep actual swatch measurements and the large page boundary in one native log.
             extra=(-- --show-output)
           fi
-          cargo test --workspace --all-targets --all-features --locked --target "$MATRIX_TARGET" --no-fail-fast "${extra[@]}"
+          log="$(mktemp)"
+          trap 'rm -f -- "$log"' EXIT
+          cargo test --workspace --all-targets --all-features --locked --target "$MATRIX_TARGET" --no-fail-fast "${extra[@]}" | tee "$log"
+          if [[ "$MATRIX_TARGET" == "x86_64-unknown-linux-gnu" ]]; then
+            # A disabled test must not silently remove a case from the evidence.
+            {
+              echo '### PDF color and delivery checks'
+              for layout in external wrapped inline ordinary; do
+                grep -F "PDF $layout at (8,8) raw renderer" "$log" | sed 's/^/- /'
+              done
+              grep -F 'Large 16-bit page verified at ' "$log" | sed 's/^/- /'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Run both CPU timing entry points
         if: ${{ !cancelled() && matrix.platform == 'linux-x64' && steps.toolchain.outcome == 'success' }}
         shell: bash

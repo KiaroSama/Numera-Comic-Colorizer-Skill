@@ -7,7 +7,7 @@ use rars::{ArchiveReadOptions, ArchiveReader};
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 use zip::{CompressionMethod, ZipArchive};
@@ -40,9 +40,9 @@ fn name(raw: &str, directory: bool, seen: &mut HashSet<String>) -> ColorizerResu
     Ok(name.into())
 }
 
-fn budget(size: u64, packed: u64, total: &mut u64) -> ColorizerResult<()> {
+fn budget(size: u64, packed: u64, total: &mut u64, member_limit: u64) -> ColorizerResult<()> {
     *total = total.saturating_add(size);
-    if size > MAX_PAGE_BYTES
+    if size > member_limit
         || *total > MAX_TOTAL
         || size > packed.saturating_mul(2000).saturating_add(1 << 20)
     {
@@ -65,6 +65,19 @@ impl ZipPages {
         path: &Path,
         allow_partial: bool,
         omitted: &mut Vec<String>,
+    ) -> ColorizerResult<Self> {
+        Self::open_with_limits(path, allow_partial, omitted, false)
+    }
+
+    pub(crate) fn delivery(path: &Path) -> ColorizerResult<Self> {
+        Self::open_with_limits(path, false, &mut Vec::new(), true)
+    }
+
+    fn open_with_limits(
+        path: &Path,
+        allow_partial: bool,
+        omitted: &mut Vec<String>,
+        delivery: bool,
     ) -> ColorizerResult<Self> {
         let file = File::open(path)?;
         if file.metadata()?.len() > MAX_INPUT {
@@ -100,7 +113,14 @@ impl ZipPages {
             let raw = std::str::from_utf8(entry.name_raw())
                 .map_err(|_| invalid("ZIP member name is not UTF-8"))?;
             let n = name(raw, entry.is_dir(), &mut seen)?;
-            budget(entry.size(), entry.compressed_size(), &mut total)?;
+            // Only verified delivery PNGs may exceed the original-import limit.
+            // The reader compares them directly to the approved bytes.
+            let limit = if delivery && n.starts_with("page-") && n.ends_with(".png") {
+                MAX_INPUT
+            } else {
+                MAX_PAGE_BYTES
+            };
+            budget(entry.size(), entry.compressed_size(), &mut total, limit)?;
             if !entry.is_dir() {
                 match entry_kind(&n) {
                     EntryKind::Page => entries.push((n, i)),
@@ -126,12 +146,16 @@ impl ZipPages {
         })
     }
 
-    pub(crate) fn read(&mut self, index: usize) -> ColorizerResult<Vec<u8>> {
+    pub(crate) fn member(&mut self, index: usize) -> ColorizerResult<(u64, impl Read + '_)> {
         let entry = self
             .archive
             .by_index(index)
             .map_err(|e| invalid(format!("ZIP member: {e}")))?;
-        let size = entry.size();
+        Ok((entry.size(), entry))
+    }
+
+    pub(crate) fn read(&mut self, index: usize) -> ColorizerResult<Vec<u8>> {
+        let (size, entry) = self.member(index)?;
         let data = read_limited(entry, size)?;
         if data.len() as u64 != size {
             return Err(invalid("ZIP member has an invalid size"));
@@ -207,7 +231,7 @@ pub(crate) fn extract_rar(
         let raw =
             std::str::from_utf8(&m.name).map_err(|_| invalid("RAR member name is not UTF-8"))?;
         let n = name(raw, m.is_directory, &mut seen)?;
-        budget(m.unpacked_size, m.packed_size, &mut total)?;
+        budget(m.unpacked_size, m.packed_size, &mut total, MAX_PAGE_BYTES)?;
         if !m.is_directory {
             match entry_kind(&n) {
                 EntryKind::Page => {
