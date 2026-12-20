@@ -2,7 +2,7 @@
 
 The debug-profile harness in `rust/colorizer-gpu/benches/pipeline.rs` runs with `cargo test --locked -p colorizer-gpu -- --ignored --nocapture`. It times a 256×384 page, a 2048×3072 page, and four sequential 2048×3072 compositions. Timings include CPU conversion and canonical encoding. GPU timings also include upload, dispatch, and readback. Setup and adapter selection are outside the timed section.
 
-The default GPU tile budget is 512 MiB (536,870,912 bytes). Each tile allocates two input buffers, an output buffer, and a readback buffer, at 16 bytes per pixel each. Binding, buffer, and dispatch limits can lower the cap. The GPU budget excludes host memory.
+The CLI shares a 512 MiB default scratch budget between CPU strips and GPU tiles. In GPU and auto modes, strips reserve half the budget up to 32 MiB, leaving 480 MiB for GPU tiles at the default. CPU-only mode uses up to 32 MiB for strips. The kernel reuses output and readback buffers across dispatches and copies only the active tile. Each tile uses two input buffers, an output buffer, and a readback buffer, at 16 bytes per pixel each. Binding, buffer, and dispatch limits can lower the cap. The GPU budget excludes host memory.
 
 CPU composition uses horizontal strips. `ComposeBudget` defaults to 32 MiB of working scratch for three linear RGBA buffers. A 4096 × 4096 RGBA8 page fits 170 rows per strip, using 33,423,360 bytes of scratch. The source, masks, color layer, and 67,108,864-byte final image are separate. These are planned buffer sizes, not measurements of total process memory.
 

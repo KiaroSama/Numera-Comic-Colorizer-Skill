@@ -56,7 +56,7 @@ The importer caps decoded images at 33,554,432 pixels. The archive reader caps s
 
 ## GPU evidence
 
-Earlier parity runs on an NVIDIA GeForce RTX 4070 Ti used DX12 (`32.0.16.2124`) and Vulkan (`NVIDIA 621.24`). Both preserved protected samples exactly; editable RGBA8 and RGBA16 samples differed by at most one least-significant bit. The 512 MiB default covers GPU tiles. The CPU's separate 32 MiB strip budget covers scratch only; source pages, masks, color layers, and final output still need memory. [Performance](performance.md) separates buffer accounting from earlier debug timings.
+Earlier parity runs on an NVIDIA GeForce RTX 4070 Ti used DX12 (`32.0.16.2124`) and Vulkan (`NVIDIA 621.24`). Both preserved protected samples exactly; editable RGBA8 and RGBA16 samples differed by at most one least-significant bit. The 512 MiB default covers GPU tiles and CPU strip scratch. Source pages, masks, color layers, codecs, drivers and final output still need memory. [Performance](performance.md) separates buffer accounting from earlier debug timings.
 
 Forced OS driver-reset recovery and non-NVIDIA GPU vendors were not exercised locally. Hosted CPU CI does not verify GPU parity. On a physical GPU workstation, run `doctor --json` from the verified binary and `cargo test --locked -p colorizer-gpu --test parity -- --nocapture` from the matching source checkout. Count only backends that ran on hardware; a software adapter or CPU fallback does not qualify. See the [workstation procedure](verification.md#opt-in-gpu-workstation-check) and [four-target CI history](verification.md#github-actions-ci-and-security-workflows).
 

@@ -19,7 +19,11 @@ pub enum Command {
         #[command(subcommand)]
         action: Guide,
     },
-    Doctor,
+    Doctor {
+        /// Select the compute backend to check. CPU skips GPU probing.
+        #[arg(long, value_enum, default_value = "auto")]
+        device: Device,
+    },
     Import {
         input: PathBuf,
         #[arg(
@@ -67,6 +71,7 @@ pub enum Command {
         project: PathBuf,
         #[arg(long, value_enum, default_value = "auto")]
         device: Device,
+        /// Limit composition strip scratch and GPU tile buffers in MiB.
         #[arg(long, default_value_t = 512)]
         budget_mib: u64,
         #[arg(long, value_enum, default_value = "region-flat")]

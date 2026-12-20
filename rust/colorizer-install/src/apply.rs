@@ -4,8 +4,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::inventory::{
-    REQUIRED_COMMANDS, SKILL_FILES, asset_path, check_metadata_size, checked, current_digest,
-    digest, digest_file, inventory, metadata, normalize_root, read_metadata, unique_paths,
+    SKILL_FILES, asset_path, check_metadata_size, checked, current_digest, digest, digest_file,
+    inventory, metadata, normalize_root, read_metadata, required_commands, unique_paths,
     valid_digest,
 };
 use crate::transaction::{Journal, Swap, Transaction, lock, recover};
@@ -382,11 +382,7 @@ fn inspect(plan: &InstallPlan, previous: Option<&OwnershipManifest>) -> InstallR
         && SKILL_FILES
             .iter()
             .chain(plan.format.entry_points())
-            .chain(
-                REQUIRED_COMMANDS
-                    .iter()
-                    .filter(|_| plan.format.includes_commands()),
-            )
+            .chain(required_commands(plan.format))
             .map(|name| plan.format.destination(name))
             .any(|name| old_files.contains_key(name) && !new_files.contains_key(name))
     {

@@ -10,6 +10,10 @@ use std::{
 };
 
 fn main() -> ExitCode {
+    // Keep the logo in stripped binaries without a native resource table.
+    #[cfg(not(all(windows, target_env = "msvc")))]
+    std::hint::black_box(include_bytes!("../../../assets/Logo.png"));
+
     let cli = Cli::parse();
     let json = cli.json;
     let fail_on_defects = matches!(

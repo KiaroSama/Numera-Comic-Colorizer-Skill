@@ -22,6 +22,8 @@ copilot plugin list
 
 The repository includes a Copilot manifest and a compatible marketplace index. For a direct install, `--format copilot` places the Copilot manifest at the installed root as `plugin.json`. Check that directory with `copilot --plugin-dir /absolute/path/to/numera-copilot plugin list`. Look for the enabled plugin and two installed skills. For a local copy, point `copilot plugin marketplace add` at the extracted archive directory. VS Code users can also use the skills directory below.
 
+Find `colorize.md`, `qa.md`, `references.md`, `repair.md`, and `resume.md` under `com.github.copilot/commands/` in both the portable archives and the installed Copilot layout. In a Copilot session, ask it to read the prompt file and supply the paths or options requested there.
+
 ## Hermes Agent
 
 For the native plugin, run these commands from an extracted Linux archive. Set the target under your own Hermes profile if you use a different home directory.

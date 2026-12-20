@@ -1,0 +1,81 @@
+name: Coverage
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: coverage-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    name: Measure Rust workspace line coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      covered: ${{ steps.coverage.outputs.covered }}
+      total: ${{ steps.coverage.outputs.total }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install LLVM tools and cargo-llvm-cov
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --component llvm-tools-preview
+          archive="$RUNNER_TEMP/cargo-llvm-cov.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+            'https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz' \
+            --output "$archive"
+          printf '%s  %s\n' 'd01fe75620737e7319bedcee93cd3a44d312ed0c0702cff6d4ea3e1a1f98b482' "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" cargo-llvm-cov
+          printf '%s\n' "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Run instrumented workspace tests
+        id: coverage
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          report="$RUNNER_TEMP/llvm-coverage.json"
+          cargo llvm-cov --workspace --all-targets --all-features --locked --no-fail-fast \
+            --include-build-script --json --summary-only --output-path "$report"
+          counts=$(jq -er '.data[0].totals.lines | [.covered, .count] | @tsv' "$report")
+          IFS=$'\t' read -r covered total <<< "$counts"
+          printf 'covered=%s\ntotal=%s\n' "$covered" "$total" >> "$GITHUB_OUTPUT"
+
+  gate:
+    name: Publish and enforce Rust workspace coverage
+    needs: measure
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      statuses: write # Publish this commit's measured coverage for the README badge.
+    steps:
+      - name: Publish exact-SHA coverage and enforce greater than 85%
+        env:
+          COVERED: ${{ needs.measure.outputs.covered }}
+          TOTAL: ${{ needs.measure.outputs.total }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$COVERED" =~ ^(0|[1-9][0-9]*)$ && "$TOTAL" =~ ^[1-9][0-9]*$ ]]
+          (( COVERED <= TOTAL ))
+          percentage=$(LC_ALL=C awk -v covered="$COVERED" -v total="$TOTAL" 'BEGIN { printf "%.2f%%", 100 * covered / total }')
+          state=failure
+          if (( 100 * COVERED > 85 * TOTAL )); then
+            state=success
+          fi
+          printf 'Rust workspace line coverage %s (%s/%s). Required >85.00%%.\n' \
+            "$percentage" "$COVERED" "$TOTAL" | tee -a "$GITHUB_STEP_SUMMARY"
+          gh api --silent --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
+            -f context=coverage -f state="$state" \
+            -f description="Rust workspace line coverage $percentage" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          test "$state" = success

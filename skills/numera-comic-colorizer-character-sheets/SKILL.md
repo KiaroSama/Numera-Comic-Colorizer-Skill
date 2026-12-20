@@ -3,7 +3,7 @@ name: numera-comic-colorizer-character-sheets
 description: Use when a comic chapter needs six-view character sheets, colors for a specific era or costume, matching to supplied character images, or human approval of cast references before coloring.
 license: GPL-3.0-or-later
 metadata:
-  version: "1.2.5"
+  version: "1.5.0"
 compatibility: Requires the portable numera-comic-colorizer binary on Windows or Linux (x64 or arm64). An artist, supplied artwork, or a host image tool can provide the views.
 ---
 

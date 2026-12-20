@@ -14,7 +14,27 @@ pub struct GpuComputeKernel {
     budget: MemoryBudget,
     retry: bool,
     lost: Arc<AtomicBool>,
-    dispatch: Mutex<()>,
+    dispatch: Mutex<Option<Readback>>,
+}
+struct Readback {
+    result: wgpu::Buffer,
+    staging: wgpu::Buffer,
+}
+impl Readback {
+    fn new(device: &wgpu::Device, size: u64) -> Self {
+        let buffer = |usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        Self {
+            result: buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC),
+            staging: buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST),
+        }
+    }
 }
 impl GpuComputeKernel {
     pub(crate) fn new(
@@ -54,11 +74,12 @@ impl GpuComputeKernel {
             budget,
             retry,
             lost,
-            dispatch: Mutex::new(()),
+            dispatch: Mutex::new(None),
         })
     }
     fn tile(
         &self,
+        readback: &Readback,
         source: &[[f32; 4]],
         field: &[[f32; 4]],
         output: &mut [[f32; 4]],
@@ -72,30 +93,17 @@ impl GpuComputeKernel {
             })
         };
         let size = std::mem::size_of_val(source) as u64;
-        let buffer = |usage| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size,
-                usage,
-                mapped_at_creation: false,
-            })
-        };
         let source = input(bytemuck::cast_slice(source));
         let field = input(bytemuck::cast_slice(field));
-        let result = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
-        let staging = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.pipeline.get_bind_group_layout(0),
-            entries: &[&source, &field, &result]
-                .map(|b| b.as_entire_binding())
-                .into_iter()
-                .enumerate()
-                .map(|(i, resource)| wgpu::BindGroupEntry {
-                    binding: i as u32,
-                    resource,
-                })
-                .collect::<Vec<_>>(),
+            entries: &[(0, &source), (1, &field), (2, &readback.result)].map(
+                |(binding, buffer)| wgpu::BindGroupEntry {
+                    binding,
+                    resource: buffer.as_entire_binding(),
+                },
+            ),
         });
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
@@ -104,14 +112,13 @@ impl GpuComputeKernel {
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups((output.len() as u32).div_ceil(64), 1, 1);
         }
-        encoder.copy_buffer_to_buffer(&result, 0, &staging, 0, size);
+        encoder.copy_buffer_to_buffer(&readback.result, 0, &readback.staging, 0, size);
         let submission = checked_submission(self.queue.submit([encoder.finish()]), &self.lost)?;
         let (send, receive) = std::sync::mpsc::channel();
-        staging
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                let _ = send.send(result);
-            });
+        let slice = readback.staging.slice(..size);
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = send.send(result);
+        });
         let poll = device.poll(wgpu::PollType::Wait {
             submission_index: Some(submission),
             timeout: Some(Duration::from_secs(30)),
@@ -121,10 +128,10 @@ impl GpuComputeKernel {
         let mapped = receive.recv_timeout(Duration::from_secs(2));
         ensure_device(&self.lost)?;
         mapped.map_err(backend)?.map_err(backend)?;
-        let view = staging.slice(..).get_mapped_range().map_err(backend)?;
+        let view = slice.get_mapped_range().map_err(backend)?;
         bytemuck::cast_slice_mut(output).copy_from_slice(&view);
         drop(view);
-        staging.unmap();
+        readback.staging.unmap();
         Ok(())
     }
 }
@@ -147,7 +154,7 @@ impl ComputeKernel for GpuComputeKernel {
         if source.is_empty() {
             return Ok(());
         }
-        let _lock = self
+        let mut readback = self
             .dispatch
             .lock()
             .map_err(|_| CoreError::Backend("GPU dispatch lock poisoned".into()))?;
@@ -163,12 +170,21 @@ impl ComputeKernel for GpuComputeKernel {
         };
         let width = u32::try_from(source.len()).map_err(backend)?;
         let tile = compute_tile_plan(width, 1, 64, budget)?.width as usize;
+        let tile_bytes = (tile * size_of::<[f32; 4]>()) as u64;
+        if readback
+            .as_ref()
+            .is_some_and(|v| v.result.size() < tile_bytes)
+        {
+            *readback = None;
+        }
+        let buffers = readback.get_or_insert_with(|| Readback::new(&self.device, tile_bytes));
         let result = source
             .chunks(tile)
             .zip(field.chunks(tile))
             .zip(output.chunks_mut(tile))
-            .try_for_each(|((s, f), o)| self.tile(s, f, o));
+            .try_for_each(|((s, f), o)| self.tile(buffers, s, f, o));
         if result.is_err() {
+            *readback = None;
             output.fill([0.0; 4]);
         }
         result
@@ -228,8 +244,29 @@ mod tests {
         let field = [[0.5, 0.25, 1.0, 1.0], [1.0; 4], [0.0; 4]];
         let mut output = [[-1.0; 4]; 3];
         kernel
+            .compose_linear_buffer(&source[..1], &field[..1], &mut output[..1])
+            .unwrap();
+        assert_eq!(output[0], [0.5, 0.125, 0.25, 1.0]);
+        assert_eq!(
+            kernel
+                .dispatch
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .staging
+                .size(),
+            16
+        );
+        kernel
             .compose_linear_buffer(&source, &field, &mut output)
             .unwrap();
         assert_eq!(output, [[0.5, 0.125, 0.25, 1.0], [0.5; 4], [0.25; 4]]);
+        kernel
+            .compose_linear_buffer(&source[2..], &field[..1], &mut output[..1])
+            .unwrap();
+        assert_eq!(output[0], [0.125, 0.0625, 0.25, 0.25]);
+        let readback = kernel.dispatch.lock().unwrap();
+        assert_eq!(readback.as_ref().unwrap().staging.size(), 32);
     }
 }

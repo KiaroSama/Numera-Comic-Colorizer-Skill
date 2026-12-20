@@ -96,7 +96,7 @@ pub(crate) fn inventory(root: &Path) -> Result<Vec<String>> {
         .chain(HOST_GUIDES)
         .map(str::to_owned)
         .collect();
-    for base in ["commands", "skills"] {
+    for base in ["com.github.copilot/commands", "commands", "skills"] {
         for file in files(&root.join(base))? {
             expected.insert(
                 file.strip_prefix(root)?
@@ -464,12 +464,11 @@ fn release_source(workflow: &str) -> Result<()> {
             resolve,
             "git merge-base --is-ancestor \"$COMMIT_SHA\" origin/main",
         )
-        || !has_line(resolve, "CI_RUN=$(find_run ci.yml workflow_dispatch main)")
+        || !has_line(resolve, "CI_RUN=$(find_run ci.yml push main)")
+        || !has_line(resolve, "COVERAGE_RUN=$(find_run coverage.yml push main)")
+        || !has_line(resolve, "require_success \"$COVERAGE_RUN\" Coverage main")
         || !has_line(resolve, "if [[ \"$CI_RUN\" == null ]]; then")
-        || !has_line(
-            resolve,
-            "CI_RUN=$(find_run ci.yml workflow_dispatch \"$TAG\")",
-        )
+        || !has_line(resolve, "CI_RUN=$(find_run ci.yml push \"$TAG\")")
         || !has_line(
             resolve,
             "CI_RUN_ID=$(require_success \"$CI_RUN\" CI \"$CI_REF\")",

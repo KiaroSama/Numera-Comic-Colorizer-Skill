@@ -86,7 +86,7 @@ fn workspace(command: &Command) -> Option<&Path> {
                 Batch::Plan { project, .. } | Batch::Merge { project, .. } | Batch::Status { project },
         } => Some(project),
         Command::Import { out, .. } => Some(out),
-        Command::Doctor
+        Command::Doctor { .. }
         | Command::Install { .. }
         | Command::Update { .. }
         | Command::Uninstall { .. } => None,
@@ -107,7 +107,7 @@ pub fn run(cli: Cli) -> ColorizerResult<Value> {
 }
 fn execute(command: Command) -> ColorizerResult<Value> {
     match command {
-        Command::Doctor => cmd_core::doctor(),
+        Command::Doctor { device } => cmd_core::doctor(device),
         Command::Guide { action } => cmd_guide::run(action),
         Command::Import {
             input,

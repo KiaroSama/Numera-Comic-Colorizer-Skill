@@ -75,11 +75,18 @@ for host in agent-plugins agent-bundle claude-code codex cursor antigravity copi
             ;;
         qwen) cmp portable/qwen-extension.json "$dest/qwen-extension.json" ;;
         hermes) cmp portable/.hermes-plugin/__init__.py "$dest/__init__.py" ;;
-        copilot) cmp portable/.copilot-plugin/plugin.json "$dest/plugin.json" ;;
+        copilot)
+            cmp portable/.copilot-plugin/plugin.json "$dest/plugin.json"
+            for command in colorize qa references repair resume; do
+                asset="com.github.copilot/commands/$command.md"
+                cmp "portable/$asset" "$dest/$asset"
+            done
+            ;;
         opencode) cmp portable/.opencode/v1.js "$dest/.opencode/v1.js" ;;
         opencode-config) cmp portable/.opencode/opencode.json "$dest/.opencode/opencode.json"; test ! -e "$dest/index.js" ;;
         skills-only) test ! -e "$dest/commands" ;;
     esac
+    [[ "$host" == copilot ]] || test ! -e "$dest/com.github.copilot"
     "$cli" --json uninstall --target "$dest" >/dev/null
     test "$(cat "$dest/skills/other/SKILL.md")" = untouched
     test "$(find "$dest" -type f | wc -l)" -eq 1

@@ -252,11 +252,18 @@ fn every_host_has_both_skills_and_only_its_own_entry_points() {
         .join("../..")
         .canonicalize()
         .unwrap();
+    let payload = Fixture::new();
+    let inventory = "install/skill-files.txt";
+    let paths = fs::read_to_string(root.join(inventory)).unwrap();
+    write(&payload.source, inventory, paths.as_bytes());
+    for file in paths.lines() {
+        write(&payload.source, file, &fs::read(root.join(file)).unwrap());
+    }
     for format in PluginFormat::SKILL_FORMATS {
         let fixture = Fixture::new();
         let target = &fixture.target;
         write(target, "skills/other/SKILL.md", b"foreign");
-        let plan = |mode| plan_install(&root, target, format, mode, None, false).unwrap();
+        let plan = |mode| plan_install(&payload.source, target, format, mode, None, false).unwrap();
         let receipt = apply_install(&plan(InstallMode::Install)).unwrap();
         for file in [COLOR, SHEETS] {
             assert_eq!(
@@ -285,7 +292,14 @@ fn every_host_has_both_skills_and_only_its_own_entry_points() {
                 ".cursor-plugin/plugin.json",
             ],
             Antigravity => &[".antigravity-plugin/plugin.json"],
-            Copilot => &["plugin.json"],
+            Copilot => &[
+                "com.github.copilot/commands/colorize.md",
+                "com.github.copilot/commands/qa.md",
+                "com.github.copilot/commands/references.md",
+                "com.github.copilot/commands/repair.md",
+                "com.github.copilot/commands/resume.md",
+                "plugin.json",
+            ],
             Devin => &[".devin-plugin/plugin.json"],
             Hermes => &["__init__.py", "plugin.yaml"],
             Kimi => &[".kimi-plugin/plugin.json"],
@@ -308,6 +322,12 @@ fn every_host_has_both_skills_and_only_its_own_entry_points() {
                 fs::read(target.join("plugin.json")).unwrap(),
                 fs::read(root.join(".copilot-plugin/plugin.json")).unwrap()
             );
+            for &file in &expected[..expected.len() - 1] {
+                assert_eq!(
+                    fs::read(target.join(file)).unwrap(),
+                    fs::read(root.join(file)).unwrap()
+                );
+            }
         }
         if matches!(
             format,

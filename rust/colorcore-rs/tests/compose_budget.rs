@@ -156,6 +156,10 @@ fn late_device_loss_recomposes_every_strip_on_cpu() {
         compose_page_with_budget(&source, &masks, &layer, &options, &kernel, budget).unwrap();
     assert_eq!(kernel.calls.get(), 2);
     assert_eq!(output.backend_used, "cpu (GPU device lost: test device)");
+    assert_eq!(
+        output.fallback_reason.as_deref(),
+        Some("GPU device lost: test device")
+    );
     assert_eq!(output.image.bytes(), full.image.bytes());
     assert_eq!(output.editable_colored_pixels, full.editable_colored_pixels);
 }

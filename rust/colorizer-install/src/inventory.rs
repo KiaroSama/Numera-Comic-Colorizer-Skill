@@ -18,14 +18,29 @@ pub(crate) const SKILL_FILES: [&str; 2] = [
     "skills/numera-comic-colorizer/SKILL.md",
     "skills/numera-comic-colorizer-character-sheets/SKILL.md",
 ];
-pub(crate) const REQUIRED_COMMANDS: [&str; 5] = [
+const REQUIRED_COMMANDS: [&str; 5] = [
     "commands/colorize.md",
     "commands/qa.md",
     "commands/references.md",
     "commands/repair.md",
     "commands/resume.md",
 ];
+const COPILOT_COMMANDS: [&str; 5] = [
+    "com.github.copilot/commands/colorize.md",
+    "com.github.copilot/commands/qa.md",
+    "com.github.copilot/commands/references.md",
+    "com.github.copilot/commands/repair.md",
+    "com.github.copilot/commands/resume.md",
+];
 pub(crate) const MAX_METADATA_BYTES: u64 = 8 * 1024 * 1024;
+
+pub(crate) fn required_commands(format: PluginFormat) -> &'static [&'static str] {
+    match format {
+        PluginFormat::Copilot => &COPILOT_COMMANDS,
+        format if format.includes_commands() => &REQUIRED_COMMANDS,
+        _ => &[],
+    }
+}
 
 pub(crate) fn safe_rel(path: &str) -> InstallResult<()> {
     let invalid = path.split('/').any(|part| {
@@ -355,14 +370,17 @@ fn validate_bundle(
     let mut single_skill = false;
     let mut predates_cursor_index = false;
     let mut legacy_layout = false;
-    if format.includes_commands() {
+    let commands = required_commands(format);
+    if !commands.is_empty() {
         let primary = entries[0];
         let path = checked(root, primary, false)?
             .ok_or_else(|| InstallError::MissingAsset(primary.to_owned()))?;
         let bytes = read_metadata(&path)?;
         let doc: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&bytes)?;
         loader = Some((primary, digest(&bytes)));
-        if doc.get("name").and_then(|v| v.as_str()) == Some(OWNERSHIP_MARKER) {
+        if format.includes_commands()
+            && doc.get("name").and_then(|v| v.as_str()) == Some(OWNERSHIP_MARKER)
+        {
             let version = doc.get("version").and_then(|v| v.as_str());
             single_skill = matches!(
                 version,
@@ -375,18 +393,23 @@ fn validate_bundle(
                     Some("1.0.5" | "1.0.6" | "1.1.0" | "1.2.0" | "1.2.1" | "1.2.2")
                 );
         }
-        legacy_layout = (!doc.contains_key("version")
-            || (single_skill
-                && paths
-                    .iter()
-                    .any(|p| p.starts_with("skills/") && p.ends_with("/SKILL.md"))))
+        legacy_layout = format.includes_commands()
+            && (!doc.contains_key("version")
+                || (single_skill
+                    && paths
+                        .iter()
+                        .any(|p| p.starts_with("skills/") && p.ends_with("/SKILL.md"))))
             && !paths.iter().any(|p| skill_asset(p))
             && checked(root, SKILL_FILES[0], false)?.is_none()
             && checked(root, SKILL_FILES[1], false)?.is_none();
         let current = doc.get("name").and_then(|v| v.as_str()) == Some(OWNERSHIP_MARKER)
             && doc.get("version").and_then(|v| v.as_str()) == Some(env!("CARGO_PKG_VERSION"));
-        for command in REQUIRED_COMMANDS {
-            if !has(command) && (current || checked(root, command, false)?.is_some()) {
+        let has_copilot_commands =
+            format == PluginFormat::Copilot && commands.iter().any(|command| has(command));
+        for &command in commands {
+            if !has(command)
+                && (current || has_copilot_commands || checked(root, command, false)?.is_some())
+            {
                 return Err(InstallError::MissingAsset(command.to_owned()));
             }
         }
@@ -444,6 +467,8 @@ pub(crate) fn inventory(
         loader = validate_bundle(root, format, &paths)?;
         paths.retain(|path| {
             entries.contains(&path.as_str())
+                || (format == PluginFormat::Copilot
+                    && required_commands(format).contains(&path.as_str()))
                 || (format.includes_commands() && path.starts_with("commands/"))
                 || (format.includes_commands() && path.starts_with("skills/"))
                 || skill_asset(path)

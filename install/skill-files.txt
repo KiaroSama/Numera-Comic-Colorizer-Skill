@@ -17,6 +17,11 @@
 .opencode/opencode.json
 .opencode/v1.js
 .pi/extensions/INSTALL.md
+com.github.copilot/commands/colorize.md
+com.github.copilot/commands/qa.md
+com.github.copilot/commands/references.md
+com.github.copilot/commands/repair.md
+com.github.copilot/commands/resume.md
 commands/colorize.md
 commands/qa.md
 commands/references.md

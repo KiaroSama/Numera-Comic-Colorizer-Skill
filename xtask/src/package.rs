@@ -84,6 +84,7 @@ pub(crate) fn run(
         members.extend(
             [
                 "README.md",
+                "assets/Logo.png",
                 "config/qa-policy.json",
                 "docs/architecture.md",
                 "docs/character-correspondence-acceptance.md",

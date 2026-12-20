@@ -1,5 +1,14 @@
 # Verification
 
+## 1.5 release checks
+
+Run both device checks on the same workstation. The CPU diagnostic skips GPU discovery. The strict GPU diagnostic must show a hardware adapter or fail. The local development tests on an RTX 4070 Ti measured a maximum editable RGB difference of zero on both RGBA8 and RGBA16 with DX12 (32.0.16.2147) and Vulkan (621.47). Protected samples and alpha matched. These checks cover the test images and the composition kernel.
+
+A separate paired-edition trial used a built-in image editor to propose color for one page. The raw proposal changed lettering and had a different resolution. The guide projector applied the chroma to each edition's own scan. It changed 1,498,568 pixels on the 1404 × 2000 scan and 825,817 on the 1115 × 1600 scan. All 1,129,392 and 728,910 guarded pixels respectively matched the imported sources. This is a projection test. Full chapter approval and A22 require separate evidence.
+
+Before signing, CI checks the embedded PNG on all four targets and seven icon sizes in both Windows executables. The coverage workflow publishes measured lines for the exact commit. The release job requires the main push coverage run, eight passing CI jobs and the tag push Gitleaks job.
+
+
 ## PDF color and delivery regressions
 
 | Check | Required result |
@@ -138,7 +147,7 @@ Independent verification of the published `v1.1.0` bytes on 2026-12-03 checked t
 
 Palette archive coverage includes mismatched revisions, stale digests, missing or changed backing files and a restored retry. Linux CI also streams a capability observation through a named pipe while another command commits a palette revision, then checks the prepared job against the current palette. The snapshot-based Rust API remains available for deliberate in-memory inputs.
 
-Keep the intentionally manual CI trigger. Before merge, dispatch and verify all eight primary CI jobs plus security/dependency checks on the final PR commit; after merge, repeat for the resulting `main` commit. The PR and audit handoff record the final commit and run URLs. Passing hosted CPU tests does not establish a fresh physical-GPU run (`A27`) or a fresh source-bound external-host run (`A22`). Existing weekly Cargo/Actions Dependabot coverage and dynamic release/tag badges remain enabled.
+The former manual-only CI policy was superseded in 1.5. Every push now starts CI. Before merge, dispatch and verify all eight primary CI jobs plus security/dependency checks on the final PR commit; after merge, repeat for the resulting `main` commit. The PR and audit handoff record the final commit and run URLs. Passing hosted CPU tests does not establish a fresh physical-GPU run (`A27`) or a fresh source-bound external-host run (`A22`). Existing weekly Cargo/Actions Dependabot coverage and dynamic release/tag badges remain enabled.
 
 ## Audit round 06: terminal recovery and saved-render provenance
 

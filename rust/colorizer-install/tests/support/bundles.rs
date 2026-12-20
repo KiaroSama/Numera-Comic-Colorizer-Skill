@@ -341,3 +341,64 @@ fn cursor_catalog_is_required_only_after_its_first_release() {
     apply_update(&plan(InstallMode::Update).unwrap()).unwrap();
     assert!(f.target.join(market).is_file());
 }
+
+#[test]
+fn copilot_upgrades_legacy_skills_and_protects_the_command_set() {
+    let f = Fixture::new();
+    let plugin = ".copilot-plugin/plugin.json";
+    let plan = |mode| {
+        plan_install(
+            &f.source,
+            &f.target,
+            PluginFormat::Copilot,
+            mode,
+            None,
+            false,
+        )
+    };
+    for file in [COLOR, SHEETS] {
+        write(&f.source, file, b"Existing skill");
+    }
+    let legacy = [plugin, COLOR, SHEETS].join("\n");
+    loader(&f, plugin, "1.2.4");
+    write(&f.source, LIST, legacy.as_bytes());
+    apply_install(&plan(InstallMode::Install).unwrap()).unwrap();
+
+    let commands: Vec<_> = include_str!("../../../../install/skill-files.txt")
+        .lines()
+        .filter(|path| path.starts_with("com.github.copilot/commands/"))
+        .collect();
+    assert_eq!(commands.len(), 5);
+    loader(&f, plugin, env!("CARGO_PKG_VERSION"));
+    for path in &commands {
+        write(&f.source, path, path.as_bytes());
+    }
+    write(
+        &f.source,
+        LIST,
+        format!("{legacy}\n{}", commands[..4].join("\n")).as_bytes(),
+    );
+    assert!(plan(InstallMode::Update).is_err());
+    assert!(!f.target.join(commands[0]).exists());
+
+    write(
+        &f.source,
+        LIST,
+        format!("{legacy}\n{}", commands.join("\n")).as_bytes(),
+    );
+    apply_update(&plan(InstallMode::Update).unwrap()).unwrap();
+    for path in &commands {
+        assert_eq!(fs::read(f.target.join(path)).unwrap(), path.as_bytes());
+    }
+    loader(&f, plugin, "1.2.4");
+    for path in &commands {
+        fs::remove_file(f.source.join(path)).unwrap();
+    }
+    write(&f.source, LIST, legacy.as_bytes());
+    assert!(plan(InstallMode::Update).is_err());
+    for path in &commands {
+        assert!(f.target.join(path).is_file());
+    }
+    apply_uninstall(&plan(InstallMode::Uninstall).unwrap()).unwrap();
+    assert!(commands.iter().all(|path| !f.target.join(path).exists()));
+}

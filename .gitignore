@@ -18,6 +18,8 @@
 .ignoreme
 **/.ignoreme
 
+/.opencode/plugins/numera-hook-maker-bridge/
+
 # Rust
 /target/
 **/target/

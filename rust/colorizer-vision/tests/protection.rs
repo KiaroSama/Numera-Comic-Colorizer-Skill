@@ -149,8 +149,8 @@ fn open_balloon_exclusion_is_local_and_stacked_marks_include_halo() {
 
 #[test]
 fn masks_bind_regions_protect_existing_color_and_revise_atomically_in_memory() {
-    let temp = std::env::temp_dir().join(format!("numera-vision-{}-masks", std::process::id()));
-    let root = WorkRoot::create(&temp).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let root = WorkRoot::create(temp.path()).unwrap();
     let mut img = RgbImage::from_pixel(100, 80, Rgb([240; 3]));
     img.put_pixel(16, 14, Rgb([190, 40, 50]));
     let img = DynamicImage::ImageRgb8(img);
@@ -204,7 +204,6 @@ fn masks_bind_regions_protect_existing_color_and_revise_atomically_in_memory() {
     let path = root.path().join("review/overlay.png");
     render_mask_overlay_png(&img, &buffers, &path).unwrap();
     assert_eq!(image::open(path).unwrap().width(), 100);
-    std::fs::remove_dir_all(temp).unwrap();
 }
 
 #[test]
@@ -251,9 +250,9 @@ fn mixed_art_preserves_colored_balloon_and_leaves_neutral_art_editable() {
     assert_eq!(detected.protected[73 * 120 + 90], 0);
 }
 
-fn correction_fixture(case: &str) -> (WorkRoot, Page, MaskSet, MaskBuffers) {
-    let temp = std::env::temp_dir().join(format!("numera-vision-{}-{case}", std::process::id()));
-    let root = WorkRoot::create(&temp).unwrap();
+fn correction_fixture() -> (tempfile::TempDir, WorkRoot, Page, MaskSet, MaskBuffers) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = WorkRoot::create(temp.path()).unwrap();
     let mut image = RgbImage::from_pixel(100, 80, Rgb([240; 3]));
     for x in 15..85 {
         image.put_pixel(x, 16, Rgb([0; 3]));
@@ -263,7 +262,7 @@ fn correction_fixture(case: &str) -> (WorkRoot, Page, MaskSet, MaskBuffers) {
     let (masks, buffers, _) =
         build_masks(&page, &img, &ProtectionPolicy::default(), &root).unwrap();
     page.mask_rev = Some(masks.revision);
-    (root, page, masks, buffers)
+    (temp, root, page, masks, buffers)
 }
 
 const CORRECTION: MaskRevisionOptions<'static> = MaskRevisionOptions {
@@ -276,7 +275,7 @@ const SECOND_OUTLINE_PIXEL: usize = FIRST_OUTLINE_PIXEL + 1;
 
 #[test]
 fn semantic_only_edit_preserves_automatic_protection_provenance() {
-    let (root, mut page, masks, mut buffers) = correction_fixture("semantic-correction");
+    let (_temp, root, mut page, masks, mut buffers) = correction_fixture();
     for id in &mut buffers.r {
         if *id != 0 {
             *id = 17;
@@ -301,12 +300,11 @@ fn semantic_only_edit_preserves_automatic_protection_provenance() {
         (page.layer_rev, page.rendered_rev, page.review_rev),
         (None, None, None)
     );
-    std::fs::remove_dir_all(root.path().parent().unwrap()).unwrap();
 }
 
 #[test]
 fn false_positive_removal_requires_an_unreviewed_proposal_and_reason() {
-    let (root, mut page, masks, buffers) = correction_fixture("correction");
+    let (_temp, root, mut page, masks, buffers) = correction_fixture();
     assert!(!has_confirmed_or_manual_protection(&page, &masks, &root).unwrap());
     let corrected = |mut mask: MaskBuffers, i: usize| {
         assert_ne!(mask.p[i], 0);
@@ -395,12 +393,11 @@ fn false_positive_removal_requires_an_unreviewed_proposal_and_reason() {
         (page.layer_rev, page.rendered_rev, page.review_rev),
         (None, None, None)
     );
-    std::fs::remove_dir_all(root.path().parent().unwrap()).unwrap();
 }
 
 #[test]
 fn manually_added_protection_cannot_be_removed() {
-    let (root, mut page, masks, mut buffers) = correction_fixture("manual-protection");
+    let (_temp, root, mut page, masks, mut buffers) = correction_fixture();
     let pixel = buffers
         .e
         .iter()
@@ -423,12 +420,11 @@ fn manually_added_protection_cannot_be_removed() {
         Err(ColorizerError::Conflict(message)) if message == "confirmed or unverified protection cannot be removed"
     ));
     assert_eq!(page.mask_rev, Some(next.revision));
-    std::fs::remove_dir_all(root.path().parent().unwrap()).unwrap();
 }
 
 #[test]
 fn ledger_confirmed_protection_stays_locked_after_semantic_edit() {
-    let (root, mut page, masks, mut buffers) = correction_fixture("ledger-protection");
+    let (_temp, root, mut page, masks, mut buffers) = correction_fixture();
     let pixel = buffers.e.iter().position(|&e| e != 0).unwrap();
     buffers.p[pixel] = 255;
     buffers.e[pixel] = 0;
@@ -485,12 +481,11 @@ fn ledger_confirmed_protection_stays_locked_after_semantic_edit() {
         apply_mask_revision_with_options(&mut page, &next, buffers, &root, CORRECTION),
         Err(ColorizerError::Conflict(message)) if message == "confirmed or unverified protection cannot be removed"
     ));
-    std::fs::remove_dir_all(root.path().parent().unwrap()).unwrap();
 }
 
 #[test]
 fn automatic_protection_raster_must_match_the_bound_path_dimensions_and_digest() {
-    let (root, mut page, masks, buffers) = correction_fixture("corrupt-provenance");
+    let (_temp, root, mut page, masks, buffers) = correction_fixture();
     let path = root
         .resolve(masks.auto_p_relpath.as_ref().unwrap())
         .unwrap();
@@ -528,12 +523,11 @@ fn automatic_protection_raster_must_match_the_bound_path_dimensions_and_digest()
         Err(ColorizerError::DigestMismatch(_))
     ));
     assert_eq!(page.mask_rev, Some(masks.revision));
-    std::fs::remove_dir_all(root.path().parent().unwrap()).unwrap();
 }
 
 #[test]
 fn legacy_protection_needs_matching_automatic_metadata() {
-    let (root, mut page, mut masks, mut buffers) = correction_fixture("legacy-protection");
+    let (_temp, root, mut page, mut masks, mut buffers) = correction_fixture();
     let legacy_labels: Vec<_> = buffers.r.iter().flat_map(|v| v.to_le_bytes()).collect();
     let legacy_hash = Sha256Digest::from_bytes(
         &serde_json::to_vec(&(
@@ -595,7 +589,6 @@ fn legacy_protection_needs_matching_automatic_metadata() {
         load_auto_protection(&page, &next, &root).unwrap(),
         Some(buffers.p)
     );
-    std::fs::remove_dir_all(root.path().parent().unwrap()).unwrap();
 }
 
 #[test]
@@ -604,8 +597,8 @@ fn adjacent_semantic_regions_survive_revision_reload_and_composition() {
         BitDepth, CanonicalImage, ComposeOptions, CpuComputeKernel, RegionColor, RegionColorPlan,
         build_region_flat_field, compose_page,
     };
-    let temp = std::env::temp_dir().join(format!("numera-vision-{}-semantic", std::process::id()));
-    let root = WorkRoot::create(&temp).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let root = WorkRoot::create(temp.path()).unwrap();
     let img = DynamicImage::ImageRgb8(RgbImage::from_pixel(40, 20, Rgb([240; 3])));
     let mut page = page(&img);
     let (masks, mut override_mask, _) =
@@ -671,7 +664,6 @@ fn adjacent_semantic_regions_survive_revision_reload_and_composition() {
     .image;
     assert!(render.pixel_bytes(19)[0] > render.pixel_bytes(19)[1]);
     assert!(render.pixel_bytes(20)[0] < render.pixel_bytes(20)[1]);
-    std::fs::remove_dir_all(temp).unwrap();
 }
 
 #[test]
@@ -718,7 +710,7 @@ fn correspondence_reports_alignment_and_outside_mask_changes() {
 
 #[test]
 fn mask_reload_rejects_implicit_grayscale_and_label_depth_conversions() {
-    let (root, page, masks, _) = correction_fixture("native-planes");
+    let (_temp, root, page, masks, _) = correction_fixture();
     let load = || colorizer_vision::masks::load_mask_buffers(&root, &masks);
     assert!(load().is_ok());
     let protection = root.resolve(&masks.p_relpath).unwrap();
@@ -739,5 +731,4 @@ fn mask_reload_rejects_implicit_grayscale_and_label_depth_conversions() {
     assert!(load().is_err());
     std::fs::write(labels, original).unwrap();
     assert!(load().is_ok());
-    std::fs::remove_dir_all(root.path().parent().unwrap()).unwrap();
 }

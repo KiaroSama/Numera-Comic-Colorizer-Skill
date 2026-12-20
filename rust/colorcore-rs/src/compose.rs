@@ -158,27 +158,27 @@ pub fn compose_page_with_budget(
                 }
                 if a > 0.0 {
                     let target = relative_luminance([sr * r, sg * g, sb * b]);
-                    let ink = neighbors(i, width, n)
-                        .into_iter()
-                        .flatten()
-                        .map(|k| {
-                            // Read across strip boundaries without allocating halo rows.
-                            let rgb = if (start..end).contains(&k) {
-                                let [r, g, b, _] = rgb[k - start];
-                                [r, g, b]
-                            } else {
-                                source.linear_rgb(k)
-                            };
-                            relative_luminance(rgb)
-                        })
-                        .filter(|&v| v <= options.preserve_black_ink_threshold)
-                        .reduce(f32::max);
-                    if let Some(ink) = ink
-                        && target < lum
-                    {
-                        let floor = ((ink + 0.05) * options.min_ink_visibility_contrast - 0.05)
-                            .clamp(0.0, lum);
-                        a = a.min((lum - floor) / (lum - target));
+                    if target < lum {
+                        let ink = neighbors(i, width, n)
+                            .into_iter()
+                            .flatten()
+                            .map(|k| {
+                                // Read across strip boundaries without allocating halo rows.
+                                let rgb = if (start..end).contains(&k) {
+                                    let [r, g, b, _] = rgb[k - start];
+                                    [r, g, b]
+                                } else {
+                                    source.linear_rgb(k)
+                                };
+                                relative_luminance(rgb)
+                            })
+                            .filter(|&v| v <= options.preserve_black_ink_threshold)
+                            .reduce(f32::max);
+                        if let Some(ink) = ink {
+                            let floor = ((ink + 0.05) * options.min_ink_visibility_contrast - 0.05)
+                                .clamp(0.0, lum);
+                            a = a.min((lum - floor) / (lum - target));
+                        }
                     }
                     if options.strict_luminance_diagnostic && lum - target > 0.04 {
                         a = a.min(0.04 / (lum - target));
@@ -211,15 +211,17 @@ pub fn compose_page_with_budget(
         }
         Ok(changed)
     };
-    let (editable_colored_pixels, backend_used) = match render(backend) {
+    let (editable_colored_pixels, backend_used, fallback_reason) = match render(backend) {
         Err(CoreError::DeviceLost(reason)) if backend.permits_cpu_retry() => {
             // Rewrite completed strips too so the page never mixes backend results.
+            let reason = CoreError::DeviceLost(reason).to_string();
             (
                 render(&CpuComputeKernel)?,
-                format!("cpu (GPU device lost: {reason})"),
+                format!("cpu ({reason})"),
+                Some(reason),
             )
         }
-        result => (result?, backend.backend_name().to_owned()),
+        result => (result?, backend.backend_name().to_owned(), None),
     };
     let image = CanonicalImage::new(source.width(), source.height(), source.bit_depth(), bytes)?;
     let protected_changed_pixels = count_protected_pixel_diffs(source, &image, masks)?;
@@ -228,5 +230,6 @@ pub fn compose_page_with_budget(
         protected_changed_pixels,
         editable_colored_pixels,
         backend_used,
+        fallback_reason,
     })
 }

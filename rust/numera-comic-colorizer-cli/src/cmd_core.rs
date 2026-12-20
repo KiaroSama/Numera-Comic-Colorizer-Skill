@@ -1,4 +1,8 @@
-use crate::{cli::References, files::*, pending_materials::BANK};
+use crate::{
+    cli::{Device, References},
+    files::*,
+    pending_materials::BANK,
+};
 use colorizer_io::{ImportOptions, InputSpec, import_project};
 use colorizer_ir::*;
 use serde::{Deserialize, Serialize};
@@ -68,16 +72,14 @@ fn record_search_round(
     Ok(())
 }
 
-pub(crate) fn doctor() -> ColorizerResult<Value> {
+pub(crate) fn doctor(device: Device) -> ColorizerResult<Value> {
     let current = std::env::current_dir()?;
-    let (_, gpu) = colorizer_gpu::select_backend(
-        colorizer_gpu::DevicePreference::Auto,
-        colorizer_gpu::MemoryBudget::default(),
-    )
-    .map_err(|e| invalid(e.to_string()))?;
+    let (_, compute) =
+        colorizer_gpu::select_backend(device.into(), colorizer_gpu::MemoryBudget::default())
+            .map_err(|e| invalid(e.to_string()))?;
     let metadata = current.metadata()?;
     Ok(
-        json!({"ok":true,"executable":std::env::current_exe()?,"working_directory":current,"directory_readonly":metadata.permissions().readonly(),"schema_version":SCHEMA_VERSION,"codecs":["PNG","JPEG","WebP","TIFF","CBZ","CBR","PDF"],"compute":{"backend":gpu.backend,"adapter":gpu.adapter_name,"fallback_reason":gpu.fallback_reason},"network":false}),
+        json!({"ok":true,"executable":std::env::current_exe()?,"working_directory":current,"directory_readonly":metadata.permissions().readonly(),"schema_version":SCHEMA_VERSION,"codecs":["PNG","JPEG","WebP","TIFF","CBZ","CBR","PDF"],"compute":{"backend":compute.backend,"adapter":compute.adapter_name,"fallback_reason":compute.fallback_reason},"network":false}),
     )
 }
 

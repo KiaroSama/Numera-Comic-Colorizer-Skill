@@ -114,6 +114,45 @@ fn doctor_returns_structured_offline_status() {
 }
 
 #[test]
+fn doctor_can_run_without_probing_a_gpu() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = ok(dir.path(), ["doctor", "--device", "cpu"]);
+    assert_eq!(report["ok"], true);
+    assert_eq!(
+        report["compute"],
+        serde_json::json!({
+            "backend": "CPU",
+            "adapter": "CPU",
+            "fallback_reason": "CPU explicitly selected"
+        })
+    );
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn doctor_requires_hardware_when_gpu_is_selected() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = support::run(dir.path(), ["doctor", "--device", "gpu"]);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    if output.status.success() {
+        assert!(matches!(
+            report["compute"]["backend"].as_str(),
+            Some("Dx12" | "Vulkan")
+        ));
+        assert!(report["compute"]["fallback_reason"].is_null());
+    } else {
+        assert_eq!(report["ok"], false);
+        assert_eq!(report["code"], "VALIDATION");
+        assert!(
+            report["message"]
+                .as_str()
+                .unwrap()
+                .contains("Compute failed")
+        );
+    }
+}
+
+#[test]
 fn import_classifies_and_preserves_originals_in_natural_order() {
     let (dir, chapter) = chapter().unwrap();
     for (name, pixel) in [("page_10.png", [200, 35, 70]), ("page_2.png", [190; 3])] {

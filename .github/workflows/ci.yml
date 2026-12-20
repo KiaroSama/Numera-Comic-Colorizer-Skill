@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  push:
   workflow_dispatch:
 
 permissions:
@@ -84,8 +85,8 @@ jobs:
           (
             cd "$scratch"
             sha256sum --check ./*.zip.sha256
-            unzip -q *-plugin-portable.zip -d portable
-            unzip -q *-plugin-antigravity.zip -d strict
+            unzip -q ./*-plugin-portable.zip -d portable
+            unzip -q ./*-plugin-antigravity.zip -d strict
           )
           cmp "$scratch/strict/plugin.json" .antigravity-plugin/plugin.json
           cmp "$scratch/portable/plugin.json" plugin.json
@@ -207,7 +208,7 @@ jobs:
           set -euo pipefail
           test -n "$ARTIFACT_URL"
           {
-            printf '## Offline acceptance for `%s`\n\n' "$GITHUB_SHA"
+            printf '## Offline acceptance for %s\n\n' "$GITHUB_SHA"
             printf 'A22 needs live host evidence. A27 requires both depths on a physical GPU.\n\n'
             printf '| Case | Status | Evidence |\n|---|---|---|\n'
             jq -r --arg link "$ARTIFACT_URL" '.cases[] | "| \(.id) | \(.status) | [Report](\($link)) |"' "$RUNNER_TEMP/offline-acceptance.json"
@@ -358,6 +359,9 @@ jobs:
           test "${REPORTED_VERSION%$'\r'}" = "numera-comic-colorizer $PKG_VERSION"
           archive_dir=$(mktemp -d .ci-portable.XXXXXXXX)
           trap 'rm -rf -- "$archive_dir"' EXIT
+          rustc --edition 2024 -D warnings -O .github/scripts/check-binary-logo.rs -o "$archive_dir/check-binary-logo.exe"
+          "$archive_dir/check-binary-logo.exe" < "bin/$MATRIX_BIN"
+          "./bin/$MATRIX_BIN" doctor --device cpu --json
           cargo run --locked -p xtask -- package \
             --target "$MATRIX_PLATFORM" \
             --version "$PKG_VERSION" \

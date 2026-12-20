@@ -1,14 +1,17 @@
 <div align="center">
 
+<img src="assets/Logo.png" width="240" alt="Numera Comic Colorizer logo">
+
 # Numera Comic Colorizer Skill
 
 Colorize manga, manhwa, manhua, and comics while preserving the original ink, text, and screentones.
 
-[![CI status](https://img.shields.io/github/actions/workflow/status/KiaroSama/Numera-Comic-Colorizer-Skill/ci.yml?branch=main&style=flat-square&color=16a34a)](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/ci.yml)
+[![CI status](https://img.shields.io/github/actions/workflow/status/KiaroSama/Numera-Comic-Colorizer-Skill/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/ci.yml)
+[![Workspace line coverage](https://img.shields.io/badge/dynamic/regex?style=flat-square&label=coverage&url=https%3A%2F%2Fapi.github.com%2Frepos%2FKiaroSama%2FNumera-Comic-Colorizer-Skill%2Fcommits%2Fmain%2Fstatus&search=%22description%22%5Cs*%3A%5Cs*%22Rust%20workspace%20line%20coverage%20%28%5B0-9%5D%7B1%2C3%7D%5C.%5B0-9%5D%7B2%7D%25%29%22&replace=%241)](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/coverage.yml?query=branch%3Amain)
+[![Gitleaks](https://img.shields.io/github/actions/workflow/status/KiaroSama/Numera-Comic-Colorizer-Skill/gitleaks.yml?branch=main&event=push&style=flat-square&label=Gitleaks)](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/gitleaks.yml?query=event%3Apush)
 [![License](https://img.shields.io/github/license/KiaroSama/Numera-Comic-Colorizer-Skill?style=flat-square&color=2563eb)](LICENSE)
 [![Latest tag](https://img.shields.io/github/v/tag/KiaroSama/Numera-Comic-Colorizer-Skill?style=flat-square&color=ea580c&label=tag)](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags)
 [![Latest release](https://img.shields.io/github/v/release/KiaroSama/Numera-Comic-Colorizer-Skill?style=flat-square&color=dc2626&label=release)](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/releases)
-[![Cargo workspace tests](https://img.shields.io/badge/tests-Cargo%20workspace-0d9488?style=flat-square)](#testing-and-verification)
 [![Pinned Rust toolchain](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FKiaroSama%2FNumera-Comic-Colorizer-Skill%2Fmain%2Frust-toolchain.toml&query=%24.toolchain.channel&label=Rust&style=flat-square&color=8b5cf6)](rust-toolchain.toml)
 [![Windows and Linux, x64 and arm64](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%28x64%20%7C%20arm64%29-0891b2?style=flat-square)](#install)
 [![Eighteen skill layouts and portable CLI](https://img.shields.io/badge/install-18%20skill%20layouts%20%7C%20portable%20CLI-4f46e5?style=flat-square)](#install)
@@ -154,7 +157,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Status failed.' }
 | `update` | Update owned assets. |
 | `uninstall` | Remove owned assets. |
 
-Use `--json` for structured output on stdout. Diagnostics go to stderr. `compose --device auto` prefers a supported hardware GPU and reports any CPU fallback. `--device gpu` requires a GPU. Use `--device cpu` to select the CPU path.
+Use `--json` for structured output on stdout. Diagnostics go to stderr. `compose --device auto` prefers a supported hardware GPU and reports any CPU fallback. `--device gpu` requires a GPU. Use `doctor --device cpu` and `compose --device cpu` on machines without a GPU. Both skip adapter discovery. Use `doctor --device gpu` and `compose --device gpu` to require hardware for the linear composition kernel in both coloring modes. Import, mask generation, color-field construction, QA and encoding run on the CPU in either mode. Set `compose --budget-mib 512` to bound combined tile and strip scratch. See [memory accounting](docs/performance.md).
 
 Use one still image for each page or host original. Split animated PNGs, animated WebPs and multipage TIFFs before submitting them. Numera reads JPEGs with separate component scans directly, including supported RGB images embedded in PDFs. [Check colors after an older import](docs/compatibility.md#still-images-and-chapter-metadata)
 
@@ -227,7 +230,7 @@ The logger redacts credentials, authorization headers, credentialed URLs, and ra
 
 ## Testing and verification
 
-Use the toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml). Dispatch the primary CI workflow manually for the exact pull request head and the final `main` commit. Gitleaks runs automatically on each push. Each native job sets `MATRIX_TARGET` to its Rust target triple. A separate job runs the offline evaluator from a staged executable. [CI workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/ci.yml)
+Use the toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml). Every push runs CI, Gitleaks and a separate workspace line coverage check. Coverage must exceed 85%. The badge reads the measured percentage from the latest main commit status. Each native job sets `MATRIX_TARGET` to its Rust target triple. A separate job runs the offline evaluator from a staged executable. [CI workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/ci.yml)
 
 The PowerShell examples below use the CI target when set. In a fresh shell they use the pinned compiler's host target.
 
@@ -247,9 +250,9 @@ Offline evaluation uses local fixtures. It does not test a live host route or pr
 
 ## Releases and tags
 
-Before tagging a backend change, run the [GPU workstation check](docs/verification.md#opt-in-gpu-workstation-check) on the proposed commit. Record its full SHA, physical adapter, driver, backend, A27 verdict and measured RGBA8 and RGBA16 differences. If the maintainer explicitly defers this check, keep A27 open and state the missing evidence in the release notes. A27 remains open for 1.2.4. CPU results cannot establish hardware parity.
+Before tagging a backend change, run the [GPU workstation check](docs/verification.md#opt-in-gpu-workstation-check) on the proposed commit. Record its full SHA, physical adapter, driver, backend, A27 verdict and measured RGBA8 and RGBA16 differences. If the maintainer explicitly defers this check, keep A27 open and state the missing evidence in the release notes. CPU results cannot establish hardware parity.
 
-For `v1.0.6` and later, dispatch the release workflow from the selected version tag after a successful Gitleaks run on the tag push. The tag must point to a commit on `main`. Release uses the latest manual CI run on `main` for that exact commit. If no such run exists, dispatch CI from the version tag. Release reuses the four CI binaries, Authenticode-signs both Windows binaries in the protected `numera-signing` environment, and publishes provenance attestations for all six ZIPs. The signed `SHA256SUMS` covers the ZIPs and `PROVENANCE.json`. Starting with 1.2.4, a separate read-only job downloads all 24 published assets. It checks sizes, digests and signatures against the tagged publisher key, reads the provenance in every ZIP and verifies each GitHub attestation. It then installs both skills from the signed portable marketplace in an isolated Claude profile. Replacing assets on an existing release requires `allow_overwrite`. [Version tags](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags) · [Release workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/release.yml)
+For `v1.0.6` and later, dispatch the release workflow from the selected version tag after a successful Gitleaks run on the tag push. The tag must point to a commit on `main`. Release checks the exact main commit for coverage and uses its push CI artifacts, falling back to the tag push for CI. For version 1.5, use the protected release tag `v1.5.0`. The short tag `1.5` identifies the same source. The build and signing jobs verify the embedded PNG and native Windows icons. Release reuses the four CI binaries, Authenticode-signs both Windows binaries in the protected `numera-signing` environment, and publishes provenance attestations for all six ZIPs. The signed `SHA256SUMS` covers the ZIPs and `PROVENANCE.json`. Starting with 1.2.4, a separate read-only job downloads all 24 published assets. It checks sizes, digests and signatures against the tagged publisher key, reads the provenance in every ZIP and verifies each GitHub attestation. It then installs both skills from the signed portable marketplace in an isolated Claude profile. Replacing assets on an existing release requires `allow_overwrite`. [Version tags](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags) · [Release workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/release.yml)
 
 Use the trusted source copy of [`docs/signing/publisher.json`](docs/signing/publisher.json) to obtain the public key. Do not trust a replacement key solely because it came with the ZIP. In PowerShell 7, change to the download directory. The following commands require OpenSSL on `PATH` and a trusted source checkout at the example path. Set the platform to match your download. The signed checksum file supplies the archive version. Verify the signatures and checksum before extracting the ZIP.
 

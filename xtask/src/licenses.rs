@@ -56,9 +56,8 @@ const TARGETS: [&str; 4] = [
 const GRAPH_NOTE: &str = "The release-target normal dependency graphs exclude wasm-only Tokio. The lockfile also lists unicode-bidi, used by lopdf through stringprep to normalize PDF passwords.";
 
 pub(crate) fn ensure_allowed(root: &Path) -> Result<()> {
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     for target in TARGETS {
-        let output = std::process::Command::new(&cargo)
+        let output = std::process::Command::new("cargo")
             .current_dir(root)
             .args([
                 "tree", "--locked", "--target", target, "--edges", "normal", "--prefix", "none",

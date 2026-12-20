@@ -28,6 +28,11 @@ for file in .claude-plugin/marketplace.json .muse-plugin/marketplace.json; do
 done
 jq -e 'has("category") == false and .["$schema"] == "https://antigravity.google/schemas/v1/plugin.json"' .antigravity-plugin/plugin.json >/dev/null
 jq -e '. == {"$schema":"https://opencode.ai/config.json","skills":["./skills"]}' .opencode/opencode.json >/dev/null
+for command in colorize qa references repair resume; do
+    file="com.github.copilot/commands/$command.md"
+    grep -Fxq -- "$file" install/skill-files.txt
+    diff -u <(sed 's|\.\./skills/|../../skills/|g' "commands/$command.md") "$file"
+done
 for file in .hermes-plugin/INSTALL.md .pi/extensions/INSTALL.md .opencode/INSTALL.md dev.kiro/INSTRUCTIONS.md; do
     grep -Fq '`numera-comic-colorizer`' "$file"
     grep -Fq '`numera-comic-colorizer-character-sheets`' "$file"

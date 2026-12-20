@@ -4,8 +4,8 @@ use crate::{
     files::*,
 };
 use colorcore_rs::{
-    BitDepth, CanonicalImage, ComposeOptions, DeclaredTransform, RegionColorPlan,
-    SmoothFieldConfig, build_region_flat_field, compose_page, extract_smooth_field,
+    BitDepth, CanonicalImage, ComposeBudget, ComposeOptions, DeclaredTransform, RegionColorPlan,
+    SmoothFieldConfig, build_region_flat_field, compose_page_with_budget, extract_smooth_field,
     validate_and_register_candidate,
 };
 use colorizer_ir::*;
@@ -367,9 +367,20 @@ pub(crate) fn run(
         .filter(|&n| n > 0)
         .ok_or_else(|| invalid("invalid compute memory budget"))?;
     let preference = device.into();
+    let cpu_cap = if preference == colorizer_gpu::DevicePreference::Cpu {
+        budget
+    } else {
+        // Leave room for GPU buffers while CPU strip scratch is live.
+        budget / 2
+    };
+    let strip_budget = ComposeBudget {
+        max_working_bytes: cpu_cap.min(ComposeBudget::default().max_working_bytes as u64) as usize,
+    };
     let (backend, info) = core(colorizer_gpu::select_backend(
         preference,
-        colorizer_gpu::MemoryBudget { bytes: budget },
+        colorizer_gpu::MemoryBudget {
+            bytes: budget - strip_budget.max_working_bytes as u64,
+        },
     ))?;
     let requests = if matches!(mode, Mode::SmoothField) {
         // load_eligible_image verifies the attempt history for each candidate.
@@ -482,21 +493,34 @@ pub(crate) fn run(
                     )
                 }
             };
-            let compute =
-                compose_page(&src, &buffers, &field, &ComposeOptions::default(), &backend);
+            let compute = compose_page_with_budget(
+                &src,
+                &buffers,
+                &field,
+                &ComposeOptions::default(),
+                &backend,
+                strip_budget,
+            );
             let (output, fallback) = match compute {
-                Ok(output) => (output, info.fallback_reason.clone()),
+                Ok(output) => {
+                    let fallback = output
+                        .fallback_reason
+                        .clone()
+                        .or_else(|| info.fallback_reason.clone());
+                    (output, fallback)
+                }
                 Err(e)
                     if preference == colorizer_gpu::DevicePreference::Auto
                         && matches!(backend, colorizer_gpu::ComputeBackend::Gpu(_)) =>
                 {
                     (
-                        core(compose_page(
+                        core(compose_page_with_budget(
                             &src,
                             &buffers,
                             &field,
                             &ComposeOptions::default(),
                             &colorcore_rs::CpuComputeKernel,
+                            strip_budget,
                         ))?,
                         Some(e.to_string()),
                     )

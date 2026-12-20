@@ -104,10 +104,12 @@ jobs:
             }
           }
           CI_REF=main
-          CI_RUN=$(find_run ci.yml workflow_dispatch main)
+          CI_RUN=$(find_run ci.yml push main)
+          COVERAGE_RUN=$(find_run coverage.yml push main)
+          require_success "$COVERAGE_RUN" Coverage main
           if [[ "$CI_RUN" == null ]]; then
             CI_REF="$TAG"
-            CI_RUN=$(find_run ci.yml workflow_dispatch "$TAG")
+            CI_RUN=$(find_run ci.yml push "$TAG")
           fi
           CI_RUN_ID=$(require_success "$CI_RUN" CI "$CI_REF")
           GITLEAKS_RUN=$(find_run gitleaks.yml push "$TAG")
@@ -162,6 +164,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
           gh api "repos/${GITHUB_REPOSITORY}/environments/numera-signing" \
             | jq -e '(.protection_rules | length) > 0 or .deployment_branch_policy != null' >/dev/null
+          rustup toolchain install 1.100.1 --profile minimal
+          rustc --edition 2024 -D warnings -O .github/scripts/check-binary-logo.rs -o "$RUNNER_TEMP/check-binary-logo.exe"
+          "$RUNNER_TEMP/check-binary-logo.exe" < bin/numera-comic-colorizer.exe
       - name: Sign and verify the Windows executable
         env:
           NUMERA_SIGNING_PFX_BASE64: ${{ secrets.NUMERA_SIGNING_PFX_BASE64 }}
@@ -224,12 +229,14 @@ jobs:
         run: |
           set -euo pipefail
           rustup toolchain install 1.100.1 --profile minimal
+          rustc --edition 2024 -D warnings -O .github/scripts/check-binary-logo.rs -o "$RUNNER_TEMP/check-binary-logo"
           for target in linux-x64 linux-arm64 windows-x64 windows-arm64; do
             if [[ "$target" == linux-* ]]; then
               bin="release-input/colorizer-bin-${target}/numera-comic-colorizer"
             else
               bin="release-input/colorizer-signed-${target}/numera-comic-colorizer.exe"
             fi
+            "$RUNNER_TEMP/check-binary-logo" < "$bin"
             cargo +1.100.1 run --locked -p xtask -- package \
               --target "$target" --version "$VERSION" --source-sha "$EXPECTED_SHA" \
               --binary "$bin" --out-dir dist

@@ -203,4 +203,5 @@ pub struct ComposedPage {
     pub protected_changed_pixels: u64,
     pub editable_colored_pixels: u64,
     pub backend_used: String,
+    pub fallback_reason: Option<String>,
 }
