@@ -420,16 +420,23 @@ fn release_checks(script: &str, jobs: &str) -> Result<()> {
         r#"-f head_sha="$COMMIT_SHA" -f event=push -F per_page=100)"#,
         "refs=(main)",
         r#"ci.yml|coverage.yml|gitleaks.yml) refs+=("$tag") ;;"#,
+        r#"for ref in "${refs[@]}"; do"#,
         "absent=reject",
         "if [[ $workflow == ci.yml ]]; then",
         "if [[ $ref == main ]]; then absent=allow; fi",
         r#"run=$(select_run "$ref" "$absent" <<< "$runs") || {"#,
+        r#"gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?filter=latest&per_page=100" |"#,
         r#"jq -e --arg mode "$mode" -f check-release-jobs.jq >/dev/null"#,
     ];
     let production = script
         .split_once("COMMIT_SHA=${1:?expected the exact release commit}")
         .ok_or("missing release commit argument")?
         .1;
+    let verdict = [
+        r#"and all(.jobs[]; .status == "completed" and"#,
+        r#".conclusion == (if $mode == "coverage-tag" and .name == "Deploy the main coverage badge""#,
+        r#"then "skipped" else "success" end));"#,
+    ];
     if required
         .iter()
         .any(|line| !production.lines().any(|actual| actual.trim() == *line))
@@ -439,7 +446,12 @@ fn release_checks(script: &str, jobs: &str) -> Result<()> {
         )
         || !jobs.contains(r#"elif . == "gitleaks.yml" then ["Gitleaks secret scan"]"#)
         || !jobs.contains("([.jobs[].name] | sort) == ($expected | sort)")
-        || !jobs.contains(r#"all(.jobs[]; .status == "completed" and"#)
+        || !jobs
+            .lines()
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .windows(verdict.len())
+            .any(|lines| lines == verdict)
     {
         return Err("release checks must require successful push runs and their named jobs".into());
     }
@@ -459,6 +471,8 @@ fn release_verification_requires_both_pushes_and_named_security_jobs() {
         "$ref == main",
         "max_by(.run_number)",
         "check-release-jobs.jq",
+        r#"for ref in "${refs[@]}""#,
+        "runs/$run/jobs",
         ".head_sha == $sha",
     ] {
         assert!(
@@ -466,7 +480,17 @@ fn release_verification_requires_both_pushes_and_named_security_jobs() {
             "{gate}"
         );
     }
-    for gate in ["Gitleaks secret scan", "($expected | sort)", "completed"] {
+    let widened = jobs.replace(
+        r#"if $mode == "coverage-tag""#,
+        r#"if $mode == "gitleaks.yml" or $mode == "coverage-tag""#,
+    );
+    assert!(release_checks(script, &widened).is_err());
+    for gate in [
+        "Gitleaks secret scan",
+        "($expected | sort)",
+        "completed",
+        "else \"success\"",
+    ] {
         assert!(
             release_checks(script, &jobs.replace(gate, "missing")).is_err(),
             "{gate}"

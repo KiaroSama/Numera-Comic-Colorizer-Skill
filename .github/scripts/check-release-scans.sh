@@ -31,14 +31,24 @@ if [[ ${1:-} == --self-test ]]; then
     if jq --arg state "$state" '.workflow_runs[0].conclusion=$state' <<< "$both" | select_run main allow >/dev/null; then exit 1; fi
   done
   if jq '.workflow_runs[1].status="queued"' <<< "$both" | select_run v1 >/dev/null; then exit 1; fi
-  for workflow in dependency-audit.yml semgrep.yml; do
+  for workflow in dependency-audit.yml semgrep.yml gitleaks.yml coverage.yml; do
     if [[ $workflow == dependency-audit.yml ]]; then
       jobs='["RustSec vulnerability audit (cargo-audit)","License & ban policy audit (cargo-deny)"]'
+    elif [[ $workflow == coverage.yml ]]; then
+      jobs='["Measure Rust workspace line coverage","Publish and enforce Rust workspace coverage","Deploy the main coverage badge"]'
+    elif [[ $workflow == gitleaks.yml ]]; then
+      jobs='["Gitleaks secret scan"]'
     else
       jobs='["Semgrep SAST (Rust & Workflows)"]'
     fi
     payload=$(jq '{total_count:length,jobs:map({name:.,status:"completed",conclusion:"success"})}' <<< "$jobs")
     jq -e --arg mode "$workflow" -f check-release-jobs.jq <<< "$payload" >/dev/null
+    if [[ $workflow == coverage.yml ]]; then
+      tag_jobs=$(jq '.jobs[2].conclusion="skipped"' <<< "$payload")
+      jq -e --arg mode coverage-tag -f check-release-jobs.jq <<< "$tag_jobs" >/dev/null
+      if jq -e --arg mode coverage.yml -f check-release-jobs.jq <<< "$tag_jobs" >/dev/null; then exit 1; fi
+      if jq '.jobs[1].conclusion="skipped"' <<< "$tag_jobs" | jq -e --arg mode coverage-tag -f check-release-jobs.jq >/dev/null; then exit 1; fi
+    fi
     for edit in '.jobs[0].conclusion="skipped"' '.jobs[0].name="other"' 'del(.jobs[0])'; do
       if jq "$edit" <<< "$payload" | jq -e --arg mode "$workflow" -f check-release-jobs.jq >/dev/null; then exit 1; fi
     done
