@@ -1,9 +1,84 @@
+use crate::cli::{Batch, Cast, Command, Guide, Jobs, Masks, Palette, Qa, References, Repair};
 use colorizer_ir::{ColorizerError, ColorizerResult, LogLevel, RunLog, WorkRoot};
 use std::io::{self, Write};
 use time::{OffsetDateTime, format_description::FormatItem, macros::format_description};
 
 const UTC_FORMAT: &[FormatItem<'_>] =
     format_description!("[year]-[month]-[day] [hour]:[minute]:[second] UTC");
+
+pub(crate) fn command_label(command: &Command) -> &'static str {
+    match command {
+        Command::Guide {
+            action: Guide::Project { .. },
+        } => "guide project",
+        Command::Doctor { .. } => "doctor",
+        Command::Import { .. } => "import",
+        Command::References { action } => match action {
+            References::CorrespondencePrepare { .. } => "references correspondence-prepare",
+            References::CorrespondenceImport { .. } => "references correspondence-import",
+            References::CharacterImport { .. } => "references character-import",
+            References::Discover { .. } => "references discover",
+            References::Ingest { .. } => "references ingest",
+        },
+        Command::Cast { action } => match action {
+            Cast::Scope { .. } => "cast scope",
+            Cast::Plan { .. } => "cast plan",
+            Cast::Register { .. } => "cast register",
+            Cast::ApprovalPacket { .. } => "cast approval-packet",
+            Cast::HumanApprove { .. } => "cast human-approve",
+            Cast::Status { .. } => "cast status",
+        },
+        Command::Palette { action } => match action {
+            Palette::Propose { .. } => "palette propose",
+            Palette::Lock { .. } => "palette lock",
+            Palette::RebindMaterials { .. } => "palette rebind-materials",
+            Palette::Revise { .. } => "palette revise",
+        },
+        Command::Masks { action } => match action {
+            Masks::Build { .. } => "masks build",
+            Masks::Inspect { .. } => "masks inspect",
+            Masks::Revise { .. } => "masks revise",
+            Masks::GuideColors { .. } => "masks guide-colors",
+            Masks::Refine { .. } => "masks refine",
+            Masks::ImportDetections { .. } => "masks import-detections",
+            Masks::Hints { .. } => "masks hints",
+        },
+        Command::Plan { .. } => "plan",
+        Command::Jobs { action } => match action {
+            Jobs::Prepare { .. } => "jobs prepare",
+            Jobs::BeginAttempt { .. } => "jobs begin-attempt",
+            Jobs::Ingest { .. } => "jobs ingest",
+        },
+        Command::StorageReport { .. } => "storage-report",
+        Command::Estimate { .. } => "estimate",
+        Command::Compose { .. } => "compose",
+        Command::Qa { action } => match action {
+            Qa::Repair { .. } => "qa repair",
+            Qa::Check { .. } => "qa check",
+            Qa::ReviewPack { .. } => "qa review-pack",
+            Qa::VerifyReview { .. } => "qa verify-review",
+            Qa::Package { .. } => "qa package",
+        },
+        Command::Repair { action } => match action {
+            Repair::Plan { .. } => "repair plan",
+            Repair::Reopen { .. } => "repair reopen",
+        },
+        Command::Recolor { .. } => "recolor",
+        Command::PrivateProof { .. } => "private-proof",
+        Command::Preview { .. } => "preview",
+        Command::Export { .. } => "export",
+        Command::Batch { action } => match action {
+            Batch::Plan { .. } => "batch plan",
+            Batch::Merge { .. } => "batch merge",
+            Batch::Status { .. } => "batch status",
+        },
+        Command::Resume { .. } => "resume",
+        Command::Status { .. } => "status",
+        Command::Install { .. } => "install",
+        Command::Update { .. } => "update",
+        Command::Uninstall { .. } => "uninstall",
+    }
+}
 
 fn console_line(level: LogLevel, event: &str) -> ColorizerResult<String> {
     let utc = OffsetDateTime::now_utc()

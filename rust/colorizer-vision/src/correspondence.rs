@@ -1,6 +1,6 @@
 use colorcore_rs::{
     CanonicalImage, CorrespondenceMetrics, CorrespondenceThresholds, MaskBuffers, RegionColorPlan,
-    check_spatial_correspondence,
+    check_proposal_spatial_correspondence,
 };
 use colorizer_ir::{
     ColorizerError, ColorizerResult, DefectCode, DefectFinding, FindingSeverity, PageId,
@@ -41,7 +41,7 @@ pub fn check_correspondence(
             )],
         });
     }
-    let m = check_spatial_correspondence(source, candidate, masks, plan, thresholds)
+    let m = check_proposal_spatial_correspondence(source, candidate, masks, plan, thresholds)
         .map_err(|e| ColorizerError::Validation(e.to_string()))?;
     let mut findings = Vec::new();
     for (count, code, message) in [

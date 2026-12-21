@@ -249,7 +249,8 @@ pub(super) fn render_copy(
             update.set_object(page, dict);
         }
     }
-    for (id, scopes) in resources::reachable(&doc, pages)? {
+    let (reachable, glyphs) = resources::reachable(&doc, pages)?;
+    for (id, scopes) in reachable {
         let stream = doc
             .get_object(id)
             .and_then(Object::as_stream)
@@ -261,7 +262,7 @@ pub(super) fn render_copy(
             .ok();
         let fixed = match subtype {
             Some(b"Image") => replacement(&doc, stream, false, &scopes)?,
-            Some(b"Form") => {
+            _ if subtype == Some(b"Form") || glyphs.contains(&id) => {
                 let content = stream
                     .get_plain_content_with_limit(CONTENT_LIMIT)
                     .map_err(bad)?;

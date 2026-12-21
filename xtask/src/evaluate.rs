@@ -61,7 +61,11 @@ fn io_case() -> Result<String> {
     .save(dir.join("page 10.png"))?;
     let before = Sha256Digest::from_file(&cover)?;
     let root = WorkRoot::create(temp.path().join("chapter café"))?;
-    let project = import_project(&InputSpec::Folder(dir), &ImportOptions::default(), &root)?;
+    let project = import_project(
+        &InputSpec::Folder(dir.clone()),
+        &ImportOptions::default(),
+        &root,
+    )?;
     let first = &project.pages[0];
     require(
         first.display_name == "page 2.png"
@@ -86,7 +90,29 @@ fn io_case() -> Result<String> {
     )?;
     let staging = temp.path().join("offline-fixture");
     colorizer_host::generate_exchange_examples(&staging)?;
-    let (project, _) = fixture::review_edited_page(&root, project, 1, &staging, None)?;
+    let (project, evidence) =
+        fixture::review_edited_page(&root, project, 1, &staging, None, Some([200, 150, 100]))?;
+    let identity_root = WorkRoot::create(temp.path().join("identity-control"))?;
+    let identity_project = import_project(
+        &InputSpec::Folder(dir),
+        &ImportOptions::default(),
+        &identity_root,
+    )?;
+    let (identity_project, _) =
+        fixture::review_edited_page(&identity_root, identity_project, 1, &staging, None, None)?;
+    let edited = &project.pages[1];
+    let source = root.resolve(&edited.canonical_relpath)?;
+    let rendered = root.resolve(&evidence.rendered_relpath)?;
+    let original_digest = Sha256Digest::from_file(root.resolve(&edited.original_relpath)?)?;
+    let canonical_digest = Sha256Digest::from_file(&source)?;
+    let actual = image::open(&rendered)?.to_rgba8();
+    let canonical = image::open(&source)?.to_rgba8();
+    require(
+        actual.get_pixel(1, 1) != canonical.get_pixel(1, 1)
+            && actual.get_pixel(0, 1) == canonical.get_pixel(0, 1)
+            && actual.dimensions() == canonical.dimensions(),
+        "composed render does not differ from the source at the expected interior sample",
+    )?;
     for (format, name) in [
         (ExportFormat::PngDir, "png"),
         (ExportFormat::Cbz, "pages.cbz"),
@@ -106,23 +132,153 @@ fn io_case() -> Result<String> {
             verify_package(&project, &root, &path)?.page_count == 2,
             "package lost a page",
         )?;
+        let substituted = temp.path().join(format!("source-{name}"));
+        export_project(
+            &identity_project,
+            &identity_root,
+            &ExportSpec {
+                quality: colorizer_io::ExportQuality::Lossless,
+                format,
+                path: substituted.clone(),
+            },
+        )?;
+        require(
+            verify_package(&identity_project, &identity_root, &substituted).is_ok()
+                && verify_package(&project, &root, &substituted).is_err(),
+            "verified source-only substitute passed the edited package expectation",
+        )?;
+        let verify_export = ExportSpec {
+            quality: colorizer_io::ExportQuality::Lossless,
+            format,
+            path: path.clone(),
+        };
+        let accepted = if format == ExportFormat::PngDir {
+            Sha256Digest::from_file(path.join("page-00002.png"))?
+        } else {
+            Sha256Digest::from_file(&path)?
+        };
+        for _ in 0..2 {
+            require(
+                export_project(&project, &root, &verify_export).is_err()
+                    && verify_package(&project, &root, &path).is_ok()
+                    && accepted
+                        == Sha256Digest::from_file(if format == ExportFormat::PngDir {
+                            path.join("page-00002.png")
+                        } else {
+                            path.clone()
+                        })?,
+                "retry changed an already promoted export",
+            )?;
+        }
         if format == ExportFormat::PngDir {
             require(
                 Sha256Digest::from_file(path.join("page-00001.png"))? == before,
                 "colored cover was reencoded",
             )?;
+            let output = path.join("page-00002.png");
+            require(
+                image::open(&output)?.to_rgba8() == actual,
+                "PNG export differs from the composed render",
+            )?;
+            fs::copy(&source, &output)?;
+            require(
+                verify_package(&project, &root, &path).is_err(),
+                "PNG verifier accepted uncolored source substitution",
+            )?;
         }
+        require(
+            Sha256Digest::from_file(root.resolve(&edited.original_relpath)?)? == original_digest
+                && Sha256Digest::from_file(&source)? == canonical_digest,
+            "export altered the original or canonical source",
+        )?;
     }
-    Ok("Synthetic colored and monochrome pages re-opened as PNG, CBZ, and PDF; source order, spread dimensions, exact pixels, and original cover bytes verified.".into())
+    Ok("Synthetic colored cover and composed color layer re-opened as PNG, CBZ, and PDF; changed interior, protected edge, source order, spread dimensions, exact pixels, and original cover bytes verified.".into())
 }
 
-fn exchange_case(root: &Path) -> Result<String> {
+fn paths_case() -> Result<String> {
+    let temp = tempfile::tempdir()?;
+    let from = temp.path().join("source cafe\u{301} فارسی");
+    let to = temp.path().join("received 日本語");
+    fs::create_dir(&from)?;
+    fs::create_dir(&to)?;
+    let from = from.canonicalize()?;
+    let to = to.canonicalize()?;
+    let relative = "comic café.png";
+    image::RgbImage::from_pixel(3, 2, image::Rgb([10, 80, 220])).save(from.join(relative))?;
+    let expected = Sha256Digest::from_file(local(&from, relative)?)?;
+    require(
+        local(&to, relative).is_err(),
+        "missing transfer was accepted",
+    )?;
+    fs::copy(local(&from, relative)?, to.join(relative))?;
+    let received = local(&to, relative)?;
+    require(
+        received != local(&from, relative)?
+            && Sha256Digest::from_file(&received)? == expected
+            && local(&to, "../source cafe\u{301} فارسی/comic café.png").is_err(),
+        "relative artifact transfer escaped its destination or differed from the source",
+    )?;
+    image::RgbImage::from_pixel(3, 2, image::Rgb([220, 80, 10])).save(&received)?;
+    require(
+        Sha256Digest::from_file(&received)? != expected,
+        "changed transfer retained its expected digest",
+    )?;
+    Ok(format!(
+        "{} local Unicode and combining-character paths transferred byte-exactly between distinct roots; missing, traversal and changed files were detected. WSL and remote transfer are unverified.",
+        std::env::consts::OS
+    ))
+}
+
+fn exchange_case(root: &Path, replay: bool) -> Result<String> {
     verify::exchange(root)?;
     let temp = tempfile::tempdir()?;
     colorizer_host::example_gen::generate_exchange_examples(temp.path())?;
     let work = WorkRoot::open(temp.path())?;
     let unknown: RenderJobResult = read_json(&temp.path().join("outcome_unknown.json"))?;
     let result: RenderJobResult = read_json(&temp.path().join("result.json"))?;
+    let history = work
+        .path()
+        .join(format!("jobs/{}.attempts.json", result.render_job_id));
+    if replay {
+        let IngestOutcome::CandidateReady(first) = colorizer_host::ingest_result(&work, &result)?
+        else {
+            return Err("initial original ingestion failed".into());
+        };
+        let active = work
+            .path()
+            .join(format!("jobs/{}.candidate.json", result.render_job_id));
+        let receipt = work.path().join(format!(
+            "jobs/{}.{}.candidate.json",
+            result.render_job_id, result.attempt_id
+        ));
+        let snapshot = [fs::read(&active)?, fs::read(&receipt)?, fs::read(&history)?];
+        let again = colorizer_host::ingest_result(&work, &result)?;
+        require(
+            matches!(again, IngestOutcome::CandidateReady(ref candidate) if *candidate == first),
+            "identical result did not return the same candidate",
+        )?;
+        let mut changed = result.clone();
+        let artifact = changed
+            .artifacts
+            .first_mut()
+            .ok_or("missing fixture original")?;
+        artifact.relpath = colorizer_ir::RelativeWorkPath::new("candidates/changed.png")?;
+        let path = work.resolve(&artifact.relpath)?;
+        let original = image::open(work.resolve(&first.artifact.relpath)?)?;
+        let mut changed_image = original.to_rgb8();
+        changed_image.put_pixel(2, 2, image::Rgb([10, 190, 22]));
+        changed_image.save(&path)?;
+        artifact.sha256 = Some(Sha256Digest::from_file(&path)?);
+        require(
+            matches!(
+                colorizer_host::ingest_result(&work, &changed)?,
+                IngestOutcome::Quarantined { .. }
+            ) && [fs::read(&active)?, fs::read(&receipt)?, fs::read(&history)?] == snapshot
+                && Sha256Digest::from_file(work.resolve(&first.artifact.relpath)?)? == first.sha256,
+            "a conflicting replay replaced the verified original or attempt receipt",
+        )?;
+        return Ok("Identical replay retained the original candidate and attempt bytes; a different valid image was quarantined without replacement.".into());
+    }
     require(
         matches!(
             colorizer_host::ingest_result(&work, &unknown)?,
@@ -141,12 +297,13 @@ fn exchange_case(root: &Path) -> Result<String> {
         ),
         "thumbnail was accepted as an original",
     )?;
-    let first = colorizer_host::ingest_result(&work, &result)?;
-    let again = colorizer_host::ingest_result(&work, &result)?;
+    let prior: Vec<colorizer_ir::RenderAttempt> = read_json(&history)?;
     require(
-        matches!(first, IngestOutcome::CandidateReady(_))
-            && matches!(again, IngestOutcome::CandidateReady(_)),
-        "valid candidate or replay did not resolve",
+        matches!(
+            colorizer_host::ingest_result(&work, &result)?,
+            IngestOutcome::CandidateReady(_)
+        ) && read_json::<Vec<colorizer_ir::RenderAttempt>>(&history)?.len() == prior.len(),
+        "late original did not resolve the same unknown attempt",
     )?;
     require(
         JobState::OutcomeUnknown
@@ -154,7 +311,33 @@ fn exchange_case(root: &Path) -> Result<String> {
             .is_err(),
         "unknown attempt permits resubmission",
     )?;
-    Ok("Provider-free fixture resolved the same unknown attempt with local original bytes, then ingested the identical result again.".into())
+    let cancelled_fixture = tempfile::tempdir()?;
+    colorizer_host::generate_exchange_examples(cancelled_fixture.path())?;
+    let work = WorkRoot::open(cancelled_fixture.path())?;
+    let mut cancelled: RenderJobResult =
+        read_json(&cancelled_fixture.path().join("outcome_unknown.json"))?;
+    let late: RenderJobResult = read_json(&cancelled_fixture.path().join("result.json"))?;
+    colorizer_host::ingest_result(&work, &cancelled)?;
+    cancelled.outcome = colorizer_ir::ResultOutcome::Cancelled;
+    require(
+        matches!(
+            colorizer_host::ingest_result(&work, &cancelled)?,
+            IngestOutcome::StateUpdated
+        ),
+        "unknown attempt did not reconcile cancellation",
+    )?;
+    let history = work
+        .path()
+        .join(format!("jobs/{}.attempts.json", late.render_job_id));
+    let closed = fs::read(&history)?;
+    require(
+        matches!(
+            colorizer_host::ingest_result(&work, &late)?,
+            IngestOutcome::Quarantined { .. }
+        ) && fs::read(&history)? == closed,
+        "late completion replaced a terminal cancellation",
+    )?;
+    Ok("Unknown attempt blocked resubmission and resolved with local original bytes; cancellation remained terminal despite a late result.".into())
 }
 
 #[derive(Deserialize)]
@@ -205,20 +388,31 @@ fn host_ingestion(
 }
 
 fn verify_host_page(root: &WorkRoot, project: &Project, job: &RenderJobRequest) -> Result<()> {
-    let receipt = colorizer_host::verify_render_ingestion(root, project, job)?;
     let page = project
         .pages
         .iter()
         .find(|page| page.page_id == job.page_id)
         .ok_or("unknown host job page")?;
-    let evidence: colorizer_review::RenderEvidence = read_json(&local(
-        root.path(),
-        &format!("rendered/{}.evidence.json", page.page_id),
-    )?)?;
+    require(
+        Sha256Digest::from_bounded_file(
+            root.resolve(&page.original_relpath)?,
+            page.original_byte_limit(),
+        )? == page.original_sha256
+            && Sha256Digest::from_bounded_file(
+                root.resolve(&page.canonical_relpath)?,
+                colorizer_ir::Page::MAX_PNG_BYTES,
+            )? == page.canonical_sha256,
+        "host page source digests changed",
+    )?;
+    // This checks the persisted render and current scoped palette before a historical layer revision is used.
+    let (evidence, _, _) = colorizer_review::verify_render_evidence(project, root, page)?;
     let layer: ColorLayer = read_json(&local(
         root.path(),
         &format!("layers/{}.json", page.page_id),
     )?)?;
+    let mut context = project.clone();
+    context.color_bible_rev = Some(layer.palette_rev);
+    let receipt = colorizer_host::verify_render_ingestion(root, &context, job)?;
     require(
         job.mode == ColorMode::SmoothField
             && job.mode == layer.mode
@@ -236,6 +430,14 @@ fn verify_host_page(root: &WorkRoot, project: &Project, job: &RenderJobRequest) 
             && Some(evidence.rendered_rev) == page.rendered_rev
             && evidence.layer_sha256 == layer.layer_sha256
             && evidence.verified_original
+            && evidence
+                .source_render_job_id
+                .as_ref()
+                .is_none_or(|id| id == &job.render_job_id)
+            && evidence
+                .source_attempt_id
+                .as_ref()
+                .is_none_or(|id| id == &receipt.attempt_id)
             && evidence.source_candidate_relpath == Some(receipt.artifact.relpath)
             && evidence.source_candidate_sha256 == Some(receipt.sha256),
         "host original does not match current render evidence",
@@ -325,7 +527,8 @@ pub(crate) fn run(
         "acceptance matrix does not contain A01 through A39 in order",
     )?;
     let io = io_case();
-    let exchange = exchange_case(root);
+    let exchange = exchange_case(root, false);
+    let replay = exchange_case(root, true);
     let install = installer::verify_in_isolation(root);
     let raster = parity::raster_case(device);
     let live = live_path.map(live);
@@ -340,11 +543,34 @@ pub(crate) fn run(
             evidence_for(&result)
         } else {
             match number {
-                1 | 33 | 34 | 37 => evidence_for(&io),
-                24 | 25 | 36 => evidence_for(&exchange),
+                1 | 33 => evidence_for(&io),
+                34 => evidence_for(&paths_case()),
+                24 => evidence_for(&exchange),
+                25 => evidence_for(&replay),
+                36 => {
+                    if io.is_ok() && exchange.is_ok() && replay.is_ok() {
+                        ("pass", "Local offline fixtures exercised import, host exchange, composition, synthetic review and verified export; network isolation requires a hosted attestation.".into())
+                    } else {
+                        ("fail", "One or more offline workflow stages failed.".into())
+                    }
+                }
                 35 => evidence_for(&install),
-                13..=16 | 26 => raster_evidence(&raster, false),
+                13..=16 => evidence_for(&parity::tone_case(number)),
+                26 => evidence_for(&parity::fallback_case()),
                 27 => raster_evidence(&raster, true),
+                28 => {
+                    let recovery = crate::eval_cases_domain::recovery();
+                    match (io.as_ref(), recovery) {
+                        (Ok(_), Ok(mut detail)) => {
+                            detail.push_str(" Export refused before approval and preserved already promoted output across repeated retries.");
+                            ("pass", detail)
+                        }
+                        (Err(error), _) => {
+                            ("fail", format!("Export boundary check failed: {error}"))
+                        }
+                        (_, Err(error)) => ("fail", error.to_string()),
+                    }
+                }
                 22 => match evidence_for(&exchange) {
                     ("pass", details) => live_case(details, live.as_ref()),
                     failed => failed,
@@ -446,238 +672,4 @@ fn raster_evidence(
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn only_live_host_and_physical_gpu_may_remain_pending() {
-        assert!(super::accepted_status("A01", "pass"));
-        assert!(super::accepted_status("A22", "pending_live_host"));
-        assert!(super::accepted_status("A27", "pending_hardware"));
-        for (id, status) in [
-            ("A01", "not_exercised"),
-            ("A26", "pending_hardware"),
-            ("A27", "fail"),
-            ("A22", "pending_hardware"),
-        ] {
-            assert!(!super::accepted_status(id, status));
-        }
-    }
-
-    use super::fixture::save;
-    use super::*;
-    use colorizer_ir::{CapabilitySupport, HostCapabilities, ValidatedCandidate};
-
-    enum Exchange {
-        Local,
-        Original,
-        OriginalWithPendingTool,
-    }
-
-    fn live_fixture(base: &Path, exchange: Exchange) -> Result<(WorkRoot, RenderJobRequest)> {
-        let host = !matches!(exchange, Exchange::Local);
-        let staging = base.join("fixture");
-        colorizer_host::generate_exchange_examples(&staging)?;
-        let fixture = WorkRoot::open(&staging)?;
-        let root = if host {
-            fixture.clone()
-        } else {
-            WorkRoot::create(base.join("offline"))?
-        };
-        let mut project = colorizer_ir::load_project(&fixture)?;
-        let job: RenderJobRequest = read_json(&staging.join("request.json"))?;
-        let candidate = if host {
-            let result = read_json(&staging.join("result.json"))?;
-            let IngestOutcome::CandidateReady(candidate) =
-                colorizer_host::ingest_result(&root, &result)?
-            else {
-                return Err("fixture ingestion failed".into());
-            };
-            Some(candidate)
-        } else {
-            project.revision = 0;
-            let page = &project.pages[0];
-            for path in [&page.original_relpath, &page.canonical_relpath] {
-                fs::copy(fixture.resolve(path)?, root.resolve(path)?)?;
-            }
-            None
-        };
-
-        if matches!(exchange, Exchange::OriginalWithPendingTool) {
-            // Only a request reserved before local approval may remain in flight.
-            start_other_tool(&root, &project, &staging, &job)?;
-        }
-        let (project, evidence) =
-            fixture::review_edited_page(&root, project, 0, &staging, candidate.as_ref())?;
-        let page = &project.pages[0];
-        let spec = ExportSpec {
-            format: ExportFormat::Cbz,
-            quality: Default::default(),
-            path: base.join("fixture.cbz"),
-        };
-        export_project(&project, &root, &spec)?;
-        save(
-            base.join("live.json"),
-            &json!({
-                "project_dir": if host { "fixture" } else { "offline" }, "package": "fixture.cbz",
-                "artifacts": [{ "path": evidence.rendered_relpath, "sha256": evidence.rendered_sha256, "width": page.width, "height": page.height }]
-            }),
-        )?;
-        Ok((root, job))
-    }
-
-    fn assert_live(base: &Path, expected: &str) -> Result<()> {
-        let result = live(&base.join("live.json"));
-        assert_eq!(live_case(String::new(), Some(&result)).0, expected);
-        assert_eq!(result?.local_export, "pass");
-        assert_eq!(
-            verify_live(&base.join("live.json")).is_ok(),
-            expected == "pass"
-        );
-        Ok(())
-    }
-
-    fn assert_publication_rejected(base: &Path) {
-        let result = live(&base.join("live.json"));
-        let error = result
-            .as_ref()
-            .err()
-            .expect("invalid host provenance must block publication");
-        assert!(
-            matches!(
-                error.downcast_ref::<colorizer_ir::ColorizerError>(),
-                Some(colorizer_ir::ColorizerError::Conflict(reason))
-                    if reason.starts_with("publication blocked:") && reason.contains("page-1")
-            ),
-            "{error}"
-        );
-        assert_eq!(live_case(String::new(), Some(&result)).0, "fail");
-    }
-
-    #[test]
-    fn live_manifest_paths_must_stay_under_their_base_directory() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let base = temp.path();
-        live_fixture(base, Exchange::Local)?;
-        let path = base.join("live.json");
-        let valid: serde_json::Value = read_json(&path)?;
-        let nested = base.join("evidence");
-        fs::create_dir(&nested)?;
-        let misplaced = nested.join("live.json");
-        let mut bundle = valid.clone();
-        bundle["project_dir"] = json!("../offline");
-        bundle["package"] = json!("../fixture.cbz");
-        save(&misplaced, &bundle)?;
-        let result = live(&misplaced);
-        let error = result.as_ref().err().expect("project path uses a parent");
-        assert!(
-            error
-                .to_string()
-                .contains("invalid relative path: ../offline")
-        );
-
-        bundle["project_dir"] = json!("offline");
-        save(&path, &bundle)?;
-        let result = live(&path);
-        let error = result.as_ref().err().expect("package path uses a parent");
-        assert!(
-            error
-                .to_string()
-                .contains("invalid relative path: ../fixture.cbz")
-        );
-
-        save(&path, &valid)?;
-        assert_live(base, "pending_live_host")
-    }
-
-    #[test]
-    fn local_export_without_host_jobs_does_not_pass_a22() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        live_fixture(temp.path(), Exchange::Local)?;
-        let path = temp.path().join("live.json");
-        let mut bundle: serde_json::Value = read_json(&path)?;
-        bundle["project_dir"] = json!("offline/work");
-        save(&path, &bundle)?;
-        let result = live(&path);
-        let error = result.as_ref().err().expect("work/ is inside the project");
-        assert!(error.to_string().contains("project_dir"), "{error}");
-        assert_eq!(live_case(String::new(), Some(&result)).0, "fail");
-        bundle["project_dir"] = json!("offline");
-        save(&path, &bundle)?;
-        assert_live(temp.path(), "pending_live_host")
-    }
-
-    fn start_other_tool(
-        root: &WorkRoot,
-        project: &Project,
-        staging: &Path,
-        job: &RenderJobRequest,
-    ) -> Result<()> {
-        let mut tool_b: HostCapabilities = read_json(&root.path().join("host-capabilities.json"))?;
-        tool_b.tool_identity = "tool B".into();
-        tool_b.native_mask = CapabilitySupport::Supported;
-        let later = colorizer_host::prepare_jobs(
-            project,
-            root,
-            &tool_b,
-            &read_json(&staging.join("palette.json"))?,
-            &read_json(&staging.join("style.json"))?,
-            job.mode,
-        )?;
-        let later = later.first().ok_or("missing alternate host job")?;
-        assert_ne!(later.render_job_id, job.render_job_id);
-        colorizer_host::begin_attempt(root, &later.render_job_id, &tool_b)?;
-        Ok(())
-    }
-
-    #[test]
-    fn a22_keeps_passing_after_another_tool_starts() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let (root, _) = live_fixture(temp.path(), Exchange::OriginalWithPendingTool)?;
-        let caps: HostCapabilities = read_json(&root.path().join("host-capabilities.json"))?;
-        assert_eq!(caps.tool_identity, "tool B");
-        assert_live(temp.path(), "pass")
-    }
-
-    #[test]
-    fn a22_requires_current_successful_original_ingestion() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let (root, job) = live_fixture(temp.path(), Exchange::Original)?;
-        assert_live(temp.path(), "pass")?;
-        let job_path = |suffix| {
-            root.path()
-                .join(format!("jobs/{}{suffix}.json", job.render_job_id))
-        };
-        let [request, attempt, active] = ["", ".attempts", ".candidate"].map(job_path);
-        let candidate: ValidatedCandidate = read_json(&active)?;
-        let receipt = job_path(&format!(".{}.candidate", candidate.attempt_id));
-        fs::remove_file(&active)?;
-        assert_live(temp.path(), "pass")?;
-        let mut thumbnail = candidate.clone();
-        thumbnail.artifact.is_original = false;
-        save(&receipt, &thumbnail)?;
-        assert_publication_rejected(temp.path());
-        save(&receipt, &candidate)?;
-
-        let history: Vec<colorizer_ir::RenderAttempt> = read_json(&attempt)?;
-        let mut partial = history.clone();
-        partial[0].events.pop();
-        partial[0].state = JobState::ArtifactReceived;
-        save(&attempt, &partial)?;
-        assert_publication_rejected(temp.path());
-        save(&attempt, &history)?;
-
-        let bad = [
-            (
-                "source_sha256",
-                json!(Sha256Digest::from_bytes(b"stale source")),
-            ),
-            ("page_id", json!("wrong-page")),
-        ];
-        for (key, value) in bad {
-            let mut invalid = serde_json::to_value(&job)?;
-            invalid[key] = value;
-            save(&request, &invalid)?;
-            assert_publication_rejected(temp.path());
-        }
-        Ok(())
-    }
-}
+mod tests;

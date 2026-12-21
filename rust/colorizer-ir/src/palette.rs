@@ -83,6 +83,13 @@ pub fn lock_palette(
             actual: proposed.revision,
         });
     }
+    for key in proposed
+        .characters
+        .iter()
+        .flat_map(|state| state.swatches.keys())
+    {
+        crate::digest::validate_id(key)?;
+    }
     validate_palette_evidence(project, proposed, bank)?;
     let revision = proposed
         .revision

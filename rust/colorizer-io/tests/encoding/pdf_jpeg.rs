@@ -123,6 +123,133 @@ fn pdf_green_matches_the_loose_jpeg_for_images_wrappers_and_inline_data() {
 }
 
 #[test]
+fn reg_pdf_fields_resolve_indirect_subtype_and_dimensions() {
+    for mode in ["direct", "size", "subtype", "both", "bad", "zero", "large"] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("source.pdf");
+        let mut doc = Document::load_mem(&make_pdf("external", 16)).unwrap();
+        let image = doc
+            .objects
+            .iter()
+            .find_map(|(&id, value)| {
+                value
+                    .as_stream()
+                    .ok()
+                    .filter(|s| {
+                        s.dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Image")
+                    })
+                    .map(|_| id)
+            })
+            .unwrap();
+        let size = doc.add_object(Object::Integer(match mode {
+            "zero" => 0,
+            "large" => i64::from(u32::MAX),
+            _ => 16,
+        }));
+        let subtype = doc.add_object(Object::Name(b"Image".to_vec()));
+        let missing = doc.new_object_id();
+        let stream = doc.get_object_mut(image).unwrap().as_stream_mut().unwrap();
+        if matches!(mode, "size" | "both" | "bad" | "zero" | "large") {
+            stream
+                .dict
+                .set("Width", if mode == "bad" { missing } else { size });
+            stream.dict.set("Height", size);
+        }
+        if matches!(mode, "subtype" | "both") {
+            stream.dict.set("Subtype", subtype);
+        }
+        doc.save(&path).unwrap();
+        let root = WorkRoot::create(temp.path()).unwrap();
+        let input = InputSpec::Pdf(path.clone());
+        let options = ImportOptions {
+            pdf_dpi: 72.0,
+            ..Default::default()
+        };
+        let result = import_project(&input, &options, &root);
+        let project = if matches!(mode, "bad" | "zero" | "large") {
+            assert!(result.is_err(), "{mode}");
+            assert!(!root.path().join("project.json").exists());
+            fs::write(&path, make_pdf("external", 16)).unwrap();
+            import_project(&input, &options, &root).unwrap()
+        } else {
+            result.unwrap()
+        };
+        let image = image::open(root.resolve(&project.pages[0].canonical_relpath).unwrap())
+            .unwrap()
+            .into_rgb8();
+        let color = image.get_pixel(8, 8).0;
+        assert!(
+            color[0] <= 4 && color[1] >= 251 && color[2] <= 4,
+            "{mode}: {color:?}"
+        );
+    }
+}
+
+#[test]
+fn reg_type3_inline_draws_green_with_local_or_inherited_color_name() {
+    for local in [false, true] {
+        let mut doc = Document::load_mem(&make_pdf("inline", 16)).unwrap();
+        let page = doc.page_iter().next().unwrap();
+        let id = doc.get_page_contents(page)[0];
+        let mut artwork =
+            b"16 0 d0 q 16 0 0 16 0 0 cm BI /W 16 /H 16 /BPC 8 /CS /Ink /F /DCT ID ".to_vec();
+        artwork.extend_from_slice(GREEN);
+        artwork.extend_from_slice(b" EI Q\n");
+        let glyph = doc.add_object(Stream::new(dictionary! {}, artwork));
+        let mut font = dictionary! {
+            "Type"=>"Font", "Subtype"=>"Type3", "FontBBox"=>vec![0.into(),0.into(),16.into(),16.into()],
+            "FontMatrix"=>vec![1.into(),0.into(),0.into(),1.into(),0.into(),0.into()],
+            "CharProcs"=>dictionary! {"A"=>glyph}, "Encoding"=>dictionary! {"Differences"=>vec![65.into(),Object::from("A")]},
+            "FirstChar"=>65, "LastChar"=>65, "Widths"=>vec![16.into()]
+        };
+        let ink = dictionary! {"ColorSpace"=>dictionary! {"Ink"=>"DeviceRGB"}};
+        if local {
+            font.set("Resources", ink.clone());
+        }
+        let font = doc.add_object(font);
+        let mut resources = if local {
+            dictionary! {}
+        } else {
+            ink
+        };
+        resources.set("Font", dictionary! {"Letters"=>font});
+        let dictionary = doc.get_dictionary_mut(page).unwrap();
+        dictionary.set("Resources", resources);
+        dictionary.set("MediaBox", vec![0.into(), 0.into(), 32.into(), 16.into()]);
+        doc.set_object(
+            id,
+            Stream::new(
+                dictionary! {},
+                b"BT /Letters 1 Tf (A) Tj ET 1 0 0 rg 16 0 16 16 re f\n".to_vec(),
+            ),
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let input = tmp.path().join("glyph.pdf");
+        doc.save(&input).unwrap();
+        let root = WorkRoot::create(tmp.path().join("work")).unwrap();
+        let project = import_project(
+            &InputSpec::Pdf(input),
+            &ImportOptions {
+                pdf_dpi: 72.0,
+                ..Default::default()
+            },
+            &root,
+        )
+        .unwrap();
+        let raster = image::open(root.resolve(&project.pages[0].canonical_relpath).unwrap())
+            .unwrap()
+            .into_rgb8();
+        let green = raster.get_pixel(8, 8).0;
+        let red = raster.get_pixel(24, 8).0;
+        assert!(
+            green[0] <= 4 && green[1] >= 251 && green[2] <= 4,
+            "{green:?}"
+        );
+        assert!(red[0] >= 251 && red[1] <= 4 && red[2] <= 4, "{red:?}");
+    }
+}
+
+#[test]
 fn rejected_embedded_scan_can_be_corrected_in_the_same_workspace() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("retry.pdf");

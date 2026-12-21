@@ -5,7 +5,6 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::time::Duration;
-use wgpu::util::DeviceExt;
 
 pub const COMPOSE_TILE_BYTES_PER_PIXEL: u64 = 4 * size_of::<[f32; 4]>() as u64;
 
@@ -98,16 +97,25 @@ impl GpuComputeKernel {
         output: &mut [[f32; 4]],
     ) -> CoreResult<()> {
         let device = &self.device;
-        let input = |bytes| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: None,
-                contents: bytes,
-                usage: wgpu::BufferUsages::STORAGE,
-            })
+        let input = |bytes: &[u8]| -> CoreResult<wgpu::Buffer> {
+            // wgpu's create_buffer_init panics if its mapped-range acquisition fails.
+            let buffer = scoped(device, || {
+                Ok(device.create_buffer(&wgpu::BufferDescriptor {
+                    label: None,
+                    size: bytes.len() as u64,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: true,
+                }))
+            })?;
+            let mut view = buffer.get_mapped_range_mut(..).map_err(backend)?;
+            view.copy_from_slice(bytes);
+            drop(view);
+            buffer.unmap();
+            Ok(buffer)
         };
         let size = std::mem::size_of_val(source) as u64;
-        let source = input(bytemuck::cast_slice(source));
-        let field = input(bytemuck::cast_slice(field));
+        let source = input(bytemuck::cast_slice(source))?;
+        let field = input(bytemuck::cast_slice(field))?;
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.pipeline.get_bind_group_layout(0),
@@ -191,12 +199,21 @@ impl ComputeKernel for GpuComputeKernel {
         {
             *readback = None;
         }
-        let buffers = readback.get_or_insert_with(|| Readback::new(&self.device, tile_bytes));
-        let result = source
-            .chunks(tile)
-            .zip(field.chunks(tile))
-            .zip(output.chunks_mut(tile))
-            .try_for_each(|((s, f), o)| self.tile(buffers, s, f, o));
+        let result = (|| {
+            if readback.is_none() {
+                *readback = Some(scoped(&self.device, || {
+                    Ok(Readback::new(&self.device, tile_bytes))
+                })?);
+            }
+            let buffers = readback
+                .as_ref()
+                .ok_or_else(|| backend("GPU readback allocation failed"))?;
+            source
+                .chunks(tile)
+                .zip(field.chunks(tile))
+                .zip(output.chunks_mut(tile))
+                .try_for_each(|((s, f), o)| scoped(&self.device, || self.tile(buffers, s, f, o)))
+        })();
         if result.is_err() {
             *readback = None;
             output.fill([0.0; 4]);
@@ -204,6 +221,26 @@ impl ComputeKernel for GpuComputeKernel {
         result
     }
 }
+
+fn scoped<T>(device: &wgpu::Device, operation: impl FnOnce() -> CoreResult<T>) -> CoreResult<T> {
+    let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let result = operation();
+    let error = [
+        pollster::block_on(validation.pop()),
+        pollster::block_on(internal.pop()),
+        pollster::block_on(memory.pop()),
+    ]
+    .into_iter()
+    .flatten()
+    .next();
+    match (result, error) {
+        (Ok(_), Some(error)) => Err(backend(error)),
+        (result, _) => result,
+    }
+}
+
 fn ensure_device(lost: &AtomicBool) -> CoreResult<()> {
     if lost.load(Ordering::Acquire) {
         return Err(CoreError::DeviceLost("wgpu reported device loss".into()));

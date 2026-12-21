@@ -198,14 +198,9 @@ pub(crate) fn history(
     let requests = requests(root)?;
     let mut attempts = Vec::new();
     for request in &requests {
-        let all: Option<Vec<RenderAttempt>> = optional(&path(
-            root,
-            format!("jobs/{}.attempts.json", request.render_job_id),
-        )?)
-        .map_err(|error| job_record_error(&request.render_job_id, error))?;
-        if let Some(all) = all {
-            attempts.extend(all);
-        }
+        let all = colorizer_host::jobs::read_validated_history(root, request)
+            .map_err(|error| job_record_error(&request.render_job_id, error))?;
+        attempts.extend(all);
     }
     Ok((requests, attempts))
 }

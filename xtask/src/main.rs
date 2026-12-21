@@ -28,6 +28,8 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     Verify,
+    /// Verify the repository and produce both reports with one release graph check.
+    Hygiene,
     /// Verify one private A22 bundle without running the offline matrix.
     VerifyLive {
         manifest: PathBuf,
@@ -116,6 +118,9 @@ fn emit(value: &impl Serialize, out: Option<&Path>) -> Result<()> {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
+    if let Command::VerifyLive { manifest } = &cli.command {
+        return evaluate::verify_live(manifest);
+    }
     let root = match &cli.command {
         Command::Evaluate {
             workspace_root: Some(root),
@@ -126,7 +131,10 @@ fn run() -> Result<()> {
     .canonicalize()?;
     match cli.command {
         Command::Verify => verify::run(&root, cli.json),
-        Command::VerifyLive { manifest } => evaluate::verify_live(&manifest),
+        Command::Hygiene => licenses::hygiene(&root, cli.json),
+        Command::VerifyLive { .. } => {
+            unreachable!("verify-live dispatched before workspace lookup")
+        }
         Command::Package {
             target,
             binary,

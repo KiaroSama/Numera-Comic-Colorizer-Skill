@@ -185,7 +185,7 @@ pub fn verify_render_evidence(
     root: &WorkRoot,
     page: &Page,
 ) -> ColorizerResult<(RenderEvidence, MaskBuffers, RegionEvidence)> {
-    let inputs = EditInputs::load(project, root, page)?;
+    let mut inputs = EditInputs::load(project, root, page)?;
     let author = inputs.author(project, root, page)?;
     Ok((author, inputs.masks, inputs.regions))
 }
@@ -223,7 +223,16 @@ pub(crate) fn passthrough(page: &Page) -> bool {
 
 impl Current {
     pub(crate) fn load(project: &Project, root: &WorkRoot, page: &Page) -> ColorizerResult<Self> {
-        source_digests(root, page)?;
+        Self::load_in_pass(project, root, page, &mut SourceDigests::default())
+    }
+
+    pub(crate) fn load_in_pass(
+        project: &Project,
+        root: &WorkRoot,
+        page: &Page,
+        digests: &mut SourceDigests,
+    ) -> ColorizerResult<Self> {
+        digests.verify(root, page)?;
         let source = files::canonical(
             &root.resolve(&page.canonical_relpath)?,
             page,
@@ -238,7 +247,7 @@ impl Current {
                 author: None,
             });
         }
-        let edit = EditInputs::load(project, root, page)?;
+        let mut edit = EditInputs::load(project, root, page)?;
         let author = edit.author(project, root, page)?;
         let output = files::canonical(
             &rendered_path(root, &page.page_id)?,
@@ -256,23 +265,61 @@ impl Current {
 }
 
 pub(crate) fn source_digests(root: &WorkRoot, page: &Page) -> ColorizerResult<()> {
-    for (relative, expected, limit) in [
-        (
-            &page.original_relpath,
-            &page.original_sha256,
+    SourceDigests::default().verify(root, page)
+}
+
+/// Reuse checked original bytes only within a caller's locked verification pass.
+#[derive(Default)]
+pub(crate) struct SourceDigests {
+    originals: BTreeMap<(std::path::PathBuf, u64), Sha256Digest>,
+    #[cfg(test)]
+    pub(crate) original_reads: usize,
+    #[cfg(test)]
+    pub(crate) canonical_reads: usize,
+}
+
+impl SourceDigests {
+    pub(crate) fn verify(&mut self, root: &WorkRoot, page: &Page) -> ColorizerResult<()> {
+        let key = (
+            root.resolve(&page.original_relpath)?,
             page.original_byte_limit(),
-        ),
-        (
-            &page.canonical_relpath,
-            &page.canonical_sha256,
-            Page::MAX_INPUT_BYTES,
-        ),
-    ] {
-        if files::digest(&root.resolve(relative)?, limit)? != *expected {
-            return Err(ColorizerError::DigestMismatch(relative.to_string()));
+        );
+        let original = match self.originals.entry(key) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let digest = files::digest(&entry.key().0, entry.key().1)?;
+                #[cfg(test)]
+                {
+                    self.original_reads += 1;
+                }
+                if digest != page.original_sha256 {
+                    return Err(ColorizerError::DigestMismatch(
+                        page.original_relpath.to_string(),
+                    ));
+                }
+                entry.insert(digest)
+            }
+        };
+        if *original != page.original_sha256 {
+            return Err(ColorizerError::DigestMismatch(
+                page.original_relpath.to_string(),
+            ));
         }
+        #[cfg(test)]
+        {
+            self.canonical_reads += 1;
+        }
+        if files::digest(
+            &root.resolve(&page.canonical_relpath)?,
+            Page::MAX_INPUT_BYTES,
+        )? != page.canonical_sha256
+        {
+            return Err(ColorizerError::DigestMismatch(
+                page.canonical_relpath.to_string(),
+            ));
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 pub(crate) fn rendered_path(
@@ -330,45 +377,8 @@ pub fn layer_digest(root: &WorkRoot, layer: &ColorLayer) -> ColorizerResult<Sha2
     files::ordered_digest(&[field, alpha])
 }
 
-fn scope_palette(
-    mut palette: ColorBible,
-    regions: &RegionEvidence,
-) -> ColorizerResult<(ColorBible, Sha256Digest)> {
-    let keys: std::collections::BTreeSet<_> = regions
-        .regions
-        .iter()
-        .filter_map(|region| {
-            region
-                .character_id
-                .as_deref()
-                .map(|character| (character, region.state_id.as_deref().unwrap_or_default()))
-        })
-        .collect();
-    if !keys.is_empty() {
-        let mut selected = Vec::with_capacity(keys.len());
-        for (character, state) in keys {
-            let mut matches = palette
-                .characters
-                .iter()
-                .filter(|entry| entry.character_id == character && entry.state_id == state);
-            selected.push(
-                matches
-                    .next()
-                    .ok_or_else(|| invalid("referenced palette state is missing"))?
-                    .clone(),
-            );
-            if matches.next().is_some() {
-                return Err(ColorizerError::DuplicateKey(format!(
-                    "palette state {character}/{state}"
-                )));
-            }
-        }
-        palette.characters = selected;
-    }
-    let digest =
-        Sha256Digest::from_bytes(&serde_json::to_vec(&(palette.locked, &palette.characters))?);
-    Ok((palette, digest))
-}
+mod palette_scope;
+use palette_scope::scope_palette;
 
 impl EditInputs {
     pub(crate) fn scoped_character_states(&self) -> &[colorizer_ir::CharacterState] {
@@ -387,7 +397,7 @@ impl EditInputs {
     ) -> ColorizerResult<Self> {
         let region_path = path(root, format!("masks/{}.regions.json", page.page_id))?;
         let region_bytes = files::read(&region_path, files::METADATA_LIMIT)?;
-        let regions: RegionEvidence = serde_json::from_slice(&region_bytes)?;
+        let mut regions: RegionEvidence = serde_json::from_slice(&region_bytes)?;
         if regions.schema_version != 1
             || regions.page_id != page.page_id
             || regions.mask_rev != manifest.revision
@@ -398,17 +408,28 @@ impl EditInputs {
         {
             return Err(invalid("region map page or mask revision is stale"));
         }
-        if let Some(coverage) = &manifest.reviewed_artwork
-            && !passthrough(page)
-            && coverage.editable_ratio() < colorizer_ir::DEFAULT_EDITABLE_COVERAGE_FLOOR
+        let editable_ratio = manifest.reviewed_artwork.as_ref().map_or(
+            manifest.coverage.editable_ratio,
+            colorizer_ir::ArtworkCoverage::editable_ratio,
+        );
+        if !passthrough(page)
+            && editable_ratio < colorizer_ir::DEFAULT_EDITABLE_COVERAGE_FLOOR
             && !regions.findings.iter().any(|finding| {
                 finding.code == colorizer_ir::DefectCode::RegionUnresolved
                     && finding.region_id.is_none()
             })
         {
-            return Err(invalid(
-                "reviewed artwork has insufficient active editable coverage",
-            ));
+            regions.findings.push(colorizer_ir::DefectFinding {
+                code: colorizer_ir::DefectCode::RegionUnresolved,
+                severity: colorizer_ir::FindingSeverity::HardFail,
+                page_id: page.page_id.clone(),
+                region_id: None,
+                message:
+                    "Editable coverage is below policy; review protection and required artwork."
+                        .into(),
+                measured_value: Some(f64::from(editable_ratio)),
+                threshold: Some(f64::from(colorizer_ir::DEFAULT_EDITABLE_COVERAGE_FLOOR)),
+            });
         }
         regions.validate(page)?;
         let layer: ColorLayer = json(&path(root, format!("layers/{}.json", page.page_id))?)?;
@@ -470,7 +491,7 @@ impl EditInputs {
     }
 
     pub(crate) fn author(
-        &self,
+        &mut self,
         project: &Project,
         root: &WorkRoot,
         page: &Page,
@@ -479,6 +500,31 @@ impl EditInputs {
             root,
             format!("rendered/{}.evidence.json", page.page_id),
         )?)?;
+        if evidence.palette_sha256 != self.palette_sha256 && self.palette.characters.is_empty() {
+            // Older anonymous-page reviews displayed the entire layer-time palette.
+            let historical_path = if self.layer_palette_rev == self.palette.revision {
+                "color-bible.json".to_owned()
+            } else {
+                format!("references/palette-{}.json", self.layer_palette_rev)
+            };
+            let historical: ColorBible = json(&path(root, historical_path)?).map_err(|_| {
+                invalid(
+                    "historical anonymous-page palette is missing; rerender and review the page",
+                )
+            })?;
+            historical.validate_locked_revision(Some(self.layer_palette_rev))?;
+            let digest = Sha256Digest::from_bytes(&serde_json::to_vec(&(
+                historical.locked,
+                &historical.characters,
+            ))?);
+            if digest != evidence.palette_sha256 {
+                return Err(invalid(
+                    "historical anonymous-page palette differs; rerender and review the page",
+                ));
+            }
+            self.palette = historical;
+            self.palette_sha256 = digest;
+        }
         if evidence.schema_version != 1
             || evidence.page_id != page.page_id
             || Some(evidence.rendered_rev) != page.rendered_rev

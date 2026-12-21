@@ -1,5 +1,22 @@
 # Verification
 
+## Checking a RAR update
+
+Keep `rars` at 0.13.1 until an upstream change removes the Windows dependency on `chrono` tracked in [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html). Releases through 0.13.5 still require it on Windows with defaults disabled.
+
+1. Link the upstream change and inspect the candidate manifest and resolved lockfile. An unknown target graph keeps the pin in place.
+2. Check `cargo tree --locked --target TARGET --edges normal,build` for x86_64-pc-windows-msvc, aarch64-pc-windows-msvc, x86_64-unknown-linux-gnu and aarch64-unknown-linux-gnu. Reject a candidate that restores the Windows chain on either architecture.
+3. Require clean `cargo-audit` and `cargo-deny` results. Compare the same supported CBR page order, digests and decoding against the pinned build. Encrypted, corrupt and multipart fixtures must still take their documented failure paths without partial publication.
+4. A candidate that passes every check is eligible for a separate reviewed update. Record the exact upstream version, target graphs, checks and fixture results.
+
+## Private review and resource checks
+
+A34 checks Unicode and spaces in the active local filesystem. A local pass cannot establish WSL or remote transfer behavior. A36 exercises an offline fixture locally. The Linux acceptance job runs the evaluator in an isolated network namespace and records `network=isolated_linux` only for that run. A local offline command by itself does not demonstrate network isolation.
+
+Run `storage-report --project BOOK` and `estimate --project BOOK` before composition. Compare the project, lock and log bytes before and after. Count hard links once in the unique total. An unknown total must stay unknown. A memory estimate covers managed buffers only.
+
+After human cast approval, run `private-proof --project BOOK --out draft.proof.pdf` in a separate review directory. Check the unfinished label on every page. A second attempt to the same path must fail. Copy the proof to a normal PDF filename and confirm that `qa package` rejects it even after the book passes review. Verify an independent final export as the positive control.
+
 ## 1.5.1 checks
 
 Run `cargo run --locked -p xtask -- verify-live path/to/manifest.json` to check one private A22 bundle. It uses the same validator as the acceptance matrix and returns a failure status when the host receipt is missing. Keep the manifest, artwork and review files together outside version control.
@@ -14,7 +31,7 @@ Run both device checks on the same workstation. The CPU diagnostic skips GPU dis
 
 A separate paired-edition trial used a built-in image editor to propose color for one page. The raw proposal changed lettering and had a different resolution. The guide projector applied the chroma to each edition's own scan. It changed 1,498,568 pixels on the 1404 × 2000 scan and 825,817 on the 1115 × 1600 scan. All 1,129,392 and 728,910 guarded pixels respectively matched the imported sources. This is a projection test. Full chapter approval and A22 require separate evidence.
 
-Before signing, CI checks the embedded PNG on all four targets and seven icon sizes in both Windows executables. The coverage workflow publishes measured lines for the exact commit. The release job requires the main push coverage run, eight passing CI jobs and the tag push Gitleaks job.
+Before signing, CI checks the embedded PNG on all four targets and seven icon sizes in both Windows executables. The coverage workflow publishes measured lines for the exact commit. The resolver checks the eight CI jobs, coverage and Gitleaks on both pushes. Only the main push deploys the coverage badge. Both Dependency Audit jobs and Semgrep SAST must pass on main.
 
 
 ## PDF color and delivery regressions
@@ -175,7 +192,7 @@ The updated A22 fixture rejects local publication for non-original receipts, par
 
 An initial integrated build exhausted this audit runner's 20 GiB disk after multiple debug variants accumulated. Removing only the generated `target/` directory and rebuilding with `CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`, and `CARGO_PROFILE_TEST_DEBUG=0` resolved that environment failure. These environment settings omit debug-symbol/incremental storage; they do not disable assertions or change repository build profiles. Native GitHub Actions uses the normal checked-in workflow configuration.
 
-The primary CI workflow runs all workspace test targets and doctests on Linux x64/arm64 and Windows x64/arm64. Lint, tests and packaging report their results independently following toolchain setup. Each successful build also imports a bundled sample and checks cast status with the staged binary. Dispatch CI manually on the final PR head and the resulting default-branch commit after merge. Verify all eight CI jobs and the security and dependency workflows on those exact commits. The audit handoff records the exact PR head and check links.
+The primary CI workflow runs all workspace test targets and doctests on Linux x64/arm64 and Windows x64/arm64. Lint, tests and packaging report their results independently following toolchain setup. Each successful build also imports a bundled sample and checks cast status with the staged binary. Verify the push runs on the exact commit. A manual CI run can diagnose a failure but cannot supply release artifacts.
 
 Windows x64 CI exercises Authenticode with a disposable certificate and a temporary PE fixture. Importing a self-signed certificate into the current user's root store can prompt for consent on a hosted runner. The signer uses temporary machine-root trust for the exact certificate, verifies the timestamped signature, and removes its trust entry and private key. The release environment provides the publisher credentials for the verified release binaries. [Microsoft's guidance for noninteractive signing](https://github.com/microsoft/PowerToys/blob/d24f6b4046f73da91b34cf7627084f4103660bfc/.github/skills/ui-tests-local-vm/references/shell-extensions-and-signing.md)
 
@@ -341,7 +358,7 @@ Local verification downloaded the `windows-x64` release archive and signatures i
 
 ## Release source checks for `v1.0.1` and later
 
-Dispatch the release workflow from an existing `vMAJOR.MINOR.PATCH` tag on `main`. Prerelease suffixes are allowed. The workflow checks the workspace and plugin versions at that commit, requires the tag's Gitleaks push job to pass, and reuses binaries from a successful eight-job manual CI run on the exact SHA. It prefers the latest matching `main` run and accepts a matching tag run only when no `main` run exists. The protected `numera-signing` jobs re-fetch the tag, sign the Windows executables, four platform ZIPs and two plugin ZIPs, verify checksums and signatures, and create GitHub provenance attestations. Replacing assets requires an explicit manual choice. The `v1.0` results above predate this workflow. [Release workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/release.yml)
+Dispatch the release workflow from an existing `vMAJOR.MINOR.PATCH` tag on `main`. Prerelease suffixes are allowed. The workflow checks the workspace and plugin versions at that commit, requires the tag's Gitleaks push job to pass, and reuses binaries from a successful eight-job push CI run on the exact SHA. It prefers the latest matching `main` run and accepts a matching tag run only when no `main` run exists. A failed or pending run on either ref blocks signing. Both pushes require measured coverage and Gitleaks. The tag must pass CI even when main supplies the binaries. Missing Dependency Audit or Semgrep results on main also block signing. Filter the Actions runs by commit and push event, then inspect the latest run on main for each required job. Rerun the failed push workflow after resolving the cause. The protected `numera-signing` jobs re-fetch the tag, sign the Windows executables, four platform ZIPs and two plugin ZIPs, verify checksums and signatures, and create GitHub provenance attestations. Replacing assets requires an explicit manual choice. The `v1.0` results above predate this workflow. [Release workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/release.yml)
 
 ## Canonical binary and T12 end-to-end verification
 

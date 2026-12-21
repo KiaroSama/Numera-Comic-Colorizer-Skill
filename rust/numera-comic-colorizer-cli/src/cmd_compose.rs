@@ -23,7 +23,12 @@ use std::{
 
 #[path = "compose_buffers.rs"]
 mod compose_buffers;
-use compose_buffers::{PageBuffers, page_buffer_limit};
+use compose_buffers::{
+    PageBuffers, active_mask_limit, page_buffer_limit, reserve_dependencies, reserve_project_rows,
+};
+
+#[path = "compose_estimate.rs"]
+pub(crate) mod compose_estimate;
 
 #[path = "compose_png.rs"]
 mod compose_png;
@@ -199,8 +204,14 @@ fn host_input(
     let mut matched: Option<(&RenderJobRequest, (ValidatedCandidate, DynamicImage))> = None;
     let mut failure = None;
     for group in [complete, legacy] {
+        let chosen_in_group = jobs
+            .chosen
+            .is_some_and(|id| group.iter().any(|request| request.render_job_id == id));
         let mut available = false;
         for request in group {
+            if chosen_in_group && jobs.chosen != Some(request.render_job_id.as_str()) {
+                continue;
+            }
             let retained = matched
                 .as_ref()
                 .map_or(0, |(_, (_, image))| image.as_bytes().len() as u64);
@@ -228,7 +239,7 @@ fn host_input(
             };
             available = true;
             if jobs.chosen.is_some_and(|id| id != request.render_job_id) {
-                continue;
+                break;
             }
             if let Some((previous, _)) = matched.replace((request, result)) {
                 return Err(invalid(format!(
@@ -241,7 +252,7 @@ fn host_input(
             }
         }
         // An explicit choice resolves ties only within the highest verified group.
-        if available {
+        if available || chosen_in_group {
             break;
         }
     }
@@ -295,6 +306,7 @@ pub(crate) fn run(
     mode: Mode,
     choices: &[String],
     chroma_only: bool,
+    adopt: Option<&Path>,
 ) -> ColorizerResult<Value> {
     if chroma_only && !matches!(mode, Mode::SmoothField) {
         return Err(invalid("--chroma-only requires --mode smooth-field"));
@@ -310,6 +322,8 @@ pub(crate) fn run(
     let smooth = matches!(mode, Mode::SmoothField);
     let available = page_buffer_limit(&root, budget_mib, smooth)?;
     let mut p = load_project_unlocked(&root)?;
+    let available = reserve_project_rows(available, p.pages.len())?;
+    let mut accepted = crate::cmd_batch::accepted_outputs(&root, &p, adopt)?;
     let approved_cast = colorizer_ir::cast::approved_cast(&root, &p)?;
     let revision = |n: Option<u64>| {
         n.ok_or_else(|| {
@@ -380,7 +394,12 @@ pub(crate) fn run(
             {
                 continue;
             }
-            let page_buffers = PageBuffers::new(available, page, smooth)?;
+            let page_available = reserve_dependencies(available, &deps)?;
+            let page_buffers = PageBuffers::new(
+                active_mask_limit(&root, page, page_available)?,
+                page,
+                smooth,
+            )?;
             let mask_buffer_budget = page_buffers.mask_buffer_budget()?;
             let (masks, buffers, regions, labels_sha256) =
                 cmd_masks::load_snapshot_with_buffer_budget(&root, page, mask_buffer_budget)?;
@@ -396,6 +415,8 @@ pub(crate) fn run(
                 label_count.max(regions.regions.len()),
                 masks.r_relpath.as_str().len(),
             )?;
+            let reviewed_colors =
+                ReviewedColors::from_masks(&regions, &buffers, &masks, &labels_sha256)?;
             page_buffers.admit_field(smooth)?;
             let gpu = matches!(backend, colorizer_gpu::ComputeBackend::Gpu(_));
             let mut budget_fallback = None;
@@ -442,7 +463,7 @@ pub(crate) fn run(
                         &root,
                         page,
                         &masks,
-                        &ReviewedColors::from_masks(&regions, &buffers, &masks, &labels_sha256)?,
+                        &reviewed_colors,
                         PageJobs {
                             requests: &requests,
                             chosen: selected.remove(&page.page_id),
@@ -452,7 +473,7 @@ pub(crate) fn run(
                         approved_cast.as_ref().map(|cast| cast.packet_sha256()),
                     )?;
                     if has_material_targets {
-                        let geometry = core(colorcore_rs::check_spatial_correspondence(
+                        let geometry = core(colorcore_rs::check_proposal_spatial_correspondence(
                             &src,
                             &aligned,
                             &buffers,
@@ -585,17 +606,37 @@ pub(crate) fn run(
                 "selected jobs must belong to pages awaiting composition",
             ));
         }
+        if accepted.keys().any(|id| !proofs.contains_key(id)) {
+            return Err(invalid("adopted page was not composed in this revision"));
+        }
         if !rows.is_empty() {
             for (page_id, (candidate, mask_buffer_budget)) in &proofs {
-                let evidence = build_render_evidence_with_mask_budget(
+                let page = p
+                    .pages
+                    .iter()
+                    .find(|page| &page.page_id == page_id)
+                    .ok_or_else(|| invalid("proof page is missing"))?;
+                let limit =
+                    active_mask_limit(&root, page, reserve_dependencies(available, &deps)?)?;
+                let mask_buffer_budget = (*mask_buffer_budget)
+                    .min(PageBuffers::new(limit, page, smooth)?.mask_buffer_budget()?);
+                let mut evidence = build_render_evidence_with_mask_budget(
                     &p,
                     &root,
                     page_id,
                     "coordinator",
                     vec![],
                     candidate.as_ref(),
-                    Some(*mask_buffer_budget),
+                    Some(mask_buffer_budget),
                 )?;
+                if let Some((worker, digest)) = accepted.remove(page_id) {
+                    if digest != evidence.rendered_sha256 {
+                        return Err(ColorizerError::DigestMismatch(format!(
+                            "adopted render {page_id}"
+                        )));
+                    }
+                    evidence.prior_workers.push(worker);
+                }
                 write_render_evidence(&root, &evidence)?;
             }
             crate::files::json(&root, crate::cmd_palette::DEPENDENCIES, &deps)?;

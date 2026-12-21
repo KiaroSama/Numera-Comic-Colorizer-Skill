@@ -6,7 +6,7 @@ Numera Comic Colorizer Skill (`numera-comic-colorizer` / `numera-comic-colorizer
 - License: `GPL-3.0-or-later`
 - Toolchain: Rust `1.100.1`, edition `2024`, workspace resolver `3`
 - Release targets: Windows x64 (`x86_64-pc-windows-msvc`), Windows arm64 (`aarch64-pc-windows-msvc`), Linux x64 (`x86_64-unknown-linux-gnu`), and Linux arm64 (`aarch64-unknown-linux-gnu`). macOS and 32-bit targets are excluded.
-- Branding: this project ships without a logo or embedded binary icon.
+- Branding: `assets/Logo.png` is the official artwork. Windows MSVC builds embed a native executable icon, and other targets retain the embedded PNG bytes.
 - Upstream baseline: selective adaptation from `KiaroSama/Revayat-Comic-Skill` inspected through `e0da500fb0d4aba1c3a38e8ec2dc658ce8443941` (`v2.0.6`, compared against `8aa9809b156223e18c2b3dc858ce1b809fb766d2`).
 
 ## Core requirements (R01 to R16)
@@ -81,6 +81,8 @@ Final protected-pixel restoration runs in canonical encoded representation after
 ## Export quality
 
 `export --quality` accepts `very-low` (JPEG 50), `low` (JPEG 68), `medium` (JPEG 82), `high` (JPEG 92), and `lossless` (default). Lossless delivery uses PNG folders, CBZ, or Flate-compressed raster PDF. For the four JPEG levels, the pure Rust encoder writes `.jpg` pages in folders and CBZ or `DCTDecode` raster streams in PDF. `preview` has no quality option and writes a lossless PNG folder.
+
+The separate `private-proof` command requires current human cast approval, writes an unfinished label on each page, and refuses existing destinations. The proof has an independent digest and cannot satisfy final package checks. `storage-report` and `estimate` provide read-only resource checks without creating renders, spending attempts or recording approval.
 
 `qa package` detects the encoding and reopens the delivery. It checks exact pixel equality for lossless exports and reports `lossless_verified: true`. For JPEG exports it checks page count, natural order, exact dimensions, valid decoding, and bounded RGB fidelity, and reports `lossless_verified: false`.
 

@@ -66,6 +66,20 @@ pub enum Command {
         #[command(subcommand)]
         action: Jobs,
     },
+    /// Report work directory sizes without modifying project files.
+    StorageReport {
+        #[arg(long)]
+        project: PathBuf,
+    },
+    /// Estimate managed CPU and GPU buffers without composing any pages.
+    Estimate {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long, default_value_t = 512)]
+        budget_mib: u64,
+        #[arg(long, value_enum, default_value = "region-flat")]
+        mode: Mode,
+    },
     Compose {
         #[arg(long)]
         project: PathBuf,
@@ -82,6 +96,9 @@ pub enum Command {
         /// Select a verified smooth-field candidate. Repeat for different pages.
         #[arg(long = "job", value_name = "JOB_ID")]
         jobs: Vec<String>,
+        /// Adopt matching renders from an explicitly accepted batch handoff.
+        #[arg(long, value_name = "RECEIPT")]
+        adopt: Option<PathBuf>,
     },
     Qa {
         #[command(subcommand)]
@@ -100,6 +117,13 @@ pub enum Command {
         state: String,
         #[arg(long)]
         palette: u64,
+    },
+    /// Save an unfinished private PDF to a fresh .proof.pdf path after cast approval.
+    PrivateProof {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
     },
     Preview {
         #[arg(long)]

@@ -166,6 +166,68 @@ fn snapshot(work: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 #[test]
+fn reg_mask_duplicates() {
+    let (temp, input) = chapter().unwrap();
+    let cwd = temp.path();
+    let (w, h) = (32, 24);
+    let n = (w * h) as usize;
+    let art = GrayImage::from_pixel(w, h, Luma([240]));
+    let (work, page, _) = build_page(cwd, &input, &art);
+    GrayImage::new(w, h).save(cwd.join("zero.png")).unwrap();
+    GrayImage::from_pixel(w, h, Luma([255]))
+        .save(cwd.join("editable.png"))
+        .unwrap();
+    GrayImage::from_pixel(w, h, Luma([17]))
+        .save(cwd.join("labels.png"))
+        .unwrap();
+    let row = json!({
+        "label": 17, "bounds": [0, 0, w, h], "required": true,
+        "resolved": false, "character_id": null, "state_id": null,
+        "swatch_key": null, "srgb": null
+    });
+    let mut different = row.clone();
+    different["required"] = json!(false);
+    for mut manifest in [
+        json!({"width": w, "height": h, "p": vec![0; n], "u": vec![0; n],
+            "e": vec![255; n], "a": vec![255; n], "r": vec![17; n]}),
+        json!({"width": w, "height": h, "p_png": "zero.png", "u_png": "zero.png",
+            "e_png": "editable.png", "a_png": "editable.png", "r_png": "labels.png"}),
+    ] {
+        let write = |manifest: &Value| {
+            fs::write(
+                cwd.join("override.json"),
+                serde_json::to_vec(manifest).unwrap(),
+            )
+            .unwrap();
+        };
+        manifest["regions"] = json!([row]);
+        write(&manifest);
+        ok(cwd, revise_args(&page, "override.json"));
+        let before = snapshot(&work);
+        for rows in [
+            json!([row, row]),
+            json!([row, different]),
+            json!([different, row]),
+        ] {
+            manifest["regions"] = rows;
+            write(&manifest);
+            let output = run(cwd, revise_args(&page, "override.json"));
+            assert!(!output.status.success(), "duplicate label accepted");
+            let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(error["code"], "VALIDATION", "{error}");
+            assert!(
+                error["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("duplicate region evidence label 17"),
+                "{error}"
+            );
+            assert_eq!(snapshot(&work), before);
+        }
+    }
+}
+
+#[test]
 fn masks_revise_png_rejects_dual_spec_wrong_dims_and_non_l8() {
     let (temp, input) = chapter().unwrap();
     let cwd = temp.path();

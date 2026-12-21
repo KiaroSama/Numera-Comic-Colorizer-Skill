@@ -1,5 +1,6 @@
 use colorizer_io::{
-    ImportOptions, InputSpec, decode_character_image, import_project, verify_package,
+    ImportOptions, InputSpec, decode_character_image, import_project, read_character_image,
+    verify_package,
 };
 use colorizer_ir::{ColorizerError, WorkRoot};
 use std::{fs, io::Cursor};
@@ -13,6 +14,36 @@ fn assert_green(image: image::DynamicImage) {
         let [r, g, b] = pixel.0;
         assert!(r <= 2 && g >= 253 && b <= 3, "unexpected green {pixel:?}");
     }
+}
+
+#[test]
+fn reg_reference_limits_rejects_oversized_sources_before_cropping() {
+    // Change only the source JPEG's frame dimensions. No large raster is created.
+    let mut large = GREEN.to_vec();
+    let frame = large
+        .windows(2)
+        .position(|pair| pair == [0xff, 0xc0])
+        .unwrap();
+    large[frame + 5..frame + 7].copy_from_slice(&4096_u16.to_be_bytes());
+    large[frame + 7..frame + 9].copy_from_slice(&4097_u16.to_be_bytes());
+    assert!(matches!(
+        decode_character_image(&large),
+        Err(ColorizerError::BudgetExhausted(_))
+    ));
+    assert_green(decode_character_image(GREEN).unwrap());
+    let animated = include_bytes!("../../../tests/fixtures/rasters/animated.png");
+    assert!(matches!(
+        decode_character_image(animated),
+        Err(ColorizerError::UnsupportedInput(_))
+    ));
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("reference.jpg");
+    let file = fs::File::create(&path).unwrap();
+    file.set_len((32 << 20) + 1).unwrap();
+    assert!(matches!(
+        read_character_image(&path),
+        Err(ColorizerError::BudgetExhausted(_))
+    ));
 }
 
 #[test]

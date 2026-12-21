@@ -508,6 +508,74 @@ fn explicit_direction_wins_and_tampered_comic_info_fails_verification() {
 }
 
 #[test]
+fn reg_comicinfo_size_preflights_escaped_metadata_before_page_encoding() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("chapter.cbz");
+    write_zip(&input, &chapter_files());
+    let root = WorkRoot::create(temp.path().join("work")).unwrap();
+    let mut project =
+        import_project(&InputSpec::Cbz(input), &ImportOptions::default(), &root).unwrap();
+    project
+        .source_spec
+        .chapter_metadata
+        .as_mut()
+        .unwrap()
+        .summary = Some(String::new());
+    let base = crate::metadata::export(&project).unwrap().unwrap().len();
+    let remaining = crate::metadata::MAX_BYTES as usize - base;
+    let summary = format!("{}{}", "&".repeat(remaining / 5), "x".repeat(remaining % 5));
+    project
+        .source_spec
+        .chapter_metadata
+        .as_mut()
+        .unwrap()
+        .summary = Some(summary.clone());
+    assert_eq!(
+        crate::metadata::export(&project).unwrap().unwrap().len(),
+        crate::metadata::MAX_BYTES as usize
+    );
+    let exact = temp.path().join("exact.cbz");
+    encode_fixture(&project, &root, &ExportSpec::new(ExportFormat::Cbz, exact)).unwrap();
+    project
+        .source_spec
+        .chapter_metadata
+        .as_mut()
+        .unwrap()
+        .summary = Some(summary + "&");
+    let canonical = root.resolve(&project.pages[0].canonical_relpath).unwrap();
+    let pixels = fs::read(&canonical).unwrap();
+    fs::remove_file(&canonical).unwrap();
+    let oversized = temp.path().join("oversize.cbz");
+    let error = encode_fixture(
+        &project,
+        &root,
+        &ExportSpec::new(ExportFormat::Cbz, &oversized),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("ComicInfo.xml"));
+    assert!(!oversized.exists());
+    assert!(!fs::read_dir(temp.path()).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("colorizer-export-")
+    }));
+    fs::write(canonical, pixels).unwrap();
+    for (format, name) in [
+        (ExportFormat::PngDir, "pages"),
+        (ExportFormat::Pdf, "reader.pdf"),
+    ] {
+        encode_fixture(
+            &project,
+            &root,
+            &ExportSpec::new(format, temp.path().join(name)),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
 fn comic_info_rejects_dtds_malformed_xml_and_oversized_members() {
     let temp = tempfile::tempdir().unwrap();
     let mut files = chapter_files();

@@ -126,6 +126,58 @@ fn white_colors_while_ink_and_gray_edges_never_lighten() {
 }
 
 #[test]
+fn reg_partial_coverage() {
+    let (source, mut masks, plan) = fixture(&[255, 255, 255, 180, 180, 180]);
+    masks.a = vec![0, 128, 255, 0, 128, 255];
+    let sixteen = CanonicalImage::new(
+        source.width(),
+        source.height(),
+        BitDepth::Rgba16,
+        source
+            .bytes()
+            .iter()
+            .flat_map(|&v| (u16::from(v) * 257).to_le_bytes())
+            .collect(),
+    )
+    .unwrap();
+    let layer = build_region_flat_field(&masks, &plan).unwrap();
+    for source in [source, sixteen] {
+        let image = compose_page(
+            &source,
+            &masks,
+            &layer,
+            &ComposeOptions::default(),
+            &CpuComputeKernel,
+        )
+        .unwrap()
+        .image;
+        let thresholds = CorrespondenceThresholds::default();
+        let clean =
+            check_spatial_correspondence(&source, &image, &masks, &plan, &thresholds).unwrap();
+        assert!(clean.passed(), "{clean:?}");
+        let mut wrong = image.bytes().to_vec();
+        let stride = source.bit_depth().bytes_per_pixel();
+        let misplaced = match source.bit_depth() {
+            BitDepth::Rgba8 => vec![20, 40, 250, 255],
+            BitDepth::Rgba16 => [20u8, 40, 250, 255]
+                .into_iter()
+                .flat_map(|v| (u16::from(v) * 257).to_le_bytes())
+                .collect(),
+        };
+        wrong[stride..2 * stride].copy_from_slice(&misplaced);
+        let wrong = CanonicalImage::new(source.width(), source.height(), source.bit_depth(), wrong)
+            .unwrap();
+        let damaged =
+            check_spatial_correspondence(&source, &wrong, &masks, &plan, &thresholds).unwrap();
+        assert!(
+            damaged.novel_chromatic_edges > 0 || damaged.region_color_outliers > 0,
+            "{damaged:?}"
+        );
+        assert!(damaged.structure_edge_mismatches > 0, "{damaged:?}");
+    }
+}
+
+#[test]
 fn smooth_proposal_retains_one_copy_of_source_tone() {
     let (source, masks, plan) = fixture(&[160, 220, 160, 220, 160, 220, 160, 220, 160]);
     let expected = |i| [0.42 + i as f32 * 0.04, 0.26, 0.16];

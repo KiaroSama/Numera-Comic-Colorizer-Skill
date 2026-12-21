@@ -7,6 +7,56 @@ use std::fs;
 use support::{chapter, ok, read, run};
 
 #[test]
+fn reg_mask_fields() {
+    let (temp, input) = chapter().unwrap();
+    let dir = temp.path();
+    GrayImage::from_pixel(8, 8, Luma([205]))
+        .save(input.join("one.png"))
+        .unwrap();
+    ok(dir, ["import", input.to_str().unwrap(), "--out", "book"]);
+    let work = dir.join("book/work");
+    let project: Project = read(work.join("project.json"));
+    let id = project.pages[0].page_id.as_str();
+    ok(dir, ["masks", "build", "--project", "book", "--page", id]);
+    let args = [
+        "masks",
+        "revise",
+        "--project",
+        "book",
+        "--page",
+        id,
+        "--override",
+        "edit.json",
+    ];
+    let put = |value: &Value| {
+        fs::write(dir.join("edit.json"), serde_json::to_vec(value).unwrap()).unwrap()
+    };
+    let valid = json!({"width":8,"height":8,"p":vec![0u8;64],"u":vec![0u8;64],
+        "e":vec![255u8;64],"a":vec![255u8;64],"r":vec![1u16;64]});
+    put(&valid);
+    ok(dir, args);
+    let snapshot = || {
+        fs::read_dir(work.join("masks"))
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (path.clone(), fs::read(path).unwrap())
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = snapshot();
+    for key in ["reviewed_uncertanty", "reviewed_artwrok"] {
+        let mut invalid = valid.clone();
+        invalid[key] = json!({});
+        put(&invalid);
+        let output = run(dir, args);
+        assert!(!output.status.success(), "accepted unknown field {key}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains(key));
+        assert_eq!(snapshot(), before);
+    }
+}
+
+#[test]
 fn restores_only_verified_illustration_from_a_current_uncertainty_mask() {
     let (temp, input) = chapter().unwrap();
     let dir = temp.path();

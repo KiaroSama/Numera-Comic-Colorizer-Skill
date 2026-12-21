@@ -65,25 +65,19 @@ fn legacy_box_matches(actual: [f32; 4], saved: [f32; 4]) -> bool {
         .all(|(actual, saved)| (actual - saved).abs() <= 1e-3)
 }
 
-pub(crate) fn resolve_verified_transform(
-    root: &WorkRoot,
+fn check_legacy_transform(
+    doc: &Document,
+    ids: &[lopdf::ObjectId],
+    digest: &Sha256Digest,
     page: &Page,
-) -> ColorizerResult<Option<PdfTransform>> {
-    let Some(transform) = &page.pdf_transform else {
-        return Ok(None);
-    };
-    if transform.geometry_version >= PDF_GEOMETRY_VERSION {
-        return Ok(Some(transform.clone()));
-    }
-
-    let bytes = read_legacy_original(root, page)?;
-    if Sha256Digest::from_bytes(&bytes) != page.original_sha256 {
+    transform: &PdfTransform,
+) -> ColorizerResult<()> {
+    if digest != &page.original_sha256 {
         return Err(ColorizerError::DigestMismatch(
             page.original_relpath.to_string(),
         ));
     }
-    let doc = inspect(&bytes).map_err(|error| legacy_original_error(page, error))?;
-    let id = doc.page_iter().nth(page.source_order).ok_or_else(|| {
+    let id = ids.get(page.source_order).copied().ok_or_else(|| {
         invalid(format!(
             "legacy PDF geometry mismatch for {}: the page is absent from the retained original PDF; reimport the source PDF",
             page.page_id
@@ -92,7 +86,7 @@ pub(crate) fn resolve_verified_transform(
     let original_page = doc
         .get_dictionary(id)
         .map_err(|error| legacy_original_error(page, error))?;
-    let original = read_transform(&doc, original_page, transform.dpi)
+    let original = read_transform(doc, original_page, transform.dpi)
         .map_err(|error| legacy_original_error(page, error))?;
     let crop_matches = match (original.crop_box, transform.crop_box) {
         (None, None) => true,
@@ -114,22 +108,68 @@ pub(crate) fn resolve_verified_transform(
             page.page_id
         )));
     }
-    Ok(Some(transform.clone()))
+    Ok(())
 }
 
-pub(crate) fn export_transform(root: &WorkRoot, page: &Page) -> ColorizerResult<PdfTransform> {
+#[cfg(test)]
+thread_local! {
+    pub(crate) static LEGACY_PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn export_transforms(
+    root: &WorkRoot,
+    project: &Project,
+) -> ColorizerResult<Vec<PdfTransform>> {
     // Standalone images use 72 DPI (one PDF point per pixel).
-    Ok(
-        resolve_verified_transform(root, page)?.unwrap_or(PdfTransform {
-            geometry_version: PDF_GEOMETRY_VERSION,
-            dpi: 72.0,
-            media_box: [0.0, 0.0, page.width as f32, page.height as f32],
-            crop_box: None,
-            rotation_deg: 0,
-            scale_x: 1.0,
-            scale_y: 1.0,
-        }),
-    )
+    let mut legacy = std::collections::BTreeMap::<_, Vec<_>>::new();
+    let transforms = project
+        .pages
+        .iter()
+        .map(|page| {
+            if let Some(transform) = &page.pdf_transform {
+                if transform.geometry_version < PDF_GEOMETRY_VERSION {
+                    legacy
+                        .entry(&page.original_relpath)
+                        .or_default()
+                        .push((page, transform));
+                }
+                transform.clone()
+            } else {
+                PdfTransform {
+                    geometry_version: PDF_GEOMETRY_VERSION,
+                    dpi: 72.0,
+                    media_box: [0.0, 0.0, page.width as f32, page.height as f32],
+                    crop_box: None,
+                    rotation_deg: 0,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                }
+            }
+        })
+        .collect();
+    // Parse each retained original once and release it before processing the next one.
+    for pages in legacy.values() {
+        let first = pages[0].0;
+        let bytes = read_legacy_original(root, first)?;
+        let digest = Sha256Digest::from_bytes(&bytes);
+        if digest != first.original_sha256 {
+            return Err(ColorizerError::DigestMismatch(
+                first.original_relpath.to_string(),
+            ));
+        }
+        let doc = inspect(&bytes).map_err(|e| legacy_original_error(first, e))?;
+        #[cfg(test)]
+        LEGACY_PARSE_COUNT.with(|count| count.set(count.get() + 1));
+        let ids = doc
+            .page_iter()
+            .take(crate::archive::MAX_PAGES + 1)
+            .collect::<Vec<_>>();
+        check_count(ids.len())?;
+        for &(page, transform) in pages {
+            check_legacy_transform(&doc, &ids, &digest, page, transform)?;
+        }
+    }
+    Ok(transforms)
 }
 
 pub(crate) fn inspect(bytes: &[u8]) -> ColorizerResult<Document> {
@@ -278,18 +318,21 @@ pub(crate) fn rasterize(
         .collect::<ColorizerResult<Vec<_>>>()?;
     for object in doc.objects.values() {
         if let Ok(stream) = object.as_stream()
-            && stream
-                .dict
-                .get(b"Subtype")
-                .and_then(lopdf::Object::as_name)
-                .ok()
-                == Some(b"Image")
+            && stream.dict.has(b"Subtype")
         {
+            let subtype = stream
+                .dict
+                .get_deref(b"Subtype", &doc)
+                .and_then(Object::as_name)
+                .map_err(|_| invalid("PDF stream has invalid subtype"))?;
+            if subtype != b"Image" {
+                continue;
+            }
             let number = |k: &[u8]| -> ColorizerResult<u32> {
                 u32::try_from(
                     stream
                         .dict
-                        .get(k)
+                        .get_deref(k, &doc)
                         .and_then(lopdf::Object::as_i64)
                         .map_err(|_| invalid("PDF image has invalid dimensions"))?,
                 )

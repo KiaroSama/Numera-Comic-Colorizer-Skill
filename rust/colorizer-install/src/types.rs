@@ -178,6 +178,7 @@ pub struct InstallPlan {
     pub(crate) assets: Vec<OwnedFileRecord>,
     pub(crate) allow_overwrite_modified: bool,
     pub(crate) previous_manifest_sha256: Option<String>,
+    pub(crate) missing_owned: std::collections::BTreeSet<String>,
 }
 
 impl InstallPlan {

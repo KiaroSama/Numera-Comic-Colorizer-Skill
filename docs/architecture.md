@@ -63,6 +63,8 @@ The source reader and host exchange share still-image checks in `colorizer-visio
 
 ## Work admission and recovery
 
+New project IDs bind the ordered original and canonical page digests and the page count. Opening an older project preserves its ID. For CBZ and CBR, the manifest verifies extracted originals. Keeping the source archive does not independently authenticate every container byte or sidecar.
+
 The importer and recovery checks allow 128 MiB per original image and 512 MiB per chapter PDF. Canonical PNGs and reference crops can reach 512 MiB because re-encoding 16-bit samples can expand the file. Native mask planes and rendered PNGs use a 256 MiB limit. The verifier checks file size before hashing and caps the stream in case the file grows. Each review comparison must also match the length and hash of the image rebuilt from the approved inputs.
 
 For a fresh host submission, `status`, `resume` and `jobs begin-attempt` apply the same checks to the saved request. A locked workspace needs the current palette, style and scene even if a request has no reference attachments. When a page has masks, both spatial and palette-only jobs check every plane, label count, coverage figure and region bound against the manifest and the two region files. Chapter requests must cover the full source grid before submission, composition and publication. A declared output scale or padding can still change the output size. Each resolved row needs its reviewed RGB. Only spatial jobs send targets. Admission recomputes the prompt and region mappings before spending an attempt. Restore a missing input before retrying. An already submitted attempt keeps its identity throughout reconciliation. A late reply cannot reopen a reviewed page.
@@ -72,6 +74,8 @@ An unchanged colored page has no color layer or rendered revision. After `qa ver
 The coordinator issues `parallel/plan.json` and `batch-generation.json` in one transaction. Restoring a previous `parallel/` directory cannot revive old receipts. Merge reconstructs the partition in source order, checks live dependencies, then compares each receipt with its assignment, including any worker ID specified at issue time. A failure leaves `parallel/merged.json` unchanged.
 
 ## Artifact transactions
+
+The coordinator can accept specific worker output with `compose --adopt handoff.json`. The recorded plan, accepted merge, current project, authorized worker, page and rendered file digest must agree. A mismatch rolls back the composition. The saved render evidence records the contributor alongside the digest and revision. The independent reviewer must be a different person or agent. An assignment without adoption leaves review eligibility unchanged.
 
 The CLI writes each new batch plan, merge result and generation record to a unique temporary file in the destination directory. It flushes the file before replacing the destination. A retry can proceed even if the operating system reuses a process ID and an old temporary file still exists.
 

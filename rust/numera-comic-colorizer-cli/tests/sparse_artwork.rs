@@ -10,7 +10,7 @@ use std::fs;
 use support::{chapter, ok, read, run};
 
 #[test]
-fn sparse_subjects_require_reviewed_source_bound_coverage() {
+fn reg_coverage_floor_sparse_subjects_require_reviewed_source_bound_coverage() {
     let (temp, input) = chapter().unwrap();
     let f = flow::Flow {
         work: temp.path().join("Story 色/work"),
@@ -159,6 +159,30 @@ fn sparse_subjects_require_reviewed_source_bound_coverage() {
             .unwrap()
             .is_empty()
     );
+    let region_path = work.join(format!("masks/{id}.regions.json"));
+    let original: Value = read(&region_path);
+    for missing in [true, false] {
+        let mut evidence = original.clone();
+        if missing {
+            evidence.as_object_mut().unwrap().remove("findings");
+        } else {
+            evidence["findings"] = json!([]);
+        }
+        fs::write(&region_path, serde_json::to_vec(&evidence).unwrap()).unwrap();
+        f.compose();
+        let qa = f.ok(["qa", "check", "--project", book, "--page", id]);
+        assert_eq!(qa[0]["passed"], false, "{qa}");
+        assert!(
+            qa[0]["hard_gate_failures"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| finding["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("Editable coverage is below policy"))),
+            "{qa}"
+        );
+    }
 }
 
 fn verify_label_only_derivation(f: &flow::Flow, scoped: &MaskSet, e: &[u8]) {

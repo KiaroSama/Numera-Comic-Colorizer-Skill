@@ -71,6 +71,62 @@ fn imports_real_rar5_cbr_byte_for_byte() {
 }
 
 #[test]
+fn reg_container_custody_retained_archives_and_page_originals_have_distinct_checks() {
+    use colorizer_ir::load_project;
+    let temp = tempfile::tempdir().unwrap();
+    for format in ["cbr", "cbz"] {
+        let archive = temp.path().join(format!("chapter.{format}"));
+        let cover = encode_png([40, 80, 170]);
+        let info = b"<ComicInfo><Title>Test</Title></ComicInfo>";
+        let input = if format == "cbr" {
+            fs::write(
+                &archive,
+                build_rar4(&[("01-cover.png", &cover), ("ComicInfo.xml", info)]),
+            )
+            .unwrap();
+            InputSpec::Cbr(archive.clone())
+        } else {
+            use std::io::Write;
+            let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, bytes) in [
+                ("01-cover.png", cover.as_slice()),
+                ("ComicInfo.xml", info.as_slice()),
+            ] {
+                zip.start_file(name, options).unwrap();
+                zip.write_all(bytes).unwrap();
+            }
+            zip.finish().unwrap();
+            InputSpec::Cbz(archive.clone())
+        };
+        let root = WorkRoot::create(temp.path().join(format)).unwrap();
+        let project = import_project(&input, &ImportOptions::default(), &root).unwrap();
+        let container = root.path().join(format!("originals/book.{format}"));
+        let original_archive = fs::read(&archive).unwrap();
+        assert_eq!(fs::read(&container).unwrap(), original_archive);
+        assert_eq!(
+            project
+                .source_spec
+                .chapter_metadata
+                .as_ref()
+                .unwrap()
+                .title
+                .as_deref(),
+            Some("Test")
+        );
+        fs::write(&container, b"disposable modified container").unwrap();
+        assert_eq!(load_project(&root).unwrap(), project);
+        fs::write(&container, original_archive).unwrap();
+        let page = root.resolve(&project.pages[0].original_relpath).unwrap();
+        fs::write(&page, b"changed page").unwrap();
+        assert!(matches!(
+            load_project(&root),
+            Err(ColorizerError::DigestMismatch(_))
+        ));
+    }
+}
+
+#[test]
 fn imports_real_rar4_cbr_byte_for_byte() {
     let tmp = tempfile::tempdir().unwrap();
     let cover = encode_png([40, 80, 170]);

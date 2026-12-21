@@ -266,6 +266,81 @@ fn changed_original_bytes_refuse_load_and_commit() {
 }
 
 #[test]
+fn reg_journal_geometry_rejects_changed_source_fields() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = WorkRoot::create(tmp.path()).unwrap();
+    let original = RelativeWorkPath::new("originals/book.pdf").unwrap();
+    fs::write(root.resolve(&original).unwrap(), b"original").unwrap();
+    let mut doc = project();
+    doc.source_spec.kind = SourceKind::Pdf;
+    doc.source_spec.page_count = 1;
+    doc.pages.push(Page {
+        page_id: PageId::new("p1").unwrap(),
+        source_order: 0,
+        display_name: "one.png".into(),
+        original_relpath: original,
+        original_sha256: Sha256Digest::from_bytes(b"original"),
+        canonical_relpath: RelativeWorkPath::new("source/p1.png").unwrap(),
+        canonical_sha256: Sha256Digest::from_bytes(b"raster"),
+        width: 2,
+        height: 2,
+        bit_depth: 8,
+        has_alpha: false,
+        exif_orientation: None,
+        icc_policy: "srgb".into(),
+        pdf_transform: Some(PdfTransform {
+            geometry_version: PDF_GEOMETRY_VERSION,
+            dpi: 72.0,
+            media_box: [0.0, 0.0, 2.0, 2.0],
+            crop_box: None,
+            rotation_deg: 0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+        }),
+        is_spread: false,
+        classification: PageClassification::Monochrome,
+        color_pixel_ratio: 0.,
+        mask_rev: None,
+        layer_rev: None,
+        rendered_rev: None,
+        review_rev: None,
+    });
+    let stored = commit_project(&root, &doc).unwrap();
+    for modify in [
+        |p: &mut Page| p.width = 3,
+        |p: &mut Page| p.height = 3,
+        |p: &mut Page| p.bit_depth = 16,
+        |p: &mut Page| p.has_alpha = true,
+        |p: &mut Page| p.exif_orientation = Some(1),
+        |p: &mut Page| p.pdf_transform.as_mut().unwrap().rotation_deg = 90,
+    ] {
+        let mut next = stored.clone();
+        modify(&mut next.pages[0]);
+        next.validate().unwrap();
+        assert!(commit_project(&root, &next).is_err());
+        assert_eq!(load_project(&root).unwrap(), stored);
+    }
+    let manifest = root.path().join("project.json");
+    let current = fs::read(&manifest).unwrap();
+    let mut invalid = stored.clone();
+    invalid.revision += 1;
+    invalid.pages[0].has_alpha = true;
+    let next_bytes = serde_json::to_vec(&invalid).unwrap();
+    let intent = serde_json::json!({"previous_sha256": Sha256Digest::from_bytes(&current), "next_sha256": Sha256Digest::from_bytes(&next_bytes), "next": invalid});
+    let path = root.path().join("project.intent.json");
+    fs::write(&path, serde_json::to_vec(&intent).unwrap()).unwrap();
+    assert!(load_project(&root).is_err());
+    assert_eq!(fs::read(&manifest).unwrap(), current);
+    fs::remove_file(path).unwrap();
+    let mut next = stored.clone();
+    next.pages[0].mask_rev = Some(1);
+    assert_eq!(
+        commit_project(&root, &next).unwrap().pages[0].mask_rev,
+        Some(1)
+    );
+}
+
+#[test]
 fn four_levels_redact_payloads_in_both_formats_and_rotate() {
     let tmp = tempfile::tempdir().unwrap();
     let root = WorkRoot::create(tmp.path()).unwrap();

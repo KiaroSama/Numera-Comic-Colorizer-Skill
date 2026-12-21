@@ -1,6 +1,94 @@
 //! Check page-level selection without mutating the job ledger.
 use super::*;
 
+#[test]
+fn reg_explicit_choice_ignores_oversized_peer() {
+    let f = unbound();
+    let first = prepare(&f).remove(0);
+    submit_original(&f, &first);
+    let mut caps: Value = read(f.temp.path().join("caps.json"));
+    caps["native_mask"] = json!("unsupported");
+    write(f.temp.path().join("caps.json"), &caps);
+    let second = prepare(&f).remove(0);
+    assert_ne!(first.render_job_id, second.render_job_id);
+    let response = begin(&f, &second);
+    assert!(response.status.success());
+    let attempt: colorizer_ir::RenderAttempt = serde_json::from_slice(&response.stdout).unwrap();
+    let relative = "candidates/other-review.png";
+    let file = f.work.join(relative);
+    image::RgbaImage::from_pixel(
+        second.source_dims[0],
+        second.source_dims[1],
+        image::Rgba([251, 255, 255, 255]),
+    )
+    .save(&file)
+    .unwrap();
+    write(
+        f.temp.path().join("accepted.json"),
+        &json!({
+            "schema_version":1, "render_job_id":second.render_job_id, "attempt_id":attempt.attempt_id,
+            "outcome":"succeeded", "artifacts":[{"role":second.expected_role, "relpath":relative,
+                "is_original":true, "sha256":Sha256Digest::from_file(&file).unwrap()}]
+        }),
+    );
+    assert_eq!(
+        f.ok([
+            "jobs",
+            "ingest",
+            "--project",
+            f.project_arg(),
+            "--result",
+            "accepted.json"
+        ])["kind"],
+        "candidate_ready"
+    );
+    let choose = |id: &str| {
+        run(
+            f.temp.path(),
+            [
+                "compose",
+                "--project",
+                f.project_arg(),
+                "--mode",
+                "smooth-field",
+                "--device",
+                "cpu",
+                "--budget-mib",
+                "4",
+                "--job",
+                id,
+            ],
+        )
+    };
+    for (large, small) in [(&first, &second), (&second, &first)] {
+        let candidate: colorizer_ir::ValidatedCandidate = read(
+            f.work
+                .join(format!("jobs/{}.candidate.json", large.render_job_id)),
+        );
+        let path = f.work.join(candidate.artifact.relpath.as_str());
+        let original = fs::read(&path).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(4 << 20)
+            .unwrap();
+        let output = choose(&small.render_job_id);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let proof: Value = read(
+            f.work
+                .join(format!("rendered/{}.evidence.json", small.page_id)),
+        );
+        assert_eq!(proof["source_render_job_id"], small.render_job_id);
+        assert!(!choose(&large.render_job_id).status.success());
+        fs::write(path, original).unwrap();
+    }
+}
+
 fn assert_rejection(output: Output, code: &str, reason: &str) {
     assert!(!output.status.success());
     let error: Value = serde_json::from_slice(&output.stdout).unwrap();

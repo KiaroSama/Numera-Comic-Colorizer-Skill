@@ -55,26 +55,84 @@ pub(super) fn page_buffer_limit(
     ] {
         available = remaining(available, metadata_charge(&path(root, name)?)?, "metadata")?;
     }
-    for directory in [Some("masks"), smooth.then_some("jobs")]
-        .into_iter()
-        .flatten()
-    {
-        let entries = match fs::read_dir(path(root, directory)?) {
+    if smooth {
+        let entries = match fs::read_dir(path(root, "jobs")?) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(available),
             Err(error) => return Err(error.into()),
         };
         for entry in entries {
             let entry = entry?;
-            if directory == "jobs" {
-                available = remaining(available, 1024, "job index")?;
-            }
+            available = remaining(available, 1024, "job index")?;
             if entry.path().extension().is_some_and(|ext| ext == "json") {
-                available = remaining(available, metadata_charge(&entry.path())?, "metadata")?;
+                let name = entry
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| crate::files::invalid("invalid job metadata name"))?;
+                available = remaining(
+                    available,
+                    metadata_charge(&path(root, format!("jobs/{name}"))?)?,
+                    "metadata",
+                )?;
             }
         }
     }
     Ok(available)
+}
+
+pub(super) fn active_mask_limit(
+    root: &WorkRoot,
+    page: &Page,
+    available: u64,
+) -> ColorizerResult<u64> {
+    let id = &page.page_id;
+    [
+        format!("masks/{id}.json"),
+        format!("masks/{id}.regions.json"),
+    ]
+    .into_iter()
+    .try_fold(available, |limit, name| {
+        remaining(
+            limit,
+            metadata_charge(&path(root, name)?)?,
+            "active mask metadata",
+        )
+    })
+}
+
+pub(super) fn reserve_project_rows(available: u64, pages: usize) -> ColorizerResult<u64> {
+    // Transaction snapshots, page-level proof records, and response entries live together.
+    remaining(
+        available,
+        mul(pages as u64, 4096, "project rows")?,
+        "project rows",
+    )
+}
+
+pub(super) fn reserve_dependencies(
+    available: u64,
+    deps: &[colorizer_ir::PaletteDependency],
+) -> ColorizerResult<u64> {
+    let mut bytes = mul(
+        deps.len() as u64,
+        2 * size_of::<colorizer_ir::PaletteDependency>() as u64,
+        "palette dependencies",
+    )?;
+    for dependency in deps {
+        for len in [
+            dependency.page_id.as_str().len(),
+            dependency.region_id.as_str().len(),
+            dependency.character_id.capacity(),
+            dependency.state_id.capacity(),
+        ] {
+            bytes = add(
+                bytes,
+                mul(len as u64, 2, "palette dependencies")?,
+                "palette dependencies",
+            )?;
+        }
+    }
+    remaining(available, bytes, "palette dependencies")
 }
 
 #[derive(Clone, Copy)]

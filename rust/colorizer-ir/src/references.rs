@@ -2,7 +2,7 @@ use crate::{
     ColorizerError, ColorizerResult, RelativeWorkPath, SCHEMA_VERSION, Sha256Digest, WorkRoot,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -133,10 +133,13 @@ pub fn ingest_references(
     crate::document::check_schema(bank.schema_version)?;
     crate::document::check_schema(submission.schema_version)?;
     let mut ids = BTreeMap::new();
-    let mut hashes = BTreeSet::new();
+    let mut hashes = BTreeMap::new();
     for record in &bank.records {
         if ids.insert(record.ref_id.clone(), record.clone()).is_some()
-            || record.character_id.is_none() && !hashes.insert(record.sha256.clone())
+            || record.character_id.is_none()
+                && hashes
+                    .insert(record.sha256.clone(), record.clone())
+                    .is_some()
         {
             return Err(ColorizerError::DuplicateKey(
                 "reference bank ID or digest".into(),
@@ -146,6 +149,17 @@ pub fn ingest_references(
     let mut added = Vec::new();
     for record in &submission.records {
         crate::digest::validate_id(&record.ref_id)?;
+        if !record.retrieved_utc.ends_with('Z')
+            || time::OffsetDateTime::parse(
+                &record.retrieved_utc,
+                &time::format_description::well_known::Rfc3339,
+            )
+            .is_err()
+        {
+            return Err(ColorizerError::Validation(
+                "reference retrieval time must be an RFC 3339 UTC timestamp ending in Z".into(),
+            ));
+        }
         for id in record
             .character_id
             .iter()
@@ -197,9 +211,23 @@ pub fn ingest_references(
             continue;
         }
         ids.insert(record.ref_id.clone(), record.clone());
-        if record.character_id.is_some() || hashes.insert(record.sha256.clone()) {
-            added.push(record.clone());
+        if record.character_id.is_none() {
+            if let Some(prior) = hashes.get(&record.sha256) {
+                let mut duplicate = record.clone();
+                duplicate.ref_id.clone_from(&prior.ref_id);
+                duplicate.local_relpath.clone_from(&prior.local_relpath);
+                duplicate.retrieved_utc.clone_from(&prior.retrieved_utc);
+                if &duplicate != prior {
+                    return Err(ColorizerError::Conflict(format!(
+                        "reference {} has conflicting provenance for existing reference {}",
+                        record.ref_id, prior.ref_id
+                    )));
+                }
+                continue;
+            }
+            hashes.insert(record.sha256.clone(), record.clone());
         }
+        added.push(record.clone());
     }
     added.sort_by(|a, b| (a.priority, &a.ref_id).cmp(&(b.priority, &b.ref_id)));
     bank.records.extend(added.iter().cloned());

@@ -195,7 +195,7 @@ pub(crate) fn references(action: References) -> ColorizerResult<Value> {
                 }
             }
             with_artifact_transaction(&root, &lock, &paths, || {
-                let (submission, briefs) = discover(&root, pages)?;
+                let (submission, briefs) = discover(&root, &p, pages)?;
                 store_references(&root, &mut bank, submission, None, briefs)
             })
         }
@@ -204,6 +204,7 @@ pub(crate) fn references(action: References) -> ColorizerResult<Value> {
 
 fn discover(
     root: &WorkRoot,
+    project: &Project,
     pages: Vec<(&Page, String, RelativeWorkPath)>,
 ) -> ColorizerResult<(ReferenceSubmission, Vec<SearchBrief>)> {
     let mut briefs = Vec::new();
@@ -244,7 +245,7 @@ fn discover(
             status: ReviewStatus::Approved,
         });
     }
-    if let Some(palette) = optional::<ColorBible>(&path(root, "color-bible.json")?)? {
+    if let Some(palette) = crate::cmd_palette::discovery_draft(root, project)? {
         let unresolved: Vec<_> = palette
             .characters
             .into_iter()

@@ -1,5 +1,9 @@
 # Recovery and resume
 
+Run `storage-report --project <book>` to inventory file lengths under `work/` without changing the chapter. The unique total excludes duplicate hard links and can be unknown. External deliveries are outside this inventory. Never use a size estimate as permission to discard originals or receipts.
+
+Run `estimate --project <book> --mode region-flat --budget-mib 512` for a page-by-page managed buffer estimate. Use `--mode smooth-field` for host proposals. This command spends no attempts. Treat an unknown stage or unverified device as requiring a check before composition.
+
 Run `status --project <path>` and `resume --project <path>` on the existing project. Read the journal and `work/logs/` to locate the last committed step. Preserve original files, accepted pages, and passing receipts whose evidence has not changed. Resume only missing or invalidated work.
 
 An older PDF project needs its retained original to verify page size and cropping. A directory at that path cannot stand in for the file. Restore the exact original from your backup and rerun package verification. If the original is lost or the saved crop differs, reimport the source into a new project and review the affected pages again.

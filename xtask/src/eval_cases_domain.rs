@@ -4,13 +4,16 @@ use image::{DynamicImage, Rgb, RgbImage};
 use std::{collections::BTreeMap, fs};
 
 mod batch;
+mod palette_scope;
+#[path = "eval_cases_domain/recovery.rs"]
+mod recovery_fixture;
 
 pub(super) fn run(case: u32) -> Option<Result<String>> {
     Some(match case {
         3..=6 | 8 => palette(case),
         10..=12 => protection(case),
-        28 => recovery(),
         29 => batch::exercise(),
+        37 => palette_scope::exercise(),
         38 => coverage(),
         _ => return None,
     })
@@ -178,23 +181,45 @@ fn palette(case: u32) -> Result<String> {
 }
 
 fn protection(case: u32) -> Result<String> {
-    let mut image = RgbImage::from_pixel(120, 90, Rgb([222; 3]));
+    let mut evidence = protection_shape(case, false)?;
+    if case == 10 || case == 11 {
+        evidence.push(' ');
+        evidence.push_str(&protection_shape(case, true)?);
+    }
+    Ok(evidence)
+}
+
+fn protection_shape(case: u32, alternative: bool) -> Result<String> {
+    use colorcore_rs::{
+        BitDepth, CanonicalImage, ComposeOptions, CpuComputeKernel, MaskBuffers, RegionColor,
+        RegionColorPlan, build_region_flat_field, compose_page,
+    };
+    let mut image = RgbImage::from_pixel(
+        120,
+        90,
+        Rgb([if case == 10 && alternative { 48 } else { 222 }; 3]),
+    );
     match case {
         10 => {
+            let (outline, fill) = if alternative { (235, 20) } else { (25, 255) };
             for y in 17..39 {
                 for x in 20..54 {
                     let edge = x == 20 || x == 53 || y == 17 || y == 38;
-                    image.put_pixel(x, y, Rgb(if edge { [25; 3] } else { [255; 3] }));
+                    image.put_pixel(x, y, Rgb([if edge { outline } else { fill }; 3]));
                 }
             }
             for (x, y) in [(35, 39), (35, 40), (36, 40), (36, 41)] {
-                image.put_pixel(x, y, Rgb([25; 3]));
+                image.put_pixel(x, y, Rgb([outline; 3]));
             }
         }
         11 => {
             for y in [48, 54, 60] {
                 for x in 69..74 {
-                    image.put_pixel(x, y, Rgb([28; 3]));
+                    if alternative {
+                        image.put_pixel(y + 21, x - 21, Rgb([28; 3]));
+                    } else {
+                        image.put_pixel(x, y, Rgb([28; 3]));
+                    }
                 }
             }
         }
@@ -204,9 +229,16 @@ fn protection(case: u32) -> Result<String> {
             }
         }
     }
+    let source = CanonicalImage::new(
+        120,
+        90,
+        BitDepth::Rgba8,
+        DynamicImage::ImageRgb8(image.clone()).to_rgba8().into_raw(),
+    )?;
     let detected = colorizer_vision::detect_protection(&DynamicImage::ImageRgb8(image), 2)?;
     let (x, y) = match case {
         10 => (36, 27),
+        11 if alternative => (75, 48),
         11 => (69, 54),
         _ => (100, 75),
     };
@@ -219,10 +251,94 @@ fn protection(case: u32) -> Result<String> {
             11 => "Synthetic stacked marks are protected without coloring adjacent art.",
             _ => "A synthetic panel border is protected without excluding adjacent artwork.",
         },
+    )?;
+    let protected = detected.protected;
+    let editable: Vec<_> = protected
+        .iter()
+        .zip(&detected.uncertain)
+        .map(|(&p, &u)| if p == 0 && u == 0 { 255 } else { 0 })
+        .collect();
+    let masks = MaskBuffers {
+        width: 120,
+        height: 90,
+        p: protected,
+        e: editable.clone(),
+        u: detected.uncertain,
+        a: editable.clone(),
+        r: editable.iter().map(|&v| u16::from(v != 0)).collect(),
+    };
+    let mut plan = RegionColorPlan::default();
+    plan.regions
+        .insert(1, RegionColor::from_srgb([200, 140, 100]));
+    let field = build_region_flat_field(&masks, &plan)?;
+    let actual = compose_page(
+        &source,
+        &masks,
+        &field,
+        &ComposeOptions::default(),
+        &CpuComputeKernel,
+    )?
+    .image;
+    let annotated = match case {
+        10 => [(36, 27), (36, 42)],
+        11 if alternative => [(75, 48), (75, 49)],
+        11 => [(69, 54), (70, 54)],
+        _ => [(100, 75), (101, 75)],
+    }
+    .map(|(x, y)| y * 120 + x);
+    let artwork = 33 * 120 + 103;
+    let oracle = |masks: &MaskBuffers, actual: &CanonicalImage| {
+        annotated.iter().all(|&i| masks.protected(i))
+            && !masks.protected(artwork)
+            && actual.pixel_bytes(artwork) != source.pixel_bytes(artwork)
+            && (0..120 * 90)
+                .all(|i| !masks.protected(i) || actual.pixel_bytes(i) == source.pixel_bytes(i))
+    };
+    let mut missing = masks.clone();
+    missing.p[annotated[0]] = 0;
+    missing.u[annotated[0]] = 0;
+    missing.e[annotated[0]] = 255;
+    missing.a[annotated[0]] = 255;
+    missing.r[annotated[0]] = 1;
+    let mut overbroad = masks.clone();
+    overbroad.p.fill(255);
+    let mut changed = actual.bytes().to_vec();
+    changed[annotated[0] * 4] ^= 1;
+    let changed = CanonicalImage::new(120, 90, BitDepth::Rgba8, changed)?;
+    check(
+        oracle(&masks, &actual)
+            && !oracle(&missing, &actual)
+            && !oracle(&overbroad, &actual)
+            && !oracle(&masks, &changed),
+        match case {
+            10 if alternative => {
+                "Annotated synthetic dark balloon samples and all detected protection retain exact RGBA after composition; adjacent art changes."
+            }
+            10 => {
+                "Annotated synthetic light balloon samples and all detected protection retain exact RGBA after composition; adjacent art changes."
+            }
+            11 if alternative => {
+                "Annotated synthetic horizontal marks and all detected protection retain exact RGBA after composition; adjacent art changes."
+            }
+            11 => {
+                "Annotated synthetic vertical marks and all detected protection retain exact RGBA after composition; adjacent art changes."
+            }
+            _ => {
+                "Annotated synthetic panel border and all detected protection retain exact RGBA after composition; adjacent art changes."
+            }
+        },
     )
 }
 
-fn recovery() -> Result<String> {
+#[cfg(test)]
+#[test]
+fn reg_accept_protection() {
+    for case in 10..=12 {
+        protection(case).unwrap();
+    }
+}
+
+pub(super) fn recovery() -> Result<String> {
     for promoted in [false, true] {
         let tmp = tempfile::tempdir()?;
         let root = WorkRoot::create(tmp.path())?;
@@ -243,7 +359,16 @@ fn recovery() -> Result<String> {
             "Interrupted project commit recovers before and after promotion.",
         )?;
     }
-    Ok("Project journal recovery verified before and after promotion; other crash boundaries are not exercised by this fixture.".into())
+    recovery_fixture::imports()?;
+    batch::exercise()?;
+    colorizer_install::verify_update_recovery()?;
+    Ok("Project journal, import before and after publication, merge refused and repeated publication, update before and after commit marker verified.".into())
+}
+
+#[cfg(test)]
+#[test]
+fn reg_accept_recovery() {
+    recovery().unwrap();
 }
 
 fn coverage() -> Result<String> {

@@ -253,6 +253,53 @@ fn pdf_user_units_count_toward_the_raster_budget() {
 }
 
 #[test]
+fn reg_legacy_pdf_parse_uses_one_document_per_pass_and_no_current_parses() {
+    use crate::pdf::{LEGACY_PARSE_COUNT, export_transforms};
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("source.pdf");
+    source_pdf(&input, &[1.0, 1.0, 1.0], true, 90);
+    let mut pdf = lopdf::Document::load(&input).unwrap();
+    let second = pdf.page_iter().nth(1).unwrap();
+    pdf.get_dictionary_mut(second).unwrap().set("Rotate", 180);
+    pdf.get_dictionary_mut(second)
+        .unwrap()
+        .set("CropBox", vec![12.into(), 36.into(), 72.into(), 144.into()]);
+    pdf.save(&input).unwrap();
+    let root = WorkRoot::create(temp.path().join("work")).unwrap();
+    let mut project =
+        import_project(&InputSpec::Pdf(input), &ImportOptions::default(), &root).unwrap();
+    LEGACY_PARSE_COUNT.with(|count| count.set(0));
+    let current = export_transforms(&root, &project).unwrap();
+    LEGACY_PARSE_COUNT.with(|count| assert_eq!(count.get(), 0));
+    for page in &mut project.pages {
+        page.pdf_transform.as_mut().unwrap().geometry_version = 2;
+    }
+    let legacy = export_transforms(&root, &project).unwrap();
+    LEGACY_PARSE_COUNT.with(|count| assert_eq!(count.get(), 1));
+    for (mut expected, actual) in current.into_iter().zip(&legacy) {
+        expected.geometry_version = 2;
+        assert_eq!(&expected, actual);
+    }
+    assert_eq!(export_transforms(&root, &project).unwrap(), legacy);
+    LEGACY_PARSE_COUNT.with(|count| assert_eq!(count.get(), 2));
+    let last = project
+        .pages
+        .last_mut()
+        .unwrap()
+        .pdf_transform
+        .as_mut()
+        .unwrap();
+    last.rotation_deg = 0;
+    assert!(export_transforms(&root, &project).is_err());
+    let file = root.resolve(&project.pages[0].original_relpath).unwrap();
+    fs::write(file, b"changed source").unwrap();
+    assert!(matches!(
+        export_transforms(&root, &project),
+        Err(ColorizerError::DigestMismatch(_))
+    ));
+}
+
+#[test]
 fn legacy_pdf_user_units_cannot_be_exported_or_verified_with_unscaled_geometry() {
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("source.pdf");

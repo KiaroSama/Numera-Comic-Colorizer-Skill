@@ -163,9 +163,37 @@ pub(crate) fn qa(action: Qa) -> ColorizerResult<Value> {
             let lock = root.lock()?;
             let mut p = load_project_unlocked(&root)?;
             let paths = [RelativeWorkPath::new("review/ledger.json")?];
-            with_artifact_transaction(&root, &lock, &paths, || {
+            let submitted = with_artifact_transaction(&root, &lock, &paths, || {
                 if let Some(ledger) = ledger {
-                    record_review_with_lock(&root, &read(&ledger)?, &lock)?;
+                    let ledger: ReviewLedger = read(&ledger)?;
+                    if ledger.entries.iter().any(|entry| {
+                        entry.verdict != ReviewVerdict::Pass || !entry.defects.is_empty()
+                    }) {
+                        colorizer_review::validate_review_submission_with_lock(
+                            &p, &root, &ledger, &lock,
+                        )?;
+                        record_review_with_lock(&root, &ledger, &lock)?;
+                        for page in &mut p.pages {
+                            let passed = ledger
+                                .entries
+                                .iter()
+                                .filter(|entry| entry.page_id == page.page_id)
+                                .all(|entry| {
+                                    entry.verdict == ReviewVerdict::Pass && entry.defects.is_empty()
+                                });
+                            page.review_rev = if passed {
+                                page.review_artifact_revision()
+                            } else {
+                                None
+                            };
+                        }
+                        if p.status == ProjectStatus::Completed {
+                            p.status = ProjectStatus::ReviewRequired;
+                        }
+                        commit_project_with_lock(&root, &p, &lock)?;
+                        return Ok(None);
+                    }
+                    record_review_with_lock(&root, &ledger, &lock)?;
                 }
                 let receipt = review_receipt_with_lock(&p, &root, &lock)?;
                 for page in &mut p.pages {
@@ -180,8 +208,9 @@ pub(crate) fn qa(action: Qa) -> ColorizerResult<Value> {
                         .map(|e| e.artifact_rev);
                 }
                 commit_project_with_lock(&root, &p, &lock)?;
-                value(receipt)
-            })
+                Ok(Some(value(receipt)?))
+            })?;
+            submitted.ok_or_else(|| ColorizerError::Conflict("unresolved review findings".into()))
         }
         Qa::Package {
             project: p,
@@ -268,10 +297,14 @@ pub(crate) fn repair(project_path: &Path) -> ColorizerResult<Value> {
     with_artifact_transaction(&root, &lock, &paths, || {
         let mut plans = Vec::new();
         for page in &p.pages {
-            let Some(report) = colorizer_review::current_repair_report(&p, &root, page, &lock)?
+            let Some(mut report) = colorizer_review::current_repair_report(&p, &root, page, &lock)?
             else {
                 continue;
             };
+            let visual = colorizer_review::current_visual_findings_with_lock(
+                &p, &root, page, &report, &lock,
+            )?;
+            report.measured_findings.extend(visual);
             let file = repair_rounds_file(&page.page_id);
             let prior = optional::<RepairRounds>(&path(&root, &file)?)?;
             let mut rounds = prior.unwrap_or_default();

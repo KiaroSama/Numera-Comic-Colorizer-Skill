@@ -23,6 +23,156 @@ fn assert_unchanged(paths: &[PathBuf], before: &[Vec<u8>]) {
 }
 
 #[test]
+fn reg_flat_input() {
+    let f = Flow::new(2);
+    f.lock_palette(2);
+    f.build_masks(2);
+    f.compose();
+    let project = f.project();
+    let first = &project.pages[0].page_id;
+    let second = &project.pages[1].page_id;
+    let region_path = f.work.join(format!("masks/{second}.regions.json"));
+    let valid: Value = read(&region_path);
+    let paths = [
+        f.work.join("project.json"),
+        f.work.join(format!("layers/{first}.json")),
+        f.work.join(format!("rendered/{first}.png")),
+        f.work.join(format!("rendered/{first}.evidence.json")),
+        f.work.join(format!("rendered/{second}.png")),
+        f.work.join("palette-dependencies.json"),
+    ];
+    let before = snapshots(&paths);
+    let args = ["compose", "--project", f.project_arg(), "--device", "cpu"];
+    let mut missing = valid.clone();
+    missing["regions"].as_array_mut().unwrap().pop();
+    let mut extra = valid.clone();
+    let mut row = extra["regions"][0].clone();
+    row["label"] = json!(60_000);
+    extra["regions"].as_array_mut().unwrap().push(row);
+    let mut shifted = valid.clone();
+    let bounds = shifted["regions"][0]["bounds"].as_array_mut().unwrap();
+    if bounds[2].as_u64().unwrap() > 1 {
+        bounds[2] = json!(bounds[2].as_u64().unwrap() - 1);
+    } else {
+        bounds[0] = json!(bounds[0].as_u64().unwrap() + 1);
+    }
+    for altered in [missing, extra, shifted] {
+        write(&region_path, &altered);
+        let output = run(f.temp.path(), args);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("current label raster"));
+        assert_unchanged(&paths, &before);
+    }
+    let mut optional = valid;
+    optional["regions"][0]["resolved"] = json!(false);
+    optional["regions"][0]["required"] = json!(false);
+    write(&region_path, &optional);
+    f.ok(args);
+}
+
+#[test]
+fn reg_estimate_charges_committed_palette_dependencies() {
+    let f = Flow::new(1);
+    f.lock_palette(1);
+    f.build_masks(1);
+    let project = f.project_arg();
+    let estimate = ["estimate", "--project", project, "--budget-mib", "8"];
+    let baseline = f.ok(estimate);
+    assert_eq!(baseline["pages"][0]["cpu"]["fits"], true);
+    let available = (8 << 20) - baseline["shared_metadata_bytes"].as_u64().unwrap();
+    // Encoded metadata fits at 16 bytes per input byte. The parsed vector needs another two.
+    let dependencies = f.work.join("palette-dependencies.json");
+    write(
+        &dependencies,
+        &json!([{
+            "page_id": f.project().pages[0].page_id, "region_id": "1",
+            "character_id": "a".repeat((available / 17) as usize), "state_id": "default"
+        }]),
+    );
+    let paths = [dependencies, f.work.join("project.json")];
+    let before = snapshots(&paths);
+    for output in [
+        run(f.temp.path(), estimate),
+        run(
+            f.temp.path(),
+            [
+                "compose",
+                "--project",
+                project,
+                "--budget-mib",
+                "8",
+                "--device",
+                "cpu",
+            ],
+        ),
+    ] {
+        assert!(!output.status.success());
+        let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(error["code"], "BUDGET_EXHAUSTED", "{error}");
+        assert!(
+            error.to_string().contains("palette dependencies"),
+            "{error}"
+        );
+        assert_unchanged(&paths, &before);
+    }
+}
+
+#[test]
+fn reg_metadata_budget_and_compose_estimate() {
+    let f = Flow::new(2);
+    f.lock_palette(2);
+    f.build_masks(2);
+    let page = &f.project().pages[0];
+    let history = f.work.join("masks/unused-history.json");
+    fs::File::create(&history)
+        .unwrap()
+        .set_len(1 << 20)
+        .unwrap();
+    let active = f.work.join(format!("masks/{}.regions.json", page.page_id));
+    let paths = [f.work.join("project.json"), active.clone(), history];
+    let before = snapshots(&paths);
+    let estimate = f.ok([
+        "estimate",
+        "--project",
+        f.project_arg(),
+        "--budget-mib",
+        "4",
+    ]);
+    assert_eq!(estimate["estimate_only"], true);
+    assert_eq!(estimate["pages"][0]["cpu"]["fits"], true, "{estimate}");
+    assert_eq!(estimate["pages"][0]["gpu"]["fits"], true, "{estimate}");
+    assert_unchanged(&paths, &before);
+    assert!(
+        fs::read_dir(f.work.join("rendered"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    let args = [
+        "compose",
+        "--project",
+        f.project_arg(),
+        "--device",
+        "cpu",
+        "--budget-mib",
+        "4",
+    ];
+    f.ok(args);
+    let project = fs::read(f.work.join("project.json")).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&active)
+        .unwrap()
+        .set_len(1 << 20)
+        .unwrap();
+    let failure = run(f.temp.path(), args);
+    assert!(!failure.status.success());
+    let error: Value = serde_json::from_slice(&failure.stdout).unwrap();
+    assert_eq!(error["code"], "BUDGET_EXHAUSTED");
+    assert_eq!(fs::read(f.work.join("project.json")).unwrap(), project);
+}
+
+#[test]
 fn composition_admits_encoded_planes_before_decoding_or_publication() {
     let f = Flow::new(1);
     f.lock_palette(1);
@@ -218,6 +368,91 @@ fn failed_review_submission_preserves_the_accepted_ledger() {
         "--out",
         "still-approved.cbz",
     ]);
+}
+
+#[test]
+fn reg_review_fail_commits_only_current_complete_rejections() {
+    let f = Flow::new(2);
+    let p = f.project_arg();
+    f.lock_palette(2);
+    f.build_masks(2);
+    f.compose();
+    f.review();
+    f.ok(["export", "--project", p, "--out", "approved.cbz"]);
+    let paths = [
+        f.work.join("project.json"),
+        f.work.join("review/ledger.json"),
+    ];
+    let before = snapshots(&paths);
+    let mut rejected: Value = read(&paths[1]);
+    let page = f.project().pages[0].page_id.clone();
+    rejected["entries"][0]["verdict"] = json!("fail");
+    rejected["entries"][0]["defects"] = json!([{
+        "code":"WRONG_CHARACTER_STATE","severity":"hard_fail","page_id":page,
+        "message":"Fixture character state was rejected"
+    }]);
+    let submit = |ledger: &Value| {
+        write(f.temp.path().join("rejection.json"), ledger);
+        run(
+            f.temp.path(),
+            [
+                "qa",
+                "verify-review",
+                "--project",
+                p,
+                "--ledger",
+                "rejection.json",
+            ],
+        )
+    };
+    for (field, value) in [
+        (
+            "rendered_sha256",
+            json!(colorizer_ir::Sha256Digest::from_bytes(b"wrong")),
+        ),
+        ("reviewer_role", json!("stage6_final_delivery")),
+        ("recorded_utc", json!("2000-01-01T00:00:00Z")),
+    ] {
+        let mut broken = rejected.clone();
+        broken["entries"][0][field] = value;
+        assert!(!submit(&broken).status.success());
+        assert_unchanged(&paths, &before);
+    }
+    let mut incomplete = rejected.clone();
+    incomplete["entries"].as_array_mut().unwrap().pop();
+    assert!(!submit(&incomplete).status.success());
+    assert_unchanged(&paths, &before);
+    assert!(!submit(&rejected).status.success());
+    let stored: colorizer_ir::ReviewLedger = read(&paths[1]);
+    assert_eq!(stored, serde_json::from_value(rejected).unwrap());
+    let current = f.project();
+    assert_eq!(current.pages[0].review_rev, None);
+    assert!(current.pages[1].review_rev.is_some());
+    let status = f.ok(["status", "--project", p]);
+    assert!(
+        status["recovery"]["unaccepted_pages"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(page))
+    );
+    assert!(
+        !run(
+            f.temp.path(),
+            ["export", "--project", p, "--out", "blocked.cbz"]
+        )
+        .status
+        .success()
+    );
+    assert!(
+        !run(
+            f.temp.path(),
+            ["qa", "package", "--project", p, "--package", "approved.cbz"]
+        )
+        .status
+        .success()
+    );
+    f.review_current_qa();
+    f.ok(["export", "--project", p, "--out", "reapproved.cbz"]);
 }
 
 #[test]

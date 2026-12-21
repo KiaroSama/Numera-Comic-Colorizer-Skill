@@ -18,7 +18,7 @@ use std::fs;
 use support::{chapter, ok, read, run};
 
 #[test]
-fn region_flat_consumes_a_tiny_reviewed_accent_and_rejects_stale_input() {
+fn reg_partial_coverage_region_flat_consumes_a_tiny_reviewed_accent_and_rejects_stale_input() {
     let (temp, input) = chapter().unwrap();
     let mut source = RgbaImage::from_pixel(32, 24, Rgba([160, 160, 160, 255]));
     for x in 0..source.width() {
@@ -289,6 +289,8 @@ fn region_flat_consumes_a_tiny_reviewed_accent_and_rejects_stale_input() {
     for (x, y) in [(0, 0), (1, 0), (2, 0), (width - 1, height - 1)] {
         assert_eq!(rendered.get_pixel(x, y), original.get_pixel(x, y));
     }
+    let qa = f.ok(["qa", "check", "--project", p, "--page", id]);
+    assert_eq!(qa[0]["passed"], true, "{qa}");
 }
 
 fn project_reviewed_fixture_guide(f: &Flow) -> (Value, Value) {

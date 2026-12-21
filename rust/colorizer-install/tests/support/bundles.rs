@@ -27,6 +27,11 @@ fn current_files(f: &Fixture, entries: &[&str]) -> String {
 
 #[test]
 fn missing_catalog_or_shipped_command_cannot_remove_an_installed_asset() {
+    if !super::isolated::isolated_test(
+        "bundles::missing_catalog_or_shipped_command_cannot_remove_an_installed_asset",
+    ) {
+        return;
+    }
     for (format, entry, asset) in [
         (PluginFormat::AgentPlugins, "plugin.json", AGENT_INDEX),
         (PluginFormat::ClaudeCode, CLAUDE, CLAUDE_INDEX),
@@ -47,7 +52,7 @@ fn missing_catalog_or_shipped_command_cannot_remove_an_installed_asset() {
         loader(&f, entry, env!("CARGO_PKG_VERSION"));
         let complete = current_files(&f, &[entry, COLOR, SHEETS, asset]);
         for name in [COLOR, SHEETS, asset] {
-            write(&f.source, name, b"keep");
+            write_document(&f.source, name, b"keep");
         }
         let broken = complete
             .lines()
@@ -75,6 +80,11 @@ fn missing_catalog_or_shipped_command_cannot_remove_an_installed_asset() {
 
 #[test]
 fn published_single_skill_layout_upgrades_but_cannot_replace_the_pair() {
+    if !super::isolated::isolated_test(
+        "bundles::published_single_skill_layout_upgrades_but_cannot_replace_the_pair",
+    ) {
+        return;
+    }
     let f = Fixture::new();
     let plan = |mode| {
         plan_install(
@@ -88,7 +98,7 @@ fn published_single_skill_layout_upgrades_but_cannot_replace_the_pair() {
     };
     let guide = "skills/numera-comic-colorizer/references/recovery.md";
     let legacy = [CLAUDE, COLOR, guide].join("\n");
-    write(&f.source, COLOR, b"[Guide](references/recovery.md)");
+    write_document(&f.source, COLOR, b"[Guide](references/recovery.md)");
     write(&f.source, guide, b"Recovery");
     write(&f.source, LIST, legacy.as_bytes());
     loader(&f, CLAUDE, "1.0.4");
@@ -103,7 +113,7 @@ fn published_single_skill_layout_upgrades_but_cannot_replace_the_pair() {
     apply_install(&install).unwrap();
     assert!(!f.target.join(SHEETS).exists());
     loader(&f, CLAUDE, "1.0.5");
-    write(&f.source, SHEETS, b"Sheets");
+    write_document(&f.source, SHEETS, b"Sheets");
     write(&f.source, CLAUDE_INDEX, b"{}");
     write(
         &f.source,
@@ -118,12 +128,20 @@ fn published_single_skill_layout_upgrades_but_cannot_replace_the_pair() {
     }
     write(&f.source, LIST, legacy.as_bytes());
     assert!(plan(InstallMode::Update).is_err());
-    assert_eq!(fs::read(f.target.join(SHEETS)).unwrap(), b"Sheets");
+    assert_eq!(
+        fs::read(f.target.join(SHEETS)).unwrap(),
+        skill_document(SHEETS, b"Sheets")
+    );
     assert_eq!(fs::read(f.target.join(OWNERSHIP_MANIFEST)).unwrap(), before);
 }
 
 #[test]
 fn versioned_host_manifest_cannot_stand_in_for_a_complete_bundle() {
+    if !super::isolated::isolated_test(
+        "bundles::versioned_host_manifest_cannot_stand_in_for_a_complete_bundle",
+    ) {
+        return;
+    }
     let f = Fixture::new();
     write(&f.source, LIST, CODEX.as_bytes());
     for version in ["1.0.4", "1.0.5", "1.2.2", env!("CARGO_PKG_VERSION")] {
@@ -145,14 +163,19 @@ fn versioned_host_manifest_cannot_stand_in_for_a_complete_bundle() {
 
 #[test]
 fn diagnostics_name_the_referring_skill_and_resolved_relative_guide() {
+    if !super::isolated::isolated_test(
+        "bundles::diagnostics_name_the_referring_skill_and_resolved_relative_guide",
+    ) {
+        return;
+    }
     let f = Fixture::new();
     write(&f.source, LIST, [COLOR, SHEETS].join("\n").as_bytes());
-    write(
+    write_document(
         &f.source,
         COLOR,
         b"[Resume](references/recovery%20plan.md#here)",
     );
-    write(&f.source, SHEETS, b"Sheets");
+    write_document(&f.source, SHEETS, b"Sheets");
     let err = plan_install(
         &f.source,
         &f.target,
@@ -169,6 +192,11 @@ fn diagnostics_name_the_referring_skill_and_resolved_relative_guide() {
 
 #[test]
 fn missing_new_loaders_leave_the_last_installation_in_place() {
+    if !super::isolated::isolated_test(
+        "bundles::missing_new_loaders_leave_the_last_installation_in_place",
+    ) {
+        return;
+    }
     for (format, entry, asset) in [
         (
             PluginFormat::Kiro,
@@ -194,7 +222,7 @@ fn missing_new_loaders_leave_the_last_installation_in_place() {
             rows.push(asset);
         }
         for name in &rows {
-            write(&f.source, name, b"{}");
+            write_document(&f.source, name, b"{}");
         }
         let complete = rows.join("\n");
         write(&f.source, LIST, complete.as_bytes());
@@ -213,11 +241,16 @@ fn missing_new_loaders_leave_the_last_installation_in_place() {
 
 #[test]
 fn preview_reports_a_retired_guide_without_deleting_it() {
+    if !super::isolated::isolated_test(
+        "bundles::preview_reports_a_retired_guide_without_deleting_it",
+    ) {
+        return;
+    }
     let f = Fixture::new();
     let mode = PluginFormat::DirectSkills;
     let guide = "skills/numera-comic-colorizer/references/old.md";
     for name in [COLOR, SHEETS, guide] {
-        write(&f.source, name, b"Guide");
+        write_document(&f.source, name, b"Guide");
     }
     write(
         &f.source,
@@ -253,13 +286,18 @@ fn preview_reports_a_retired_guide_without_deleting_it() {
 
 #[test]
 fn muse_moves_the_catalog_only_after_the_destination_is_available() {
+    if !super::isolated::isolated_test(
+        "bundles::muse_moves_the_catalog_only_after_the_destination_is_available",
+    ) {
+        return;
+    }
     let f = Fixture::new();
     let format = PluginFormat::Muse;
     let entry = ".muse-plugin/plugin.json";
     let catalog = ".muse-plugin/marketplace.json";
     let paths = [entry, catalog, COLOR, SHEETS];
     for path in paths {
-        write(&f.source, path, path.as_bytes());
+        write_document(&f.source, path, path.as_bytes());
     }
     write(&f.source, LIST, paths.join("\n").as_bytes());
     let plan = |mode, files: Option<&[String]>| {
@@ -301,7 +339,10 @@ fn muse_moves_the_catalog_only_after_the_destination_is_available() {
     assert_eq!(fs::read(&destination).unwrap(), b"new catalog");
     assert!(!f.target.join(catalog).exists());
     for path in [entry, COLOR, SHEETS] {
-        assert_eq!(fs::read(f.target.join(path)).unwrap(), path.as_bytes());
+        assert_eq!(
+            fs::read(f.target.join(path)).unwrap(),
+            skill_document(path, path.as_bytes())
+        );
     }
     apply_uninstall(&plan(InstallMode::Uninstall, None).unwrap()).unwrap();
     assert!(!destination.exists());
@@ -309,6 +350,11 @@ fn muse_moves_the_catalog_only_after_the_destination_is_available() {
 
 #[test]
 fn cursor_catalog_is_required_only_after_its_first_release() {
+    if !super::isolated::isolated_test(
+        "bundles::cursor_catalog_is_required_only_after_its_first_release",
+    ) {
+        return;
+    }
     let f = Fixture::new();
     let plugin = ".cursor-plugin/plugin.json";
     let market = ".cursor-plugin/marketplace.json";
@@ -323,7 +369,7 @@ fn cursor_catalog_is_required_only_after_its_first_release() {
         )
     };
     for name in [COLOR, SHEETS] {
-        write(&f.source, name, b"Installed");
+        write_document(&f.source, name, b"Installed");
     }
     loader(&f, plugin, "1.2.2");
     write(
@@ -344,6 +390,11 @@ fn cursor_catalog_is_required_only_after_its_first_release() {
 
 #[test]
 fn copilot_upgrades_legacy_skills_and_protects_the_command_set() {
+    if !super::isolated::isolated_test(
+        "bundles::copilot_upgrades_legacy_skills_and_protects_the_command_set",
+    ) {
+        return;
+    }
     let f = Fixture::new();
     let plugin = ".copilot-plugin/plugin.json";
     let plan = |mode| {
@@ -357,7 +408,7 @@ fn copilot_upgrades_legacy_skills_and_protects_the_command_set() {
         )
     };
     for file in [COLOR, SHEETS] {
-        write(&f.source, file, b"Existing skill");
+        write_document(&f.source, file, b"Existing skill");
     }
     let legacy = [plugin, COLOR, SHEETS].join("\n");
     loader(&f, plugin, "1.2.4");
@@ -371,7 +422,7 @@ fn copilot_upgrades_legacy_skills_and_protects_the_command_set() {
     assert_eq!(commands.len(), 5);
     loader(&f, plugin, env!("CARGO_PKG_VERSION"));
     for path in &commands {
-        write(&f.source, path, path.as_bytes());
+        write_document(&f.source, path, path.as_bytes());
     }
     write(
         &f.source,
@@ -388,7 +439,10 @@ fn copilot_upgrades_legacy_skills_and_protects_the_command_set() {
     );
     apply_update(&plan(InstallMode::Update).unwrap()).unwrap();
     for path in &commands {
-        assert_eq!(fs::read(f.target.join(path)).unwrap(), path.as_bytes());
+        assert_eq!(
+            fs::read(f.target.join(path)).unwrap(),
+            skill_document(path, path.as_bytes())
+        );
     }
     loader(&f, plugin, "1.2.4");
     for path in &commands {

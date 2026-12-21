@@ -349,6 +349,7 @@ struct Artifact {
 }
 
 pub(crate) fn exchange(root: &Path) -> Result<()> {
+    crate::package::exchange_members(root)?;
     let root = local(root, "examples/host-exchange")?;
     let req: RenderJobRequest = read_json(&root.join("request.json"))?;
     let attempt: RenderAttempt = read_json(&root.join("attempt.json"))?;
@@ -465,6 +466,14 @@ fn release_source(workflow: &str) -> Result<()> {
             "git merge-base --is-ancestor \"$COMMIT_SHA\" origin/main",
         )
         || !has_line(resolve, "CI_RUN=$(find_run ci.yml push main)")
+        || !has_line(
+            resolve,
+            "| jq -e --arg mode ci -f .github/scripts/check-release-jobs.jq >/dev/null",
+        )
+        || !has_line(
+            resolve,
+            "bash .github/scripts/check-release-scans.sh \"$COMMIT_SHA\"",
+        )
         || !has_line(resolve, "COVERAGE_RUN=$(find_run coverage.yml push main)")
         || !has_line(resolve, "require_success \"$COVERAGE_RUN\" Coverage main")
         || !has_line(resolve, "if [[ \"$CI_RUN\" == null ]]; then")
@@ -507,6 +516,9 @@ fn release_source(workflow: &str) -> Result<()> {
 fn release_verification_rejects_a_branch_checkout_or_missing_tag_recheck() {
     let workflow = include_str!("../../.github/workflows/release.yml");
     release_source(workflow).unwrap();
+    for gate in ["check-release-jobs.jq", "check-release-scans.sh"] {
+        assert!(release_source(&workflow.replace(gate, "missing")).is_err());
+    }
     let head_guard = "test \"$HEAD_SHA\" = \"$COMMIT_SHA\"";
     assert!(release_source(&workflow.replace(head_guard, "true")).is_err());
     assert!(
@@ -539,6 +551,33 @@ fn release_verification_rejects_a_branch_checkout_or_missing_tag_recheck() {
 }
 
 pub(crate) fn run(root: &Path, json_output: bool) -> Result<()> {
+    let checked = crate::licenses::CheckedDependencies::check(root)?;
+    run_checked(root, json_output, &checked)
+}
+
+pub(crate) fn run_checked(
+    root: &Path,
+    json_output: bool,
+    checked: &crate::licenses::CheckedDependencies,
+) -> Result<()> {
+    let report = checked_json(root, checked)?;
+    if json_output {
+        emit(&report, None)?;
+    } else {
+        println!(
+            "Verified {} plugin manifests, {} schemas, exchange files, policy, signing metadata, dependencies, and {} Rust files.",
+            MANIFESTS.len(),
+            report["schemas"],
+            report["rust_files"]
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn checked_json(
+    root: &Path,
+    _checked: &crate::licenses::CheckedDependencies,
+) -> Result<Value> {
     plugins(root)?;
     release_source(&fs::read_to_string(
         root.join(".github/workflows/release.yml"),
@@ -547,8 +586,6 @@ pub(crate) fn run(root: &Path, json_output: bool) -> Result<()> {
     colorizer_review::QaPolicy::from_json(&fs::read(root.join("config/qa-policy.json"))?)?;
     exchange(root)?;
     signing(root)?;
-    crate::licenses::lock(root)?;
-    crate::licenses::ensure_allowed(root)?;
     let mut source_files = 0;
     for folder in ["rust", "xtask/src"] {
         for path in files(&root.join(folder))? {
@@ -560,16 +597,7 @@ pub(crate) fn run(root: &Path, json_output: bool) -> Result<()> {
             }
         }
     }
-    if json_output {
-        emit(
-            &json!({"verified":true,"plugin_manifests":MANIFESTS.len(),"schemas":schema_count,"rust_files":source_files}),
-            None,
-        )?;
-    } else {
-        println!(
-            "Verified {} plugin manifests, {schema_count} schemas, exchange files, policy, signing metadata, dependencies, and {source_files} Rust files.",
-            MANIFESTS.len()
-        );
-    }
-    Ok(())
+    Ok(
+        json!({"verified":true,"plugin_manifests":MANIFESTS.len(),"schemas":schema_count,"rust_files":source_files}),
+    )
 }

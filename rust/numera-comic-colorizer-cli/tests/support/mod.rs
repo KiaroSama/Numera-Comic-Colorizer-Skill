@@ -34,6 +34,16 @@ pub fn run_with_timeout<const N: usize>(cwd: &Path, args: [&str; N], timeout: Du
         .stdin(Stdio::null())
         .stdout(File::options().write(true).open(stdout.path()).unwrap())
         .stderr(File::options().write(true).open(stderr.path()).unwrap());
+    let _profile = if matches!(args.first(), Some(&"install" | &"update" | &"uninstall")) {
+        let profile = tempfile::tempdir_in(cwd).unwrap();
+        command
+            .env("LOCALAPPDATA", profile.path())
+            .env("XDG_STATE_HOME", profile.path())
+            .env("HOME", profile.path());
+        Some(profile)
+    } else {
+        None
+    };
     let mut child = command.spawn().unwrap();
     let deadline = Instant::now() + timeout;
     let status = loop {

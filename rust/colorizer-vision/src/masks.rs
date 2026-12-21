@@ -305,6 +305,18 @@ pub fn build_masks_retaining_uncertainty(
     root: &WorkRoot,
     prior_u: Option<&[u8]>,
 ) -> ColorizerResult<(MaskSet, MaskBuffers, RegionMap)> {
+    let (masks, buffers, regions, _) = build_masks_with_shapes(page, img, policy, root, prior_u)?;
+    Ok((masks, buffers, regions))
+}
+
+/// Retain detector shapes for callers that publish automatic protection evidence.
+pub fn build_masks_with_shapes(
+    page: &Page,
+    img: &DynamicImage,
+    policy: &ProtectionPolicy,
+    root: &WorkRoot,
+    prior_u: Option<&[u8]>,
+) -> ColorizerResult<(MaskSet, MaskBuffers, RegionMap, Vec<crate::ProtectionShape>)> {
     if img.dimensions() != (page.width, page.height)
         || prior_u.is_some_and(|u| u.len() as u64 != u64::from(page.width) * u64::from(page.height))
         || !(0.0..=1.0).contains(&policy.min_editable_ratio)
@@ -355,7 +367,7 @@ pub fn build_masks_retaining_uncertainty(
         .ok_or_else(|| ColorizerError::BudgetExhausted("mask revisions".into()))?;
     let masks = save(page, &buffers, &buffers.p, revision, &regions, root, None)?;
     record_metadata(root, &masks, true, None)?;
-    Ok((masks, buffers, regions))
+    Ok((masks, buffers, regions, detected.shapes))
 }
 
 pub fn validate_masks(
@@ -627,6 +639,9 @@ pub fn render_mask_overlay_png(
         let blend = |base: u8, mark: u8| ((u16::from(base) * 2 + u16::from(mark)) / 3) as u8;
         *pixel = Rgba([blend(r, tint[0]), blend(g, tint[1]), blend(b, tint[2]), a]);
     }
-    fs::write(out_path, png(&DynamicImage::ImageRgba8(output))?)?;
+    colorizer_ir::journal::atomic_write(
+        out_path.as_ref(),
+        &png(&DynamicImage::ImageRgba8(output))?,
+    )?;
     Ok(())
 }

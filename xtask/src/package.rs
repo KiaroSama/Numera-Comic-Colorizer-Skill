@@ -32,6 +32,53 @@ fn add(zip: &mut ZipWriter<&mut fs::File>, entry: &str, path: &Path, mode: u32) 
     Ok(())
 }
 
+pub(crate) fn exchange_members(root: &Path) -> Result<BTreeSet<String>> {
+    const PREFIX: &str = "examples/host-exchange";
+    let exchange = local(root, PREFIX)?;
+    let request: colorizer_ir::RenderJobRequest =
+        crate::read_json(&local(&exchange, "request.json")?)?;
+    request.validate()?;
+    let mut expected: BTreeSet<_> = [
+        "request.json",
+        "attempt.json",
+        "result.json",
+        "outcome_unknown.json",
+        "inputs.json",
+        "palette.json",
+        "style.json",
+        "work/project.json",
+        "work/source/page.png",
+        "work/originals/page.png",
+        "work/candidates/host-original.png",
+        "work/host-capabilities.json",
+        "work/masks/editable.png",
+    ]
+    .map(str::to_owned)
+    .into_iter()
+    .collect();
+    for suffix in [".json", ".prompt.json", ".attempts.json"] {
+        expected.insert(format!("work/jobs/{}{suffix}", request.render_job_id));
+    }
+    let mut actual = BTreeSet::new();
+    for file in verify::files(&exchange)? {
+        let name = file
+            .strip_prefix(&exchange)?
+            .to_str()
+            .ok_or("non-UTF-8 host exchange path")?
+            .replace('\\', "/");
+        if name != "work/project.lock" {
+            actual.insert(name);
+        }
+    }
+    if actual != expected {
+        return Err("host exchange files differ from the approved replay inventory".into());
+    }
+    Ok(expected
+        .into_iter()
+        .map(|name| format!("{PREFIX}/{name}"))
+        .collect())
+}
+
 pub(crate) fn run(
     root: &Path,
     target: &str,
@@ -111,17 +158,7 @@ pub(crate) fn run(
             ]
             .map(str::to_owned),
         );
-        let exchange = local(root, "examples/host-exchange")?;
-        for file in verify::files(&exchange)? {
-            let name = file
-                .strip_prefix(root)?
-                .to_str()
-                .ok_or("non-UTF-8 package path")?
-                .replace('\\', "/");
-            if !name.ends_with(".lock") {
-                members.insert(name);
-            }
-        }
+        members.extend(exchange_members(root)?);
     }
     fs::create_dir_all(out)?;
     let name = format!("numera-comic-colorizer-{version}-{target}.zip");
@@ -184,6 +221,29 @@ pub(crate) fn run(
 mod tests {
     use super::*;
     use std::io::Read;
+
+    #[test]
+    fn reg_archive_members_rejects_unapproved_or_missing_exchange() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let fixture = root.join("examples/host-exchange");
+        colorizer_host::generate_exchange_examples(&fixture).unwrap();
+        let expected = exchange_members(&root).unwrap();
+        assert!(!expected.iter().any(|entry| entry.ends_with(".lock")));
+        let stray = fixture.join("work/jobs/private.lock");
+        fs::write(&stray, b"stray").unwrap();
+        assert!(exchange_members(&root).is_err());
+        fs::remove_file(stray).unwrap();
+        #[cfg(unix)]
+        {
+            let stray = fixture.join("work/jobs/alias.json");
+            std::os::unix::fs::symlink(fixture.join("request.json"), &stray).unwrap();
+            assert!(exchange_members(&root).is_err());
+            fs::remove_file(stray).unwrap();
+        }
+        fs::remove_file(fixture.join("work/source/page.png")).unwrap();
+        assert!(exchange_members(&root).is_err());
+    }
 
     #[test]
     fn mismatched_version_and_malformed_source_sha_are_rejected() {
@@ -249,6 +309,14 @@ mod tests {
             .map(|name| name.unwrap().into_owned())
             .collect();
         let entries = names.iter().map(String::as_str).collect::<BTreeSet<_>>();
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|name| name.starts_with("examples/host-exchange/"))
+                .map(|name| (*name).to_owned())
+                .collect::<BTreeSet<_>>(),
+            exchange_members(&root.canonicalize().unwrap()).unwrap()
+        );
         assert!(entries.contains("README.md"));
         for &file in entries.iter().filter(|name| name.ends_with(".md")) {
             let mut markdown = String::new();

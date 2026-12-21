@@ -4,7 +4,7 @@ These commands operate on one page in its canonical pixel coordinate system. Use
 
 ```powershell
 $project = 'G:\Program Files\Portable\Scripts\Story'
-$page = 'p0001'
+$page = 'p00001' # First page of a fresh import. On resume, use page_id from work/project.json.
 numera-comic-colorizer masks build --project $project --page $page
 numera-comic-colorizer masks refine --project $project --page $page --radius 2 --ink-threshold 32
 numera-comic-colorizer masks inspect --project $project --page $page

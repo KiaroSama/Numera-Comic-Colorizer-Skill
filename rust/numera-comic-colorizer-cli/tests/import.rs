@@ -153,6 +153,54 @@ fn doctor_requires_hardware_when_gpu_is_selected() {
 }
 
 #[test]
+fn reg_chapter_id_distinguishes_same_cover() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut ids = Vec::new();
+    for (i, shades) in [[180u8, 20], [180, 40], [180, 20], [20, 180]]
+        .into_iter()
+        .enumerate()
+    {
+        let input = temp.path().join(format!("input-{i}"));
+        fs::create_dir(&input).unwrap();
+        for (n, shade) in shades.into_iter().enumerate() {
+            RgbImage::from_pixel(4, 4, Rgb([shade; 3]))
+                .save(input.join(format!("{n}.png")))
+                .unwrap();
+        }
+        let out = temp.path().join(format!("output-{i}"));
+        ok(
+            temp.path(),
+            [
+                "import",
+                input.to_str().unwrap(),
+                "--out",
+                out.to_str().unwrap(),
+            ],
+        );
+        let project: Project = read(out.join("work/project.json"));
+        ids.push(project.project_id.clone());
+        // Old saved identifiers remain valid because only fresh imports derive a new ID.
+        if i == 0 {
+            let root = WorkRoot::open(&out).unwrap();
+            let mut legacy = project;
+            legacy.project_id = "comic-0123456789abcdef".into();
+            fs::write(
+                root.path().join("project.json"),
+                serde_json::to_vec(&legacy).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                colorizer_ir::load_project(&root).unwrap().project_id,
+                legacy.project_id
+            );
+        }
+    }
+    assert_ne!(ids[0], ids[1]);
+    assert_eq!(ids[0], ids[2]);
+    assert_ne!(ids[0], ids[3]);
+}
+
+#[test]
 fn import_classifies_and_preserves_originals_in_natural_order() {
     let (dir, chapter) = chapter().unwrap();
     for (name, pixel) in [("page_10.png", [200, 35, 70]), ("page_2.png", [190; 3])] {

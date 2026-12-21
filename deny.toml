@@ -34,6 +34,10 @@ confidence-threshold = 0.8
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
+# xtask checks these bans in the normal graph for every release target. It
+# also excludes cosmic-text, harfrust and swash (text shaping/rasterization)
+# and avif-native (native AVIF decoding) from that compiled graph. These four
+# release-runtime exclusions are deliberately not additional cargo-deny bans.
 deny = [
     { name = "ureq" },
     { name = "reqwest" },

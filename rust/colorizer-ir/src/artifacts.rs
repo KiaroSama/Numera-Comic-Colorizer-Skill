@@ -6,7 +6,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Write},
     path::Path,
@@ -42,39 +42,83 @@ struct MaskRevision {
 
 impl MaskRevision {
     fn owns(&self, name: &str) -> bool {
-        let prefix = format!("{}-{}-", self.page_id, self.revision);
-        let Some(rest) = name.strip_prefix(&prefix) else {
-            return false;
-        };
-        let Some(hash) = rest.get(..64) else {
-            return false;
-        };
-        hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-            && matches!(
-                rest.get(64..),
-                Some(
-                    "-p.png"
-                        | "-e.png"
-                        | "-u.png"
-                        | "-a.png"
-                        | "-r.png"
-                        | "-auto-p.png"
-                        | "-artwork.png"
-                        | ".meta.json"
-                )
-            )
+        mask_prefix(name).is_some_and(|prefix| prefix == self.prefix())
     }
 
-    fn names(&self, root: &WorkRoot) -> ColorizerResult<BTreeSet<String>> {
-        let mut names = BTreeSet::new();
+    fn prefix(&self) -> String {
+        format!("{}-{}", self.page_id, self.revision)
+    }
+}
+
+fn mask_prefix(name: &str) -> Option<&str> {
+    let stem = [
+        "-auto-p.png",
+        "-artwork.png",
+        "-p.png",
+        "-e.png",
+        "-u.png",
+        "-a.png",
+        "-r.png",
+        ".meta.json",
+    ]
+    .into_iter()
+    .find_map(|suffix| name.strip_suffix(suffix))?;
+    let (prefix, digest) = stem.rsplit_once('-')?;
+    (digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(prefix)
+}
+
+fn mask_names(
+    root: &WorkRoot,
+    masks: &[MaskRevision],
+) -> ColorizerResult<BTreeMap<String, BTreeSet<String>>> {
+    let mut names: BTreeMap<_, BTreeSet<_>> = masks
+        .iter()
+        .map(|mask| (mask.prefix(), BTreeSet::new()))
+        .collect();
+    if !names.is_empty() {
         for entry in fs::read_dir(root.named("masks")?)? {
             let name = entry?.file_name();
-            if let Some(name) = name.to_str().filter(|name| self.owns(name)) {
+            if let Some(name) = name.to_str()
+                && let Some(rows) = mask_prefix(name).and_then(|prefix| names.get_mut(prefix))
+            {
                 root.resolve(&RelativeWorkPath::new(format!("masks/{name}"))?)?;
-                names.insert(name.to_owned());
+                rows.insert(name.to_owned());
             }
         }
-        Ok(names)
+    }
+    Ok(names)
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+
+    #[test]
+    fn reg_mask_scans_exact_namespaces() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = WorkRoot::create(temp.path()).unwrap();
+        let masks = [("p1", 2), ("p1-2", 3)].map(|(page, revision)| MaskRevision {
+            page_id: PageId::new(page).unwrap(),
+            revision,
+            existing: BTreeSet::new(),
+        });
+        let hash = "0".repeat(64);
+        let first = format!("p1-2-{hash}-auto-p.png");
+        let second = format!("p1-2-3-{hash}.meta.json");
+        for name in [
+            &first,
+            &second,
+            &format!("p1-1-{hash}-p.png"),
+            &format!("p1-2-{hash}-notes.png"),
+        ] {
+            fs::write(root.path().join("masks").join(name), b"test").unwrap();
+        }
+        let index = mask_names(&root, &masks).unwrap();
+        assert_eq!(index["p1-2"], BTreeSet::from([first]));
+        assert_eq!(index["p1-2-3"], BTreeSet::from([second]));
+        let new = format!("p1-2-{hash}-p.png");
+        fs::write(root.path().join("masks").join(&new), b"later").unwrap();
+        assert!(mask_names(&root, &masks).unwrap()["p1-2"].contains(&new));
     }
 }
 
@@ -84,12 +128,8 @@ fn sync_accepted(root: &WorkRoot, intent: &Intent) -> ColorizerResult<()> {
         .iter()
         .map(|file| file.path.as_str().to_owned())
         .collect();
-    for mask in &intent.masks {
-        paths.extend(
-            mask.names(root)?
-                .into_iter()
-                .map(|name| format!("masks/{name}")),
-        );
+    for names in mask_names(root, &intent.masks)?.into_values() {
+        paths.extend(names.into_iter().map(|name| format!("masks/{name}")));
     }
     let mut parents = BTreeSet::new();
     for path in paths {
@@ -241,6 +281,7 @@ pub(crate) fn recover(root: &WorkRoot) -> ColorizerResult<()> {
         ));
     }
     let mut mask_cleanup = Vec::new();
+    let names = mask_names(root, &intent.masks)?;
     for mask in &intent.masks {
         if mask.revision == 0 || mask.existing.iter().any(|name| !mask.owns(name)) {
             return Err(ColorizerError::Validation(
@@ -248,7 +289,7 @@ pub(crate) fn recover(root: &WorkRoot) -> ColorizerResult<()> {
             ));
         }
         mask_cleanup.extend(
-            mask.names(root)?
+            names[&mask.prefix()]
                 .difference(&mask.existing)
                 .map(|name| RelativeWorkPath::new(format!("masks/{name}")))
                 .collect::<ColorizerResult<Vec<_>>>()?,
@@ -364,19 +405,21 @@ fn transaction<T>(
         masks: Vec::new(),
     };
     for (page_id, revision) in revisions {
-        let mut mask = MaskRevision {
+        intent.masks.push(MaskRevision {
             page_id: page_id.clone(),
             revision: *revision,
             existing: BTreeSet::new(),
-        };
-        mask.existing = mask.names(root)?;
+        });
+    }
+    let names = mask_names(root, &intent.masks)?;
+    for mask in &mut intent.masks {
+        mask.existing = names[&mask.prefix()].clone();
         for name in &mask.existing {
             let path = format!("masks/{name}");
             if unique.insert(path.clone()) {
                 paths.push(RelativeWorkPath::new(path)?);
             }
         }
-        intent.masks.push(mask);
     }
     for (index, relative) in paths.into_iter().enumerate() {
         let path = root.resolve(&relative)?;

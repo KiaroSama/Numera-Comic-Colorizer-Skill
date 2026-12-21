@@ -35,7 +35,7 @@ pub fn verify_package(
         ExportFormat::PngDir
     } else {
         // Explicit export formats can have any filename. Prefer the container we wrote.
-        let mut reader = BufReader::new(fs::File::open(path)?);
+        let mut reader = BufReader::new(colorizer_ir::open_regular_input(path, MAX_INPUT)?);
         let header = reader.fill_buf()?;
         if header.starts_with(b"%PDF-") {
             ExportFormat::Pdf
@@ -104,12 +104,12 @@ fn verify_raster(
     (size, mut reader): (u64, impl Read),
 ) -> ColorizerResult<bool> {
     let page = &project.pages[i];
-    let (expected, original, ext) = page_buffer(page, root, format, preview)?;
-    if !preview
+    let recompressed = !preview
         && ["jpg", "jpeg"]
             .iter()
-            .any(|ext| named == format!("{:04}.{ext}", i + 1))
-    {
+            .any(|ext| named == format!("{:04}.{ext}", i + 1));
+    let (expected, original, ext) = page_buffer(page, root, format, preview, !recompressed)?;
+    if recompressed {
         let bytes = read_limited(reader, size.min(MAX_PAGE_BYTES))?;
         if bytes.len() as u64 != size {
             return Err(invalid("JPEG member size mismatch"));
@@ -271,7 +271,7 @@ pub(crate) fn verify_at(
                 )?)?;
             }
         }
-        ExportFormat::Pdf => encoding.record(verify_pdf(project, root, path)?)?,
+        ExportFormat::Pdf => encoding.record(verify_pdf(project, root, path, preview)?)?,
     }
     Ok(PackageReport {
         path: path.to_path_buf(),
@@ -400,16 +400,21 @@ fn placement_matches(operands: &[Object], expected: &PdfTransform) -> ColorizerR
     Ok(matches_points(&[e, f, a, b, c, d], &origin_and_axes))
 }
 
-fn verify_pdf(project: &Project, root: &WorkRoot, path: &Path) -> ColorizerResult<bool> {
+fn verify_pdf(
+    project: &Project,
+    root: &WorkRoot,
+    path: &Path,
+    preview: bool,
+) -> ColorizerResult<bool> {
     let mut encoding = Encoding::default();
     let bytes = read_file(path, MAX_INPUT)?;
     let doc = pdf::inspect(&bytes)?;
     let ids = pdf_checks::pages(&doc)?;
     same_count(ids.len(), project.pages.len())?;
-    for (i, id) in ids.into_iter().enumerate() {
+    let transforms = pdf::export_transforms(root, project)?;
+    for (i, (id, geometry)) in ids.into_iter().zip(transforms).enumerate() {
         let page = &project.pages[i];
-        let geometry = pdf::export_transform(root, page)?;
-        let (expected, profile) = pdf_page_buffer(page, root)?;
+        let (expected, profile) = pdf_page_buffer(page, root, preview)?;
         let d = pdf_get(doc.get_dictionary(id))?;
         exact_keys(
             d,
@@ -449,7 +454,18 @@ fn verify_pdf(project: &Project, root: &WorkRoot, path: &Path) -> ColorizerResul
         if content.content.len() > 4096 {
             return Err(invalid("PDF placement stream exceeds size limit"));
         }
-        let ops = pdf_get(Content::decode_strict(&content.content))?.operations;
+        let proof_placement;
+        let content = if preview {
+            let original = content
+                .content
+                .strip_suffix(crate::private_pdf::PROOF_MARKER)
+                .ok_or_else(|| invalid("private PDF proof lacks its visible unfinished marker"))?;
+            proof_placement = [original, b"\nQ\n"].concat();
+            proof_placement.as_slice()
+        } else {
+            &content.content
+        };
+        let ops = pdf_get(Content::decode_strict(content))?.operations;
         let [save, cm, draw, restore] = ops.as_slice() else {
             return Err(invalid("unexpected PDF placement operators"));
         };
@@ -471,7 +487,22 @@ fn verify_pdf(project: &Project, root: &WorkRoot, path: &Path) -> ColorizerResul
         }
         let (w, h) = (page.width, page.height);
         let resources = pdf_get(d.get(b"Resources").and_then(Object::as_dict))?;
-        exact_keys(resources, &[b"XObject"])?;
+        if preview {
+            exact_keys(resources, &[b"XObject", b"Font"])?;
+            let fonts = pdf_get(resources.get(b"Font").and_then(Object::as_dict))?;
+            exact_keys(fonts, &[b"Proof"])?;
+            let font = pdf_get(fonts.get(b"Proof").and_then(Object::as_reference))?;
+            let font = pdf_get(doc.get_dictionary(font))?;
+            exact_keys(font, &[b"Type", b"Subtype", b"BaseFont"])?;
+            if pdf_get(font.get(b"Type").and_then(Object::as_name))? != b"Font"
+                || pdf_get(font.get(b"Subtype").and_then(Object::as_name))? != b"Type1"
+                || pdf_get(font.get(b"BaseFont").and_then(Object::as_name))? != b"Helvetica-Bold"
+            {
+                return Err(invalid("private PDF proof marker font differs"));
+            }
+        } else {
+            exact_keys(resources, &[b"XObject"])?;
+        }
         let objects = pdf_get(resources.get(b"XObject").and_then(Object::as_dict))?;
         exact_keys(objects, &[b"Scan"])?;
         let scan = dictionary_stream(&doc, objects, b"Scan")?;

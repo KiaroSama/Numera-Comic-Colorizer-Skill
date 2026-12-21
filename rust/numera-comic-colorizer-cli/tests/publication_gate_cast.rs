@@ -120,6 +120,57 @@ fn publication_gates_reject_a_missing_managed_cast_registry() {
 }
 
 #[test]
+fn reg_cast_receipt_rejects_damaged_current_approval() {
+    let f = Flow::new(0);
+    f.review();
+    manage_cast(&f);
+    record_decision(&f, "accept");
+    let registry = f.work.join("references/cast/registry.json");
+    let original = fs::read(&registry).unwrap();
+    for (field, value) in [
+        ("schema_version", json!(9999)),
+        ("human_id", json!(" ")),
+        ("evidence", json!("")),
+    ] {
+        let mut data: Value = serde_json::from_slice(&original).unwrap();
+        data["decisions"][0]["receipt"][field] = value;
+        write(&registry, &data);
+        for args in [
+            ["cast", "status", "--project", f.project_arg()],
+            ["compose", "--device=cpu", "--project", f.project_arg()],
+        ] {
+            assert!(
+                !support::run(f.temp.path(), args).status.success(),
+                "{field}"
+            );
+        }
+        assert_gate_agrees_with_blocked_export(
+            &f,
+            if field == "schema_version" {
+                "schema"
+            } else {
+                "identity"
+            },
+        );
+    }
+    fs::write(registry, original).unwrap();
+    assert_eq!(
+        f.ok(["cast", "status", "--project", f.project_arg()])["status"],
+        "accepted"
+    );
+    assert_eq!(
+        f.ok([
+            "export",
+            "--project",
+            f.project_arg(),
+            "--out",
+            "approved.cbz"
+        ])["page_count"],
+        1
+    );
+}
+
+#[test]
 fn publication_gates_allow_legacy_and_currently_approved_cast_projects() {
     let f = Flow::new(0);
     f.review();
@@ -148,4 +199,44 @@ fn publication_gates_allow_legacy_and_currently_approved_cast_projects() {
         assert_eq!(report["page_count"], 1);
         assert_eq!(report["lossless_verified"], true);
     }
+}
+
+#[test]
+fn private_proof_never_counts_as_an_approved_delivery() {
+    let f = Flow::new(0);
+    let project = f.project_arg();
+    let args = |name| ["private-proof", "--project", project, "--out", name];
+    let out = "rough.proof.pdf";
+    assert!(!support::run(f.temp.path(), args(out)).status.success());
+    manage_cast(&f);
+    assert!(!support::run(f.temp.path(), args(out)).status.success());
+    record_decision(&f, "accept");
+    let manifest = f.work.join("project.json");
+    let before = std::fs::read(&manifest).unwrap();
+    let report = f.ok(args(out));
+    assert_eq!(report["preview"], true);
+    assert_eq!(report["lossless_verified"], false);
+    assert_eq!(report["page_count"], 1);
+    let proof = f.temp.path().join(out);
+    let bytes = std::fs::read(&proof).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"));
+    assert_eq!(
+        report["proof_sha256"],
+        serde_json::to_value(colorizer_ir::Sha256Digest::from_bytes(&bytes)).unwrap()
+    );
+    for name in [out, "final.pdf", "Story 色/work/hidden.proof.pdf"] {
+        assert!(!support::run(f.temp.path(), args(name)).status.success());
+    }
+    assert_eq!(std::fs::read(&proof).unwrap(), bytes);
+    assert_eq!(std::fs::read(manifest).unwrap(), before);
+    f.review();
+    let verify = |name| ["qa", "package", "--project", project, "--package", name];
+    std::fs::copy(proof, f.temp.path().join("renamed.pdf")).unwrap();
+    assert!(
+        !support::run(f.temp.path(), verify("renamed.pdf"))
+            .status
+            .success()
+    );
+    f.ok(["export", "--project", project, "--out", "final.pdf"]);
+    assert_eq!(f.ok(verify("final.pdf"))["lossless_verified"], true);
 }

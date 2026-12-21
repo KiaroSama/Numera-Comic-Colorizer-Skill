@@ -159,28 +159,7 @@ fn select_staged(
     state: &str,
 ) -> ColorizerResult<(ColorBible, ColorBible)> {
     let draft: ColorBible = read(&path(root, PROPOSAL)?)?;
-    if draft.schema_version != SCHEMA_VERSION {
-        return Err(invalid("unsupported staged palette schema"));
-    }
-    if draft.revision != current.revision {
-        return Err(ColorizerError::StaleRevision {
-            expected: current.revision,
-            actual: draft.revision,
-        });
-    }
-    if draft.locked || draft.content_sha256 != proposal_digest(&draft)? {
-        return Err(invalid(
-            "staged palette changed; review and restage it with palette propose --file",
-        ));
-    }
-    let mut seen = BTreeSet::new();
-    if draft
-        .characters
-        .iter()
-        .any(|s| !seen.insert((&s.character_id, &s.state_id)))
-    {
-        return Err(invalid("duplicate appearance in staged palette"));
-    }
+    validate_staged(&draft, current.revision)?;
     let selected = |s: &CharacterState| s.character_id == character && s.state_id == state;
     let change = draft
         .characters
@@ -194,6 +173,55 @@ fn select_staged(
         candidate.characters.push(change.clone());
     }
     Ok((candidate, draft))
+}
+
+fn validate_staged(draft: &ColorBible, revision: u64) -> ColorizerResult<()> {
+    if draft.schema_version != SCHEMA_VERSION {
+        return Err(invalid("unsupported staged palette schema"));
+    }
+    if draft.revision != revision {
+        return Err(ColorizerError::StaleRevision {
+            expected: revision,
+            actual: draft.revision,
+        });
+    }
+    if draft.locked || draft.content_sha256 != proposal_digest(draft)? {
+        return Err(invalid(
+            "staged palette changed; review and restage it with palette propose --file",
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    if draft
+        .characters
+        .iter()
+        .any(|s| !seen.insert((&s.character_id, &s.state_id)))
+    {
+        return Err(invalid("duplicate appearance in staged palette"));
+    }
+    Ok(())
+}
+
+pub(crate) fn discovery_draft(
+    root: &WorkRoot,
+    project: &Project,
+) -> ColorizerResult<Option<ColorBible>> {
+    let Some(draft) = optional::<ColorBible>(&path(root, PROPOSAL)?)? else {
+        return Ok(None);
+    };
+    let revision = project.color_bible_rev.unwrap_or_default();
+    // Earlier versions retained the consumed proposal after a first palette lock.
+    if draft.revision.checked_add(1) == Some(revision) {
+        validate_staged(&draft, draft.revision)?;
+        let current: ColorBible = read(&path(root, PALETTE)?)?;
+        current.validate_locked_revision(project.color_bible_rev)?;
+        let mut consumed = draft.clone();
+        crate::material_bindings::approve(&mut consumed);
+        if consumed.characters == current.characters {
+            return Ok(None);
+        }
+    }
+    validate_staged(&draft, revision)?;
+    Ok(Some(draft))
 }
 
 /// Keep published order for existing states. New staged states retain their review order.

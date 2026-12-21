@@ -125,6 +125,10 @@ fn attempt(
         {
             return Err(format!("{scenario} published the wrong assignments or page order").into());
         }
+        let promoted = fs::read(&merged)?;
+        if run(command(book, ["batch", "merge"])?)? != result || fs::read(&merged)? != promoted {
+            return Err("retry changed an already published merge".into());
+        }
     } else {
         let before = fs::read(&merged)?;
         match run(cli) {

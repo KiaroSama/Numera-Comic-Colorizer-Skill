@@ -3,7 +3,7 @@ name: numera-comic-colorizer
 description: Use when coloring manga, manhwa, manhua, or comics. Preserve ink, text, and screentones. Start from page art or resume work. Check requests, review color proposals, and verify PNG, CBZ, or PDF exports. Use approved colors and character sheets if provided.
 license: GPL-3.0-or-later
 metadata:
-  version: "1.5.1"
+  version: "1.6.0"
 compatibility: Requires the portable numera-comic-colorizer binary on Windows or Linux (x64 or arm64). Local color proposals work offline. A compatible host image tool is optional.
 ---
 
@@ -46,7 +46,7 @@ Use `import --reading-direction ltr` or `--reading-direction rtl` to override th
 
 You can import a chapter from the page art alone. For a new chapter with a cast-driven palette or an explicit cast review, use `numera-comic-colorizer-character-sheets` after import. Register each appearance, show the actual current sheets to the human, and wait for acceptance of the packet before palette lock or page coloring. When resuming a project with a cast roster, check the current decision with `cast status`. [Character sheet workflow](../numera-comic-colorizer-character-sheets/SKILL.md)
 
-Bind each named region to the exact accepted character and state, including when the swatch uses manual RGB. Use the roster's explicit non-cast prop entry for a named prop. If the diagnostic names a missing appearance, amend the roster, register its sheet, and obtain acceptance for the current packet.
+Bind each named region to the exact accepted character and state, including when the swatch uses manual RGB. Use the roster's `non_cast_props` entry with its own `character_id` and `state_id` for a named prop. A prop's character ID must be disjoint from the cast appearances. If the diagnostic names a missing appearance, amend the roster, register its sheet, and obtain acceptance for the current packet.
 
 ## Color a translated edition
 
@@ -78,6 +78,8 @@ Import the proposal with `references correspondence-import`. Inspect its mapping
 
 ## Delivery quality
 
+For private PDF review, run `private-proof --project <book> --out draft.proof.pdf` after explicit cast approval. Use a fresh path outside the work directory. Every page is marked unfinished. A proof cannot satisfy package QA or replace a final export.
+
 Use `export --quality lossless` (the default) for lossless PNG folders, CBZ, or Flate-compressed raster PDF. The optional pure Rust JPEG levels are `very-low` (50), `low` (68), `medium` (82), and `high` (92). They write `.jpg` pages in folders or CBZ, or `DCTDecode` raster streams in PDF. They affect only delivery files. Leave `work/originals/` and `work/rendered/` untouched. `preview` is a lossless PNG folder and has no `--quality` flag.
 
 Export every page with one quality setting. Run `qa package` on the delivery. If it flags mixed encodings, regenerate the whole package from the approved revision. It verifies exact decoded pixels for lossless exports (`lossless_verified: true`) and checks decoded RGB fidelity for JPEG (`lossless_verified: false`). It checks chapter metadata in CBZ and page geometry in raster PDF, including the visible crop and image placement.
@@ -85,7 +87,7 @@ Export every page with one quality setting. Run `qa package` on the delivery. If
 ## What blocks publication
 
 - A changed protected or uncertain pixel, or any change outside the editable mask. Preserve ink, text, sound effects, gutters, and screentone details as defined by the masks. Read [preservation](references/preservation.md) before editing masks or composing.
-- A missing, stale, failed, or self-approved review receipt. Run `qa check --fail-on-defects`, `qa verify-review`, `export`, then `qa package`. Stop when a step fails. Mark any `preview` as unfinished and never present it as verified delivery.
+- A missing, stale, failed, or self-approved review receipt. Run `qa check --fail-on-defects` for the built-in policy, or `qa check --policy <policy.json> --fail-on-defects` for the selected custom policy. An explicit check without `--policy` selects the built-in policy. Repeat review when the policy changes, then run `qa verify-review`, `export` and `qa package`. Stop when a step fails. Mark any `preview` as unfinished and never present it as verified delivery.
 - For a resampled proposal that disturbs screentones, use `compose --mode smooth-field --chroma-only --job <job-id>` to keep the approved material brightness. Check masks and run the same QA and independent review before export.
 - If two verified proposals tie, compare them before choosing one with `compose --mode smooth-field --job <job-id>`. Keep both receipts. Choosing a job does not change its eligibility. If verification fails, use the job ID in the diagnostic when available. Before retrying, inspect the full job directory and check each request against the render job schema in the matching platform ZIP.
 - When a page uses a host result, a missing original, unverified crop placement or unknown submission outcome blocks delivery. A waiting host request cannot supply that page. Consult its saved recovery reason before retrying. A separately composed local render can ship after it passes its own QA and review. See [host image tools](references/host-image-tools.md) and [recovery](references/recovery.md).

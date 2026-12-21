@@ -21,6 +21,7 @@ pub(super) fn review_edited_page(
     edited_page: usize,
     staging: &Path,
     candidate: Option<&ValidatedCandidate>,
+    tint: Option<[u8; 3]>,
 ) -> Result<(Project, RenderEvidence)> {
     let rev = project.revision + 1;
     project.color_bible_rev = Some(1);
@@ -66,7 +67,7 @@ pub(super) fn review_edited_page(
         &json!({
             "schema_version": 1, "page_id": id, "mask_rev": 1, "mask_sha256": mask_hash,
             "regions": [{"label": 1, "bounds": [1, 1, w - 1, h - 1], "required": true, "resolved": true,
-                "srgb": [245, 245, 245]}], "findings": [], "bubble_bounds": [], "text_bounds": []
+                "srgb": tint.unwrap_or([245, 245, 245])}], "findings": [], "bubble_bounds": [], "text_bounds": []
         }),
     )?;
     for (source, dest) in [
@@ -85,15 +86,66 @@ pub(super) fn review_edited_page(
         "palette_rev": 1, "style_rev": 1, "scene_rev": 0, "field_relpath": "layers/field.rgb-f32le",
         "alpha_relpath": "layers/field.alpha", "layer_sha256": Sha256Digest::from_bytes(b"field")
     }))?;
-    fs::write(root.resolve(&layer.field_relpath)?, vec![0; pixels * 12])?;
-    fs::write(root.resolve(&layer.alpha_relpath)?, zero)?;
+    let render = root.path().join(format!("rendered/{id}.png"));
+    let canonical = root.resolve(&page.canonical_relpath)?;
+    if let Some(rgb) = tint {
+        use colorcore_rs::*;
+        let source = CanonicalImage::new(
+            w,
+            h,
+            BitDepth::Rgba8,
+            image::open(&canonical)?.to_rgba8().into_raw(),
+        )?;
+        let masks = MaskBuffers {
+            width: w,
+            height: h,
+            p: p.clone(),
+            e: e.clone(),
+            u: zero.clone(),
+            a: e,
+            r: labels,
+        };
+        let mut colors = RegionColorPlan::default();
+        colors.regions.insert(1, RegionColor::from_srgb(rgb));
+        let field = build_region_flat_field(&masks, &colors)?;
+        let actual = compose_page(
+            &source,
+            &masks,
+            &field,
+            &ComposeOptions::default(),
+            &CpuComputeKernel,
+        )?
+        .image;
+        if actual.pixel_bytes((w + 1) as usize) == source.pixel_bytes((w + 1) as usize)
+            || (0..pixels)
+                .any(|i| masks.protected(i) && actual.pixel_bytes(i) != source.pixel_bytes(i))
+        {
+            return Err("colored fixture failed its editable or protected sample check".into());
+        }
+        let field_bytes: Vec<_> = field
+            .field_linear_rgb
+            .into_iter()
+            .flatten()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        fs::write(root.resolve(&layer.field_relpath)?, field_bytes)?;
+        fs::write(root.resolve(&layer.alpha_relpath)?, field.alpha)?;
+        let output = image::DynamicImage::ImageRgba8(
+            image::RgbaImage::from_raw(w, h, actual.bytes().to_vec())
+                .ok_or("composed fixture dimensions differ")?,
+        );
+        if page.has_alpha {
+            output.save(&render)?;
+        } else {
+            output.to_rgb8().save(&render)?;
+        }
+    } else {
+        fs::write(root.resolve(&layer.field_relpath)?, vec![0; pixels * 12])?;
+        fs::write(root.resolve(&layer.alpha_relpath)?, zero)?;
+        fs::copy(canonical, &render)?;
+    }
     layer.layer_sha256 = layer_digest(root, &layer)?;
     save(root.path().join(format!("layers/{id}.json")), &layer)?;
-    let render = format!("rendered/{id}.png");
-    fs::copy(
-        root.resolve(&page.canonical_relpath)?,
-        root.path().join(render),
-    )?;
     let mut project = commit_project(root, &project)?;
     let evidence = build_render_evidence(&project, root, &id, "author", vec![], candidate)?;
     write_render_evidence(root, &evidence)?;

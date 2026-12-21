@@ -15,6 +15,9 @@ pub use prepare::{
     prepare_jobs, prepare_jobs_with_target_size, prepare_workspace_jobs,
     prepare_workspace_jobs_with_check,
 };
+mod history_room;
+mod orphan_attempt;
+pub(crate) use history_room::history_bytes_with_room;
 
 /// Pending pages shared by capability planning, input checks and job creation.
 pub fn pages_needing_jobs(project: &Project) -> impl Iterator<Item = &Page> {
@@ -269,6 +272,39 @@ pub(crate) fn read_history(
             "attempt history does not match job".into(),
         ));
     }
+    Ok(history)
+}
+
+pub(crate) fn validate_history_events(
+    job: &RenderJobRequest,
+    history: &[RenderAttempt],
+) -> ColorizerResult<()> {
+    for (index, attempt) in history.iter().enumerate() {
+        if index + 1 < history.len() && !attempt.state.is_closed_unaccepted() {
+            return Err(ColorizerError::Conflict(format!(
+                "render job {} attempt {} was not closed before the next reservation",
+                job.render_job_id, attempt.attempt_id
+            )));
+        }
+        crate::ingest::validate_intent(attempt).map_err(|error| {
+            ColorizerError::Conflict(format!(
+                "render job {} attempt {} has invalid history: {error}",
+                job.render_job_id, attempt.attempt_id
+            ))
+        })?;
+    }
+    Ok(())
+}
+
+/// Load a request's complete history and reconcile its candidate receipts before reservation or recovery.
+pub fn read_validated_history(
+    root: &WorkRoot,
+    job: &RenderJobRequest,
+) -> ColorizerResult<Vec<RenderAttempt>> {
+    job.validate()?;
+    let history = read_history(root, job)?;
+    validate_history_events(job, &history)?;
+    orphan_attempt::check_receipts(root, job, &history)?;
     Ok(history)
 }
 pub(crate) fn validate_job_inputs(
@@ -693,7 +729,7 @@ pub fn begin_attempt_with_check(
             "prove original artifact retrieval before beginning a host attempt".into(),
         ));
     }
-    let mut history = read_history(root, &job)?;
+    let mut history = read_validated_history(root, &job)?;
     check_host_route(&job, caps, route)?;
     let attempt = RenderAttempt::begin(
         &job,
@@ -704,7 +740,7 @@ pub fn begin_attempt_with_check(
     )?;
     history.push(attempt.clone());
     let observation = json_bytes(caps)?;
-    let receipts = json_bytes(&history)?;
+    let receipts = history_bytes_with_room(&history)?;
     with_host_attempt_transaction(root, &lock, job_id, || {
         write_bytes(&path(root, "host-capabilities.json")?, &observation, true)?;
         write_bytes(&history_path(root, job_id)?, &receipts, true)?;

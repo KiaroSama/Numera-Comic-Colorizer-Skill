@@ -111,6 +111,29 @@ fn mixed_folder_rejects_gif() {
 }
 
 #[test]
+fn reg_nested_import_reports_skipped_directory_without_recursion() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("chapter");
+    fs::create_dir_all(source.join("pages")).unwrap();
+    fs::create_dir_all(source.join("__MACOSX")).unwrap();
+    fs::write(source.join("01.png"), png()).unwrap();
+    fs::write(source.join("pages/02.png"), png()).unwrap();
+    let root = WorkRoot::create(source.join("output")).unwrap();
+    let project =
+        import_project(&InputSpec::Folder(source), &ImportOptions::default(), &root).unwrap();
+    assert_eq!(project.pages.len(), 1);
+    assert_eq!(project.omitted_input_entries, ["pages/"]);
+    let nested = tmp.path().join("nested-only");
+    fs::create_dir_all(nested.join("pages")).unwrap();
+    fs::write(nested.join("pages/01.png"), png()).unwrap();
+    let root = WorkRoot::create(tmp.path().join("nested-work")).unwrap();
+    let error =
+        import_project(&InputSpec::Folder(nested), &ImportOptions::default(), &root).unwrap_err();
+    assert!(error.to_string().contains("pages/"));
+    assert!(!root.path().join("project.json").exists());
+}
+
+#[test]
 fn book_metadata_is_not_imported_as_pages() {
     let temp = tempfile::tempdir().unwrap();
     let files: &[(&str, &[u8])] = &[
@@ -321,6 +344,29 @@ fn abandoned_import_lock_allows_retry_and_committed_project_cannot_be_replaced()
     );
     assert_eq!(fs::read(manifest).unwrap(), bytes);
     assert_eq!(load_project(&root).unwrap(), project);
+}
+
+#[test]
+fn reg_import_owner_preserves_markerless_unpromoted_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = WorkRoot::create(tmp.path().join("work")).unwrap();
+    let input = tmp.path().join("page.png");
+    fs::write(&input, png()).unwrap();
+    let abandoned = root.path().join("import-ABC123");
+    fs::create_dir_all(abandoned.join("originals")).unwrap();
+    fs::create_dir_all(abandoned.join("source")).unwrap();
+    let original = abandoned.join("originals/00001.bin");
+    let canonical = abandoned.join("source/p00001.png");
+    fs::write(&original, b"independent original").unwrap();
+    fs::write(&canonical, b"independent canonical").unwrap();
+    import_project(
+        &InputSpec::SingleImage(input),
+        &ImportOptions::default(),
+        &root,
+    )
+    .unwrap();
+    assert_eq!(fs::read(original).unwrap(), b"independent original");
+    assert_eq!(fs::read(canonical).unwrap(), b"independent canonical");
 }
 
 #[test]

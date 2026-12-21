@@ -1,0 +1,13 @@
+{
+  "examples/host-exchange/request.json": "render-job.schema.json",
+  "examples/host-exchange/result.json": "render-result.schema.json",
+  "examples/host-exchange/outcome_unknown.json": "render-result.schema.json",
+  "examples/host-exchange/work/project.json": "project.schema.json",
+  "examples/host-exchange/work/host-capabilities.json": "host-capabilities.schema.json",
+  "examples/host-exchange/palette.json": "color-bible.schema.json",
+  "examples/host-exchange/style.json": "style-lock.schema.json",
+  "examples/character-references/materials.json": "character-references.schema.json",
+  "examples/character-correspondence/request.json": "correspondence-request.schema.json",
+  "examples/character-correspondence/result.json": "correspondence-result.schema.json",
+  "examples/character-correspondence/sources.json": "correspondence-sources.schema.json"
+}

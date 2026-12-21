@@ -250,6 +250,18 @@ pub(crate) fn current_digest(root: &Path, rel: &str) -> InstallResult<Option<Str
         .transpose()
 }
 
+#[cfg(unix)]
+pub(crate) fn require_owner_execute(
+    metadata: &Metadata,
+    message: &'static str,
+) -> InstallResult<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if metadata.permissions().mode() & 0o100 == 0 {
+        return Err(InstallError::Invalid(message));
+    }
+    Ok(())
+}
+
 fn skill_asset(path: &str) -> bool {
     SKILL_FILES
         .iter()
@@ -261,6 +273,29 @@ fn skill_asset(path: &str) -> bool {
 fn skill_digest(file: &str, bytes: &[u8], files: &BTreeSet<&str>) -> InstallResult<String> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| InstallError::Invalid("bundled skill documents must be UTF-8"))?;
+    if SKILL_FILES.contains(&file) {
+        let name = file
+            .strip_prefix("skills/")
+            .unwrap()
+            .trim_end_matches("/SKILL.md");
+        let normalized = text.replace("\r\n", "\n");
+        let (header, body) = normalized
+            .split_once("\n---\n")
+            .ok_or(InstallError::Invalid("invalid bundled skill header"))?;
+        let expected = format!("name: {name}");
+        let mut lines = header.lines();
+        if lines.next() != Some("---")
+            || lines.next() != Some(expected.as_str())
+            || lines
+                .find_map(|line| line.strip_prefix("description: "))
+                .is_none_or(|description| description.trim().is_empty())
+            || body.trim().is_empty()
+        {
+            return Err(InstallError::Invalid(
+                "invalid bundled skill header or empty content",
+            ));
+        }
+    }
     document_links(file, text, files, true)?;
     // Hash the exact bytes we parsed, even if the bundle changes during planning.
     Ok(digest(bytes))
@@ -490,6 +525,13 @@ pub(crate) fn inventory(
                     InstallError::MissingAsset(relpath.to_owned())
                 }
             })?;
+            #[cfg(unix)]
+            if format == PluginFormat::PortableBinary && format.entry_points().contains(&relpath) {
+                require_owner_execute(
+                    &fs::metadata(&path)?,
+                    "portable binary source requires owner execute permission",
+                )?;
+            }
             let sha256 = if let Some((name, hash)) = &loader
                 && *name == relpath
             {

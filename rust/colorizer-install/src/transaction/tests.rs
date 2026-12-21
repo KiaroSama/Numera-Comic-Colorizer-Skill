@@ -1,5 +1,7 @@
 use super::*;
 
+mod rollback_folders_tests;
+
 #[cfg(windows)]
 #[test]
 fn windows_profile_lock_requires_stable_directory_identity() -> InstallResult<()> {
@@ -74,7 +76,10 @@ fn mid_update_digest_failure_restores_both_swapped_and_backed_up_files() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let tx = interrupted_fixture(&root);
-    assert!(matches!(tx.publish(), Err(InstallError::Changed(_))));
+    assert!(matches!(
+        tx.publish(&BTreeSet::new()),
+        Err(InstallError::Changed(_))
+    ));
     assert_restored(&root);
 }
 
@@ -327,7 +332,7 @@ fn unsupported_links_fail_before_the_journal_goes_live() -> InstallResult<()> {
             Err(io::ErrorKind::Unsupported.into())
         });
         if cfg!(windows) && uninstall {
-            attempt?.publish()?;
+            attempt?.publish(&BTreeSet::new())?;
             assert!(!manifest.exists());
         } else {
             assert!(
@@ -339,7 +344,7 @@ fn unsupported_links_fail_before_the_journal_goes_live() -> InstallResult<()> {
             if !uninstall {
                 fs::write(retry.stage(0), b"new")?;
             }
-            retry.publish()?;
+            retry.publish(&BTreeSet::new())?;
             if uninstall {
                 assert!(!manifest.exists());
             } else {
@@ -532,7 +537,7 @@ fn terminal_marker_with_pending_alias(marker: &str) {
     .unwrap();
     fs::write(retry.stage(0), b"retry succeeded").unwrap();
     fs::write(retry.stage(1), b"retry manifest").unwrap();
-    retry.publish().unwrap();
+    retry.publish(&BTreeSet::new()).unwrap();
     recover(&root).unwrap();
     assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"retry succeeded");
     assert_eq!(
@@ -559,7 +564,7 @@ fn recovery_finishes_cleanup_after_the_last_marker_was_removed() {
     let root = temp.path().canonicalize().unwrap();
     let tx = interrupted_fixture(&root);
     fs::write(tx.stage(1), b"new").unwrap();
-    tx.publish().unwrap();
+    tx.publish(&BTreeSet::new()).unwrap();
     // clean removes its last marker immediately before removing this directory.
     fs::create_dir(root.join(TRANSACTION_DIR)).unwrap();
     for _ in 0..2 {
@@ -615,7 +620,7 @@ fn cleanup_keeps_its_terminal_marker_until_unrecognized_files_are_resolved() -> 
     fs::write(tx.stage(1), b"new")?;
     let directory = tx.dir();
     fs::write(directory.join("user-notes.md"), b"preserve these notes")?;
-    assert!(tx.publish().is_err());
+    assert!(tx.publish(&BTreeSet::new()).is_err());
     assert!(directory.join(COMMITTED).is_file());
     assert_eq!(
         fs::read(directory.join("user-notes.md"))?,

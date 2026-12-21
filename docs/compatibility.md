@@ -51,6 +51,8 @@ CBZ import and package QA reject duplicate member names, including repeated page
 
 CBZ, CBR, and folder imports read `ComicInfo.xml` when present. The ten fields supported through CBZ export are `Title`, `Series`, `Number`, `Volume`, `Summary`, `Writer`, `Penciller`, `Colorist`, `LanguageISO`, and `Manga`. Export regenerates `PageCount` from the delivery and writes `BlackAndWhite=No` when it emits `ComicInfo.xml`. It drops unsupported fields such as `Publisher` and XML comments.
 
+CBZ export checks the escaped, regenerated `ComicInfo.xml` against the 256 KiB limit before encoding pages. If the generated metadata is too large, correct the metadata or choose a page folder or PDF. This refusal leaves the imported source intact.
+
 `<Manga>YesAndRightToLeft</Manga>` sets right-to-left unless you pass `--reading-direction ltr` or `--reading-direction rtl`. Export updates `Manga` to reflect that choice.
 
 `qa package` detects the encoding. All pages must belong to the same export preset family. A byte-identical JPEG kept in a lossless CBZ counts as an original. A new JPEG named `0001.jpg` belongs to a compressed export. Rebuild the entire package if they are mixed. In PDFs the page tree, image streams, soft masks and placement must agree. The page matrix determines the orientation of an embedded JPEG. It requires exact decoded pixels for lossless deliveries (`lossless_verified: true`). For JPEG deliveries it checks page count, natural order, exact dimensions, valid decoding, and bounded RGB fidelity (`lossless_verified: false`). It checks CBZ metadata and verifies that cropped PDF rasters occupy the effective visible page rectangle. `preview` remains a lossless PNG directory with no quality flag.

@@ -139,7 +139,7 @@ pub struct ReviewReceipt {
     pub verified_utc: String,
 }
 impl ReviewLedger {
-    pub fn verify(&self, expected: &[ReviewEntry]) -> ColorizerResult<ReviewReceipt> {
+    pub fn validate_bindings(&self, expected: &[ReviewEntry]) -> ColorizerResult<()> {
         crate::document::check_schema(self.schema_version)?;
         crate::digest::validate_id(&self.run_id)?;
         let keys: BTreeMap<_, _> = expected.iter().map(|e| (e.key(), e)).collect();
@@ -170,14 +170,31 @@ impl ReviewLedger {
             if row.hashes() != target.hashes() {
                 return Err(ColorizerError::DigestMismatch("review binding".into()));
             }
-            if row.verdict != ReviewVerdict::Pass || !row.defects.is_empty() {
-                return Err(ColorizerError::Conflict(
-                    "unresolved review findings".into(),
-                ));
+            if row.defects.iter().any(|finding| {
+                finding.page_id != row.page_id
+                    || finding.message.trim().is_empty()
+                    || finding.measured_value.is_some_and(|v| !v.is_finite())
+                    || finding.threshold.is_some_and(|v| !v.is_finite())
+            }) {
+                return Err(ColorizerError::Validation("invalid review finding".into()));
             }
         }
         if seen.len() != keys.len() {
             return Err(ColorizerError::MissingArtifact("review coverage".into()));
+        }
+        Ok(())
+    }
+
+    pub fn verify(&self, expected: &[ReviewEntry]) -> ColorizerResult<ReviewReceipt> {
+        self.validate_bindings(expected)?;
+        if self
+            .entries
+            .iter()
+            .any(|row| row.verdict != ReviewVerdict::Pass || !row.defects.is_empty())
+        {
+            return Err(ColorizerError::Conflict(
+                "unresolved review findings".into(),
+            ));
         }
         Ok(ReviewReceipt {
             schema_version: self.schema_version,

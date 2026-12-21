@@ -12,6 +12,107 @@ const SOURCE: (u32, u32) = (96, 64);
 const TARGET: (u32, u32) = (79, 53);
 
 #[test]
+fn reg_spatial_limit_rejects_before_reserving_jobs() {
+    let f = Flow::new(1);
+    let p = f.project_arg();
+    f.lock_palette(1);
+    f.build_masks(1);
+    write(
+        f.temp.path().join("caps.json"),
+        &json!({
+            "schema_version": 1, "tool_identity": "offline.fixture",
+            "observed_utc": "2026-01-01T00:00:00Z", "schema_evidence": "fixture PNG exchange",
+            "source_edit": "supported", "max_references": 4, "native_mask": "supported",
+            "output_size_control": "supported", "original_retrieval": "supported",
+            "seed_control": "unsupported", "async_jobs": "unsupported"
+        }),
+    );
+    let args = |size| {
+        [
+            "jobs",
+            "prepare",
+            "--project",
+            p,
+            "--capabilities",
+            "caps.json",
+            "--mode",
+            "smooth-field",
+            "--target-size",
+            size,
+        ]
+    };
+    let count = || std::fs::read_dir(f.work.join("jobs")).unwrap().count();
+    let before = count();
+    for invalid in ["16385x2048", "8192x8192"] {
+        let output = run(f.temp.path(), args(invalid));
+        assert!(!output.status.success(), "{invalid}");
+        assert_eq!(count(), before);
+    }
+    let boundary = f.ok(args("16384x2048"));
+    assert_eq!(boundary[0]["transform"]["dst_width"], 16384);
+    let valid = f.ok(args("79x53"));
+    assert_eq!(valid[0]["transform"]["dst_height"], 53);
+}
+
+#[test]
+fn reg_scale_edge_round_trips_the_ratio_boundary() {
+    use colorcore_rs::{
+        BitDepth, CanonicalImage, DeclaredTransform, validate_and_register_candidate,
+    };
+    use colorizer_ir::CoordinateTransform;
+    for (sw, sh, dw, dh) in [
+        (500, 50, 101, 10),
+        (50, 500, 10, 101),
+        (505, 50, 101, 10),
+        (500, 50, 102, 10),
+    ] {
+        let transform = CoordinateTransform::uniform_scale_pad(sw, sh, dw, dh).unwrap();
+        let image = CanonicalImage::new(
+            dw,
+            dh,
+            BitDepth::Rgba8,
+            (0..dw * dh)
+                .flat_map(|i| [(i % dw) as u8, (i / dw) as u8, 50, 255])
+                .collect(),
+        )
+        .unwrap();
+        let mapping = DeclaredTransform::UniformScalePad {
+            src_w: sw,
+            src_h: sh,
+            dst_w: dw,
+            dst_h: dh,
+            pad_left: transform.pad_left,
+            pad_top: transform.pad_top,
+            scale_x: f64::from(transform.scale_x),
+            scale_y: f64::from(transform.scale_y),
+        };
+        let registered = validate_and_register_candidate((sw, sh), &image, mapping).unwrap();
+        assert_eq!(registered.dimensions(), (sw, sh));
+        for (x, y) in [(0, 0), (sw - 1, sh - 1)] {
+            let cx = (transform.pad_left
+                + ((f64::from(x) + 0.5) * f64::from(transform.scale_x)).floor() as u32)
+                .min(dw - 1);
+            let cy = (transform.pad_top
+                + ((f64::from(y) + 0.5) * f64::from(transform.scale_y)).floor() as u32)
+                .min(dh - 1);
+            assert_eq!(
+                registered.pixel_bytes((y * sw + x) as usize),
+                image.pixel_bytes((cy * dw + cx) as usize)
+            );
+        }
+    }
+    let mut distorted = CoordinateTransform::uniform_scale_pad(500, 50, 102, 10).unwrap();
+    distorted.scale_x = 0.204;
+    assert!(distorted.validate().is_err());
+    assert_eq!(
+        CoordinateTransform::uniform_scale_pad(32, 24, 32, 24)
+            .unwrap()
+            .kind,
+        TransformKind::Identity
+    );
+}
+
+#[test]
 fn smooth_field_registers_the_requested_target_size() {
     register_scaled_candidate(false);
 }

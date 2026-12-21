@@ -152,9 +152,17 @@ impl CoordinateTransform {
             scale_y: sy as f32,
         };
         let scale = sx.min(sy);
-        if sx.max(sy) / scale > 1.01 {
+        if sx.max(sy) / scale > 1.01
+            || f64::from(transform.scale_x.max(transform.scale_y))
+                / f64::from(transform.scale_x.min(transform.scale_y))
+                > 1.01
+            || transform.validate().is_err()
+        {
             let mut rounded = scale as f32;
-            if f64::from(rounded) > scale {
+            if f64::from(rounded) > scale
+                && (f64::from(src_width) * f64::from(rounded) > f64::from(dst_width) + 0.001
+                    || f64::from(src_height) * f64::from(rounded) > f64::from(dst_height) + 0.001)
+            {
                 rounded = rounded.next_down();
             }
             let padding = |src, dst| {
@@ -318,6 +326,12 @@ impl RenderJobRequest {
         crate::document::check_schema(self.schema_version)?;
         crate::digest::validate_id(&self.render_job_id)?;
         self.transform.validate()?;
+        if self.expected_role != ArtifactRole::PaletteSheet {
+            ResultArtifact::validate_dimensions(
+                self.transform.dst_width,
+                self.transform.dst_height,
+            )?;
+        }
         let [x, y, w, h] = self.crop_rect;
         if w != self.transform.src_width
             || h != self.transform.src_height
@@ -509,6 +523,22 @@ pub struct ResultArtifact {
 impl ResultArtifact {
     /// Maximum encoded size accepted by the host exchange, including receipt checks.
     pub const MAX_BYTES: u64 = 128 << 20;
+    pub const MAX_AXIS: u32 = 16_384;
+    pub const MAX_PIXELS: u64 = 32 * 1024 * 1024;
+
+    pub fn validate_dimensions(width: u32, height: u32) -> ColorizerResult<()> {
+        if width == 0
+            || height == 0
+            || width > Self::MAX_AXIS
+            || height > Self::MAX_AXIS
+            || u64::from(width) * u64::from(height) > Self::MAX_PIXELS
+        {
+            return Err(ColorizerError::Validation(
+                "image dimensions or pixel limit exceeded".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RenderJobResult {
@@ -560,18 +590,53 @@ impl RenderJobResult {
                 "result does not bind to the current job and attempt".into(),
             ));
         }
+        if matches!(
+            self.outcome,
+            ResultOutcome::Succeeded | ResultOutcome::Partial
+        ) {
+            self.expected_original(request.expected_role)?;
+            if attempt.state == JobState::ArtifactReceived {
+                return Ok(if self.outcome == ResultOutcome::Succeeded {
+                    JobState::Validated
+                } else {
+                    JobState::ArtifactReceived
+                });
+            }
+            if matches!(
+                attempt.state,
+                JobState::Validated
+                    | JobState::Composed
+                    | JobState::ReviewRequired
+                    | JobState::Accepted
+            ) {
+                // Ingestion must still verify that replayed original bytes match the receipt.
+                return Ok(attempt.state);
+            }
+            attempt
+                .state
+                .validate_transition(JobState::ArtifactReceived)?;
+            return Ok(if self.outcome == ResultOutcome::Succeeded {
+                JobState::Validated
+            } else {
+                JobState::ArtifactReceived
+            });
+        }
+        if !self.artifacts.is_empty() {
+            return Err(ColorizerError::Validation(
+                "status message cannot carry image artifacts".into(),
+            ));
+        }
         let next = match self.outcome {
             ResultOutcome::Submitted => JobState::Submitted,
             ResultOutcome::Pending => JobState::Pending,
             ResultOutcome::Failed => JobState::Failed,
             ResultOutcome::Cancelled => JobState::Cancelled,
             ResultOutcome::OutcomeUnknown => JobState::OutcomeUnknown,
-            ResultOutcome::Succeeded | ResultOutcome::Partial => JobState::ArtifactReceived,
+            ResultOutcome::Succeeded | ResultOutcome::Partial => unreachable!(),
         };
-        if next == JobState::ArtifactReceived {
-            self.expected_original(request.expected_role)?;
+        if attempt.state != next {
+            attempt.state.validate_transition(next)?;
         }
-        attempt.state.validate_transition(next)?;
         Ok(next)
     }
 }

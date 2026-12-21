@@ -99,6 +99,133 @@ fn reference_ingestion_deduplicates_verified_bytes() {
     assert_eq!(bank.records.len(), 1);
 }
 
+fn reference_fixture(root: &WorkRoot) -> ReferenceRecord {
+    let local_relpath = RelativeWorkPath::new("references/fixture.png").unwrap();
+    std::fs::write(root.resolve(&local_relpath).unwrap(), b"fixture").unwrap();
+    ReferenceRecord {
+        part: None,
+        ref_id: "fixture".into(),
+        local_relpath,
+        sha256: Sha256Digest::from_bytes(b"fixture"),
+        source_type: ReferenceSourceType::UserLocked,
+        priority: 0,
+        source_page_url: None,
+        image_url_sanitized: None,
+        retrieved_utc: "2026-12-21T00:00:00Z".into(),
+        attribution: None,
+        crop_rect: None,
+        series_edition: None,
+        character_id: None,
+        state_id: None,
+        lighting_note: None,
+        status: ReviewStatus::Approved,
+    }
+}
+
+fn submit(
+    root: &WorkRoot,
+    bank: &mut ReferenceBankFile,
+    records: Vec<ReferenceRecord>,
+) -> ColorizerResult<Vec<ReferenceRecord>> {
+    ingest_references(
+        root,
+        bank,
+        &ReferenceSubmission {
+            schema_version: SCHEMA_VERSION,
+            records,
+        },
+    )
+}
+
+#[test]
+fn reg_ref_precedence_rejects_conflicting_provenance() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = WorkRoot::create(tmp.path()).unwrap();
+    let strong = reference_fixture(&root);
+    let mut weak = strong.clone();
+    weak.ref_id = "weak".into();
+    weak.source_type = ReferenceSourceType::Provisional;
+    weak.priority = weak.source_type.priority();
+    weak.status = ReviewStatus::Provisional;
+    for (first, second) in [(&strong, &weak), (&weak, &strong)] {
+        let mut bank = ReferenceBankFile::default();
+        assert!(submit(&root, &mut bank, vec![first.clone(), second.clone()]).is_err());
+        assert!(bank.records.is_empty());
+        submit(&root, &mut bank, vec![first.clone()]).unwrap();
+        assert!(submit(&root, &mut bank, vec![second.clone()]).is_err());
+        assert_eq!(bank.records, vec![first.clone()]);
+        assert!(
+            submit(&root, &mut bank, vec![first.clone()])
+                .unwrap()
+                .is_empty()
+        );
+        let mut incompatible = first.clone();
+        incompatible.attribution = Some("changed".into());
+        assert!(submit(&root, &mut bank, vec![incompatible]).is_err());
+    }
+    let mut bank = ReferenceBankFile::default();
+    let mut left = strong.clone();
+    left.ref_id = "left".into();
+    left.character_id = Some("left".into());
+    let mut right = left.clone();
+    right.ref_id = "right".into();
+    right.character_id = Some("right".into());
+    assert_eq!(
+        submit(&root, &mut bank, vec![left, right]).unwrap().len(),
+        2
+    );
+}
+
+#[test]
+fn reg_schema_values_require_utc_and_valid_swatch_keys() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = WorkRoot::create(tmp.path()).unwrap();
+    let mut record = reference_fixture(&root);
+    let mut bank = ReferenceBankFile::default();
+    for bad in ["2026-02-30T00:00:00Z", "2026-12-21T00:00:00+00:00"] {
+        record.retrieved_utc = bad.into();
+        assert!(submit(&root, &mut bank, vec![record.clone()]).is_err());
+        assert!(bank.records.is_empty());
+    }
+    record.retrieved_utc = "2026-12-21T00:00:00.123Z".into();
+    submit(&root, &mut bank, vec![record.clone()]).unwrap();
+    record.retrieved_utc = "2026-12-21T01:00:00Z".into();
+    assert!(submit(&root, &mut bank, vec![record]).unwrap().is_empty());
+    let project = Project::new(
+        "fixture",
+        SourceSpec {
+            kind: SourceKind::Folder,
+            original_name: "fixture".into(),
+            page_count: 1,
+            chapter_metadata: None,
+        },
+        "1",
+    )
+    .unwrap();
+    let mut proposed = ColorBible {
+        schema_version: SCHEMA_VERSION,
+        revision: 0,
+        locked: false,
+        characters: vec![state("fixture", "base")],
+        content_sha256: Sha256Digest::from_bytes(b"fixture"),
+    };
+    let mut swatch = proposed.characters[0].swatches.remove("coat.base").unwrap();
+    swatch.evidence_ids = vec!["fixture".into()];
+    for bad in ["", "bad/key"] {
+        swatch.key = bad.into();
+        proposed.characters[0]
+            .swatches
+            .insert(bad.into(), swatch.clone());
+        assert!(lock_palette(&project, &proposed, &bank).is_err());
+        proposed.characters[0].swatches.clear();
+    }
+    swatch.key = "coat.base".into();
+    proposed.characters[0]
+        .swatches
+        .insert(swatch.key.clone(), swatch);
+    assert!(lock_palette(&project, &proposed, &bank).is_ok());
+}
+
 fn state(character: &str, outfit: &str) -> CharacterState {
     CharacterState {
         character_id: character.into(),

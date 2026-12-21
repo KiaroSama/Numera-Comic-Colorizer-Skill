@@ -184,7 +184,7 @@ fn symlinked_state_directory_does_not_change_destination_permissions() {
 }
 
 #[test]
-fn profile_lock_uses_one_key_across_processes() {
+fn reg_install_errors_profile_lock_uses_one_key_across_processes() {
     let fixture = Fixture::new();
     let profile = fixture
         .temp
@@ -220,6 +220,8 @@ fn profile_lock_uses_one_key_across_processes() {
     let rejected = run("update");
     assert!(!rejected.status.success());
     let error: Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    assert_eq!(error["code"], "VALIDATION");
+    assert_eq!(error["installer_reason"], "busy");
     assert!(
         error["message"]
             .as_str()
@@ -232,4 +234,40 @@ fn profile_lock_uses_one_key_across_processes() {
     let updated = run("update");
     assert!(updated.status.success(), "{updated:?}");
     assert_eq!(fs::read_dir(locks).unwrap().count(), 1);
+}
+
+#[test]
+fn reg_install_errors_conflict_and_invalid_input_are_distinguishable() {
+    let fixture = Fixture::new();
+    let profile = fixture.temp.path().join("profile");
+    let command = |action| {
+        let mut command = fixture.action(action);
+        command
+            .env("LOCALAPPDATA", &profile)
+            .env("XDG_STATE_HOME", &profile);
+        command
+    };
+    let invalid = command("update").output().unwrap();
+    assert!(!invalid.status.success());
+    let error: Value = serde_json::from_slice(&invalid.stdout).unwrap();
+    assert_eq!(error["code"], "VALIDATION");
+    assert_eq!(error["installer_reason"], "invalid");
+    let installed = command("install").output().unwrap();
+    assert!(installed.status.success(), "{installed:?}");
+    fs::write(fixture.target.join("skills/numera/SKILL.md"), b"edited").unwrap();
+    let before = snapshot(&fixture.target);
+    let rejected = command("update").output().unwrap();
+    assert!(!rejected.status.success());
+    let error: Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    assert_eq!(error["code"], "VALIDATION");
+    assert_eq!(error["installer_reason"], "conflict");
+    assert_eq!(before, snapshot(&fixture.target));
+    let unrelated = Command::new(env!("CARGO_BIN_EXE_numera-comic-colorizer"))
+        .current_dir(fixture.temp.path())
+        .args(["--json", "storage-report", "--project", "nonexistent"])
+        .output()
+        .unwrap();
+    assert!(!unrelated.status.success());
+    let error: Value = serde_json::from_slice(&unrelated.stdout).unwrap();
+    assert!(error.get("installer_reason").is_none());
 }

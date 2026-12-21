@@ -127,6 +127,18 @@ pub fn select_backend_for_api(
             Err(error) => failures.push(format!("{}: {error}", info.name)),
         }
     }
+    backend_after_discovery_failure(preference, software, &failures)
+}
+
+/// Resolve a completed discovery with no usable hardware adapter.
+pub fn backend_after_discovery_failure(
+    preference: DevicePreference,
+    software: bool,
+    failures: &[String],
+) -> CoreResult<(ComputeBackend, BackendInfo)> {
+    if preference == DevicePreference::Cpu {
+        return Ok(cpu("CPU explicitly selected", AdapterKind::CpuOnly));
+    }
     let reason = if !failures.is_empty() {
         failures.join("; ")
     } else if software {

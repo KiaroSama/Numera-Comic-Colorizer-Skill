@@ -33,6 +33,152 @@ fn snapshot(directory: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 #[test]
+fn reg_palette_scope_preserves_anonymous_approval() {
+    use colorizer_ir::{ColorBible, Sha256Digest};
+    use colorizer_review::RegionEvidence;
+    for historical in [false, true] {
+        let f = Flow::new(2);
+        let project = f.project_arg();
+        f.lock_palette(2);
+        f.build_masks(2);
+        let page_id = f.project().pages[1].page_id.clone();
+        let masks: MaskSet = read(f.work.join(format!("masks/{page_id}.json")));
+        let evidence = f.work.join(format!("masks/{page_id}.regions.json"));
+        let mut rows: RegionEvidence = read(&evidence);
+        for row in &mut rows.regions {
+            row.character_id = None;
+            row.state_id = None;
+            row.swatch_key = None;
+        }
+        let plane = |path: &colorizer_ir::RelativeWorkPath| {
+            image::open(f.work.join(path.as_str()))
+                .unwrap()
+                .into_luma8()
+                .into_raw()
+        };
+        write(
+            f.temp.path().join("manual.json"),
+            &json!({
+                "width":masks.width,"height":masks.height,"p":plane(&masks.p_relpath),
+                "e":plane(&masks.e_relpath),"u":plane(&masks.u_relpath),"a":plane(&masks.a_relpath),
+                "regions":rows.regions
+            }),
+        );
+        f.ok([
+            "masks",
+            "revise",
+            "--project",
+            project,
+            "--page",
+            page_id.as_str(),
+            "--override",
+            "manual.json",
+        ]);
+        f.compose();
+        if historical {
+            let file = f.work.join(format!("rendered/{page_id}.evidence.json"));
+            let mut author: Value = read(&file);
+            let palette: ColorBible = read(f.work.join("color-bible.json"));
+            author["palette_sha256"] = json!(Sha256Digest::from_bytes(
+                &serde_json::to_vec(&(palette.locked, &palette.characters)).unwrap()
+            ));
+            write(file, &author);
+        }
+        f.review();
+        let output = f.work.join(format!("rendered/{page_id}.png"));
+        let pack = f.work.join(format!("review/{page_id}/pack.json"));
+        let before = [fs::read(&output).unwrap(), fs::read(&pack).unwrap()];
+        f.ok([
+            "palette",
+            "revise",
+            "--project",
+            project,
+            "--character",
+            "character-1",
+            "--state",
+            "default",
+            "--swatch",
+            "cloth.base=FCFEFD",
+        ]);
+        let resumed = f.ok(["resume", "--project", project]);
+        assert!(
+            resumed["recovery"]["accepted_pages"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(page_id)),
+            "{resumed}"
+        );
+        assert_eq!(fs::read(&output).unwrap(), before[0]);
+        assert_eq!(fs::read(&pack).unwrap(), before[1]);
+        // Only the named page needs its stale swatch rebound to the revised palette.
+        f.resolve_masks(f.project().pages[0].page_id.as_str(), "character-1");
+        f.compose();
+        f.review();
+        f.ok(["export", "--project", project, "--out", "book.cbz"]);
+        assert_eq!(fs::read(&output).unwrap(), before[0]);
+        let mut changed: Value = read(&evidence);
+        changed["regions"][0]["srgb"] = json!([10, 20, 30]);
+        write(evidence, &changed);
+        assert!(
+            !run(
+                f.temp.path(),
+                ["export", "--project", project, "--out", "blocked.cbz"]
+            )
+            .status
+            .success()
+        );
+    }
+}
+
+#[test]
+fn reg_derived_alias() {
+    let f = Flow::new(2);
+    let page = f.project().pages[0].page_id.clone();
+    let overlay = f.work.join(format!("masks/{page}.overlay.png"));
+    let sentinel = f.temp.path().join("sentinel");
+    fs::write(&sentinel, b"do not overwrite").unwrap();
+    fs::hard_link(&sentinel, &overlay).unwrap();
+    f.ok([
+        "masks",
+        "build",
+        "--project",
+        f.project_arg(),
+        "--page",
+        page.as_str(),
+    ]);
+    image::open(&overlay).unwrap();
+    assert_eq!(fs::read(&sentinel).unwrap(), b"do not overwrite");
+
+    let crop = f.work.join("references/crop.png");
+    fs::hard_link(&sentinel, &crop).unwrap();
+    let image = image::DynamicImage::ImageLuma8(image::GrayImage::new(4, 4));
+    let digest = colorizer_vision::extract_reference_crop(&image, [0, 0, 2, 2], &crop).unwrap();
+    assert_eq!(
+        digest,
+        colorizer_ir::Sha256Digest::from_bytes(&fs::read(&crop).unwrap())
+    );
+    assert_eq!(image::open(&crop).unwrap().width(), 2);
+    assert_eq!(fs::read(&sentinel).unwrap(), b"do not overwrite");
+
+    fs::remove_file(&overlay).unwrap();
+    fs::hard_link(&sentinel, &overlay).unwrap();
+    let second = &f.project().pages[1];
+    fs::write(
+        f.work.join(second.canonical_relpath.as_str()),
+        b"invalid source",
+    )
+    .unwrap();
+    let before = snapshot(&f.work.join("masks"));
+    let failed = run(
+        f.temp.path(),
+        ["masks", "build", "--project", f.project_arg()],
+    );
+    assert!(!failed.status.success());
+    assert_eq!(snapshot(&f.work.join("masks")), before);
+    assert_eq!(fs::read(&sentinel).unwrap(), b"do not overwrite");
+}
+
+#[test]
 fn rejected_mask_evidence_does_not_poison_a_corrected_retry() {
     let f = Flow::new(1);
     let page = f.project().pages[0].page_id.clone();

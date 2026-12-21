@@ -14,7 +14,10 @@ pub(super) fn page_scope(doc: &Document, id: ObjectId) -> ColorizerResult<Option
 
 type Uses<'a> = BTreeMap<ObjectId, Vec<&'a Dictionary>>;
 
-pub(super) fn reachable<'a>(doc: &'a Document, pages: &[ObjectId]) -> ColorizerResult<Uses<'a>> {
+pub(super) fn reachable<'a>(
+    doc: &'a Document,
+    pages: &[ObjectId],
+) -> ColorizerResult<(Uses<'a>, HashSet<ObjectId>)> {
     // Output bytes do not bound the number of object and scope pairs.
     const MAX_RESOURCE_STEPS: usize = 1 << 20;
     collect(doc, pages, MAX_RESOURCE_STEPS)
@@ -24,7 +27,7 @@ fn collect<'a>(
     doc: &'a Document,
     pages: &[ObjectId],
     mut remaining: usize,
-) -> ColorizerResult<Uses<'a>> {
+) -> ColorizerResult<(Uses<'a>, HashSet<ObjectId>)> {
     // Charge before every insertion, including a whole array or dictionary
     // before adding any of its values to the work list.
     let mut charge = |count: usize| -> ColorizerResult<()> {
@@ -36,6 +39,7 @@ fn collect<'a>(
     let mut seen = HashSet::new();
     let mut roots = HashSet::new();
     let mut streams = Uses::new();
+    let mut glyphs = HashSet::new();
     let mut stack = Vec::new();
     for &id in pages {
         charge(1)?;
@@ -83,9 +87,20 @@ fn collect<'a>(
                 if matches!(
                     dict.get_deref(b"Subtype", doc).and_then(Object::as_name),
                     Ok(b"Type3")
-                ) && let Ok(local) = dict.get_deref(b"Resources", doc).and_then(Object::as_dict)
-                {
-                    scope = local;
+                ) {
+                    if let Ok(local) = dict.get_deref(b"Resources", doc).and_then(Object::as_dict) {
+                        scope = local;
+                    }
+                    if let Ok(procedures) =
+                        dict.get_deref(b"CharProcs", doc).and_then(Object::as_dict)
+                    {
+                        charge(procedures.len())?;
+                        for (_, value) in procedures.iter() {
+                            if let Ok((Some(id), Object::Stream(_))) = doc.dereference(value) {
+                                glyphs.insert(id);
+                            }
+                        }
+                    }
                 }
                 dict
             }
@@ -95,7 +110,7 @@ fn collect<'a>(
         charge(fields.len())?;
         stack.extend(fields.iter().map(|(_, value)| (value, scope)));
     }
-    Ok(streams)
+    Ok((streams, glyphs))
 }
 
 fn rgb(doc: &Document, color: &Object) -> bool {
@@ -188,16 +203,17 @@ mod tests {
             "ColorSpace"=>names,"XObject"=>dictionary! {"Photo"=>image},
             "Font"=>dictionary! {"B"=>inherited}
         }});
-        let uses = reachable(&doc, &[a, b]).unwrap();
+        let (uses, glyphs) = reachable(&doc, &[a, b]).unwrap();
         let ink = Object::from("Ink");
         assert_eq!(uses[&image].len(), 2);
         assert!(supported(&doc, &ink, &uses[&image]));
         assert!(supported(&doc, &ink, &uses[&glyph]));
+        assert_eq!(glyphs, HashSet::from([glyph]));
         let c = doc.add_object(dictionary! {"Resources"=>dictionary! {
             "ColorSpace"=>dictionary! {"Ink"=>"DeviceGray"},
             "XObject"=>dictionary! {"Photo"=>image}
         }});
-        let mixed = reachable(&doc, &[a, b, c]).unwrap();
+        let (mixed, _) = reachable(&doc, &[a, b, c]).unwrap();
         assert!(!supported(&doc, &ink, &mixed[&image]));
         assert!(matches!(
             collect(&doc, &[a, b, c], 8),

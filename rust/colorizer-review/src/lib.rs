@@ -16,8 +16,9 @@ pub use evidence::{
 };
 pub use gate::{PublicationApproval, publication_gate, publication_gate_with_lock};
 pub use ledger::{
-    ReviewPass, load_ledger, record_review, record_review_with_lock, review_blockers_with_lock,
-    review_entry, review_receipt, review_receipt_with_lock, verify_review,
+    ReviewPass, current_visual_findings_with_lock, load_ledger, record_review,
+    record_review_with_lock, review_blockers_with_lock, review_entry, review_receipt,
+    review_receipt_with_lock, validate_review_submission_with_lock, verify_review,
 };
 pub use pack::{ReviewItem, ReviewPack, build_review_pack};
 pub use policy::{DefectPolicy, QaPolicy, QaThresholds, Threshold};

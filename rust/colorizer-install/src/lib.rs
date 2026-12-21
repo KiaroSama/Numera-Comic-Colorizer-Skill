@@ -16,6 +16,8 @@ pub use apply::{
 pub use error::{InstallError, InstallResult};
 #[cfg(feature = "verification")]
 pub use inventory::verify_package_links;
+#[cfg(feature = "verification")]
+pub use transaction::verify_update_recovery;
 pub use types::{
     InstallConflict, InstallMode, InstallPlan, InstallPreview, InstallReceipt, OWNERSHIP_MANIFEST,
     OWNERSHIP_MARKER, OwnedFileRecord, OwnershipManifest, PluginFormat,

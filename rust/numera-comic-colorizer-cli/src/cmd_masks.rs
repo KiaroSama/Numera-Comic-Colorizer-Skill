@@ -7,10 +7,22 @@ use colorizer_vision::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs,
     io::Read,
     path::{Path, PathBuf},
 };
+
+fn checked_bindings(rows: Vec<RequiredRegion>) -> ColorizerResult<BTreeMap<u16, RequiredRegion>> {
+    let mut bindings = BTreeMap::new();
+    for row in rows {
+        let label = row.label;
+        if bindings.insert(label, row).is_some() {
+            return Err(invalid(format!("duplicate region evidence label {label}")));
+        }
+    }
+    Ok(bindings)
+}
 
 pub(crate) fn load(
     root: &WorkRoot,
@@ -170,6 +182,7 @@ fn protected_bounds(mask: &[u8], width: u32, [x, y, w, h]: [u32; 4]) -> Vec<[u32
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Override {
     width: u32,
     height: u32,
@@ -405,7 +418,9 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
                 None => (source(&root, page)?, None),
             };
             let policy = ProtectionPolicy::default();
+            let mut automatic_shapes = Vec::new();
             let (m, b, r, old) = if let Some((current, buffers, evidence, bindings)) = transformed {
+                let bindings = checked_bindings(bindings)?;
                 let (m, b, r) = if matches!(action, Masks::Refine { .. }) {
                     colorizer_vision::apply_label_revision(page, &current, buffers, &root)?
                 } else {
@@ -418,6 +433,7 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
             {
                 let (m, before, r) = load(&root, page)?;
                 let o: Override = read(r#override)?;
+                let bindings = checked_bindings(o.regions)?;
                 let base_dir = r#override.parent().unwrap_or_else(|| Path::new("."));
                 let plane = |name, inline, png: Option<&Path>| {
                     load_plane(name, inline, png, base_dir, page.width, page.height)?
@@ -492,24 +508,25 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
                         }),
                     },
                 )?;
-                (m, b, regions, Some((r, o.regions, removed)))
+                (m, b, regions, Some((r, bindings, removed)))
             } else {
                 let prior_u = page
                     .mask_rev
                     .map(|_| load(&root, page).map(|(_, buffers, _)| buffers.u))
                     .transpose()?;
-                let (m, b, r) = colorizer_vision::build_masks_retaining_uncertainty(
+                let (m, b, r, shapes) = colorizer_vision::masks::build_masks_with_shapes(
                     page,
                     &img,
                     &policy,
                     &root,
                     prior_u.as_deref(),
                 )?;
+                automatic_shapes = shapes;
                 page.mask_rev = Some(m.revision);
                 page.invalidate_color();
                 (m, b, r, None)
             };
-            let (bubble_bounds, text_bounds, bindings) = match old {
+            let (bubble_bounds, text_bounds, mut bindings) = match old {
                 Some((old, bindings, removed)) => {
                     let retain = |bounds: Vec<[u32; 4]>| -> ColorizerResult<Vec<[u32; 4]>> {
                         if !removed {
@@ -533,34 +550,25 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
                         bindings,
                     )
                 }
-                None => {
-                    let detection = colorizer_vision::detect_protection(&img, policy.halo)?;
-                    (
-                        detection
-                            .shapes
-                            .iter()
-                            .filter(|s| {
-                                matches!(
-                                    s.kind,
-                                    ProtectionKind::Balloon | ProtectionKind::OpenBalloon
-                                )
-                            })
-                            .flat_map(|s| protected_bounds(&b.p, page.width, s.bounds))
-                            .collect(),
-                        detection
-                            .shapes
-                            .iter()
-                            .filter(|s| s.kind == ProtectionKind::TextOrMark)
-                            .map(|s| s.bounds)
-                            .collect(),
-                        Vec::new(),
-                    )
-                }
+                None => (
+                    automatic_shapes
+                        .iter()
+                        .filter(|s| {
+                            matches!(
+                                s.kind,
+                                ProtectionKind::Balloon | ProtectionKind::OpenBalloon
+                            )
+                        })
+                        .flat_map(|s| protected_bounds(&b.p, page.width, s.bounds))
+                        .collect(),
+                    automatic_shapes
+                        .iter()
+                        .filter(|s| s.kind == ProtectionKind::TextOrMark)
+                        .map(|s| s.bounds)
+                        .collect(),
+                    BTreeMap::new(),
+                ),
             };
-            let mut bindings = bindings
-                .into_iter()
-                .map(|r| (r.label, r))
-                .collect::<std::collections::BTreeMap<_, _>>();
             let mut regions = Vec::new();
             for r in &r.regions {
                 let row = bindings.remove(&r.id).unwrap_or(RequiredRegion {
@@ -613,6 +621,9 @@ pub(crate) fn run(action: Masks) -> ColorizerResult<Value> {
         Ok(Value::Array(result))
     })
 }
+
+#[cfg(test)]
+mod mask_detection_tests;
 
 #[cfg(test)]
 mod tests {

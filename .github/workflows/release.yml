@@ -86,38 +86,8 @@ jobs:
               exit 1
             fi
           done
-          find_run() {
-            local workflow=$1 event=$2 ref=$3 runs
-            runs=$(gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs" \
-              -f head_sha="$COMMIT_SHA" -f event="$event" -f branch="$ref" -F per_page=20) || return
-            jq -c --arg sha "$COMMIT_SHA" --arg event "$event" --arg ref "$ref" '
-              .workflow_runs
-              | map(select(.head_sha == $sha and .event == $event and .head_branch == $ref))
-              | .[0]
-            ' <<< "$runs"
-          }
-          require_success() {
-            local run=$1 workflow=$2 ref=$3
-            jq -er 'select(.status == "completed" and .conclusion == "success") | .id' <<< "$run" || {
-              printf 'The latest %s run on %s at %s must finish successfully.\n' "$workflow" "$ref" "$COMMIT_SHA" >&2
-              return 1
-            }
-          }
-          CI_REF=main
-          CI_RUN=$(find_run ci.yml push main)
-          COVERAGE_RUN=$(find_run coverage.yml push main)
-          require_success "$COVERAGE_RUN" Coverage main
-          if [[ "$CI_RUN" == null ]]; then
-            CI_REF="$TAG"
-            CI_RUN=$(find_run ci.yml push "$TAG")
-          fi
-          CI_RUN_ID=$(require_success "$CI_RUN" CI "$CI_REF")
-          GITLEAKS_RUN=$(find_run gitleaks.yml push "$TAG")
-          GITLEAKS_RUN_ID=$(require_success "$GITLEAKS_RUN" 'Gitleaks push' "$TAG")
-          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${CI_RUN_ID}/jobs?filter=latest&per_page=100" \
-            | jq -e '.total_count == 8 and all(.jobs[]; .status == "completed" and .conclusion == "success")' >/dev/null
-          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITLEAKS_RUN_ID}/jobs?filter=latest&per_page=100" \
-            | jq -e '.total_count == 1 and (.jobs[0] | .name == "Gitleaks secret scan" and .status == "completed" and .conclusion == "success")' >/dev/null
+          CI_RUN_ID=$(bash .github/scripts/check-release-scans.sh "$COMMIT_SHA" "$TAG")
+          [[ "$CI_RUN_ID" =~ ^[1-9][0-9]*$ ]]
           protection=$(gh api "repos/${GITHUB_REPOSITORY}/environments/numera-signing")
           if ! jq -e '(.protection_rules | length) > 0 or .deployment_branch_policy != null' <<< "$protection" >/dev/null; then
             echo 'Configure deployment protection on the numera-signing environment before releasing.' >&2

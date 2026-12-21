@@ -136,7 +136,7 @@ target="$HOME/.local/share/numera-copilot"
 # ./bin/numera-comic-colorizer uninstall --target "$target"
 ```
 
-Use a separate target outside the source for each plugin. The CLI checks both skills, required entry points and linked documents before it replaces any files.
+Use a separate target outside the source for each plugin. For current bundles, the CLI checks both skills, required entry points and linked documents before it replaces any files. An older versionless Claude layout can be compatible with the historical single loader. Its install receipt alone does not establish that both skills are available. In Claude, verify the loaded `numera-comic-colorizer` and `numera-comic-colorizer-character-sheets` entries and upgrade using the current signed bundle and the same target if either is missing.
 
 | `--format` | Installed layout |
 | --- | --- |
@@ -153,12 +153,17 @@ Use a separate target outside the source for each plugin. The CLI checks both sk
 | `skills-only` | Both skill folders under `<target>/skills/` |
 
 Use `portable-binary` only with a platform source and its own target. It installs the CLI under `bin/`.
+On Unix, the source must have the owner execute bit set. A byte-identical installed binary must also be owner-executable; restore that permission before updating. The installer never changes permissions on an existing file to repair its mode.
 
 On Windows, the installer creates its lock under `%LOCALAPPDATA%\numera-comic-colorizer\locks`. A packaged app can redirect that directory on first use. The installer rechecks the resolved directory and file identity before making changes. Run one installer at a time for a given target across different profiles or packaged and unpackaged shells. Their lock directories can differ.
 
 Add `--preview --json` to install, update or uninstall to see relative paths in `write` and `remove`. Preview refuses a pending transaction and leaves it alone. A regular operation checks the target again and handles recovery under its lock. Back up edits before using `--overwrite-modified`. Unowned files at a required path block installation.
 
-Choose a target that supports hard links, such as NTFS on Windows. Install, update and removal check link support before moving any existing files. The installer retains a staged link until it commits or rolls back. If recovery stops, close the host and back up the installation, including hidden files, before retrying. Keep the transaction directory, backups and journal intact. Check the marker in `.numera-comic-colorizer-transaction/`.
+Uninstall requires the ownership manifest. It skips owned files that are already absent, so the preview and receipt list only files that would actually be removed. Modified, unreadable or substituted paths block removal. A file missing at planning time that reappears before commit also blocks removal.
+
+Installer failures retain the `VALIDATION` code in JSON and may include an `installer_reason`. Automation can distinguish `busy`, `changed`, `conflict`, `unsupported_links`, `rollback`, and `cleanup`; validation failures, unsafe paths, missing assets and lower-level errors have their own reason values. A rollback failure requires preserving the recovery files and reviewing the message before retrying.
+
+Choose a target that supports hard links, such as NTFS on Windows. Installs and updates that stage new files need hard link support. A Windows removal-only transaction may proceed without link creation. On other platforms, removal also needs hard link support for backups. The installer retains a staged link until it commits or rolls back. If recovery stops, close the host and back up the installation, including hidden files, before retrying. Keep the transaction directory, backups and journal intact. Check the marker in `.numera-comic-colorizer-transaction/`.
 
 - **Pending rollback**. When only `pending.json` exists, a separate file can block rollback. Editing a newly published file in place also changes its staged hard link. In either case, copy the affected file outside the installation and verify your edits. Move the installed file to a separate safe location outside the installation. Leave the transaction directory and its contents alone. Retry the same command with the same target. The `update` command rolls back the interrupted changes and then applies the requested update in one run. After it succeeds, compare your saved copy with the updated file before reapplying edits. If the command removes that path, keep your copy outside the installation.
 - **Committed update**. If `committed.json` exists, cleanup must preserve the published version. Copy your edits outside the installation. Check the affected entry's `after` digest against the original signed package. If the target and its staged name still refer to the same file, restore the verified bytes in place, keeping the hard link intact. A replacement by rename breaks that link. If the stage is already gone, restore the target to the recorded digest before retrying. If you cannot confirm the digest or the link was broken, keep the old installation and its journal untouched and install into a fresh directory. Reapply your saved edits only after verification.

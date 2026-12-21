@@ -79,7 +79,7 @@ fn review_passthrough(project: &Project, root: &WorkRoot) {
 }
 
 #[test]
-fn cbz_passthrough_preserves_the_reviewed_pixels_across_decoder_upgrades() {
+fn reg_jpeg_passthrough_preserves_the_reviewed_pixels_across_decoder_upgrades() {
     use colorizer_ir::{Sha256Digest, commit_project};
     use std::io::Read;
 

@@ -52,6 +52,8 @@ jobs:
   gate:
     name: Publish and enforce Rust workspace coverage
     needs: measure
+    # A deliberate cancellation leaves no new status or Pages artifact.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -62,14 +64,20 @@ jobs:
       - name: Publish exact-SHA coverage
         id: result
         env:
+          MEASUREMENT: ${{ needs.measure.result }}
           COVERED: ${{ needs.measure.outputs.covered }}
           TOTAL: ${{ needs.measure.outputs.total }}
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$COVERED" =~ ^(0|[1-9][0-9]*)$ && "$TOTAL" =~ ^[1-9][0-9]*$ ]]
-          (( COVERED <= TOTAL ))
+          if [[ "$MEASUREMENT" != success || ! "$COVERED" =~ ^(0|[1-9][0-9]{0,14})$ || ! "$TOTAL" =~ ^[1-9][0-9]{0,14}$ ]] || (( COVERED > TOTAL )); then
+            gh api --silent --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
+              -f context=coverage -f state=error \
+              -f description="Rust coverage measurement failed" \
+              -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            exit 1
+          fi
           percentage=$(LC_ALL=C awk -v covered="$COVERED" -v total="$TOTAL" 'BEGIN { printf "%.2f%%", 100 * covered / total }')
           state=failure
           if (( 100 * COVERED > 85 * TOTAL )); then

@@ -64,7 +64,13 @@ pub fn review_entry(
 ) -> ColorizerResult<ReviewEntry> {
     let _lock = root.lock()?;
     let page = files::page(project, page_id)?;
-    let (current, pack) = evidence(project, root, page, None)?;
+    let (current, pack) = evidence(
+        project,
+        root,
+        page,
+        None,
+        &mut crate::evidence::SourceDigests::default(),
+    )?;
     if !pack.items.iter().any(|item| item.item_id == pass.item_id) {
         return Err(ColorizerError::Conflict(format!(
             "unknown review item {}",
@@ -126,8 +132,33 @@ pub(crate) fn verify_with_reports(
     root: &WorkRoot,
     reports: &BTreeMap<PageId, Sha256Digest>,
 ) -> ColorizerResult<ReviewReceipt> {
+    verify_with_reports_in_pass(
+        project,
+        root,
+        reports,
+        &mut crate::evidence::SourceDigests::default(),
+    )
+}
+
+pub(crate) fn verify_with_reports_in_pass(
+    project: &Project,
+    root: &WorkRoot,
+    reports: &BTreeMap<PageId, Sha256Digest>,
+    digests: &mut crate::evidence::SourceDigests,
+) -> ColorizerResult<ReviewReceipt> {
     project.validate()?;
     let ledger = load_ledger(root)?;
+    let expected = expected_for_ledger(project, root, &ledger, reports, digests)?;
+    ledger.verify(&expected)
+}
+
+fn expected_for_ledger(
+    project: &Project,
+    root: &WorkRoot,
+    ledger: &ReviewLedger,
+    reports: &BTreeMap<PageId, Sha256Digest>,
+    digests: &mut crate::evidence::SourceDigests,
+) -> ColorizerResult<Vec<ReviewEntry>> {
     let mut expected = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for row in &ledger.entries {
@@ -142,11 +173,99 @@ pub(crate) fn verify_with_reports(
             project,
             root,
             page,
-            &ledger,
+            ledger,
             reports.get(&page.page_id),
+            digests,
         )?);
     }
-    ledger.verify(&expected)
+    Ok(expected)
+}
+
+/// Validate a complete submission even when its reviewer explicitly rejects an item.
+pub fn validate_review_submission_with_lock(
+    project: &Project,
+    root: &WorkRoot,
+    ledger: &ReviewLedger,
+    lock: &WorkspaceLock,
+) -> ColorizerResult<()> {
+    root.validate_lock(lock)?;
+    project.validate()?;
+    let expected = expected_for_ledger(
+        project,
+        root,
+        ledger,
+        &BTreeMap::new(),
+        &mut crate::evidence::SourceDigests::default(),
+    )?;
+    ledger.validate_bindings(&expected)
+}
+
+/// Return visual defects only from the current page and its complete, verified review.
+pub fn current_visual_findings_with_lock(
+    project: &Project,
+    root: &WorkRoot,
+    page: &Page,
+    report: &colorizer_ir::QaReport,
+    lock: &WorkspaceLock,
+) -> ColorizerResult<Vec<colorizer_ir::DefectFinding>> {
+    root.validate_lock(lock)?;
+    let ledger = match load_ledger(root) {
+        Ok(ledger) => ledger,
+        Err(ColorizerError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(error),
+    };
+    let entries: Vec<_> = ledger
+        .entries
+        .into_iter()
+        .filter(|row| row.page_id == page.page_id)
+        .collect();
+    if entries.iter().all(|row| row.defects.is_empty())
+        || entries.iter().any(|row| {
+            Some(row.artifact_rev) != page.review_artifact_revision()
+                || row.rendered_sha256 != report.rendered_sha256
+                || row.source_sha256 != report.source_sha256
+        })
+    {
+        return Ok(Vec::new());
+    }
+    let local = ReviewLedger { entries, ..ledger };
+    let expected = match expected_for_page(
+        project,
+        root,
+        page,
+        &local,
+        None,
+        &mut crate::evidence::SourceDigests::default(),
+    ) {
+        Ok(expected) => expected,
+        Err(ColorizerError::DigestMismatch(_) | ColorizerError::MissingArtifact(_)) => {
+            return Ok(Vec::new());
+        }
+        Err(ColorizerError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(error),
+    };
+    if local.entries.iter().any(|row| {
+        !expected
+            .iter()
+            .any(|item| row.review_pack_sha256 == item.review_pack_sha256)
+    }) {
+        return Ok(Vec::new());
+    }
+    if let Err(error) = local.validate_bindings(&expected) {
+        return match error {
+            ColorizerError::DigestMismatch(_) => Ok(Vec::new()),
+            other => Err(other),
+        };
+    }
+    Ok(local
+        .entries
+        .into_iter()
+        .flat_map(|entry| entry.defects)
+        .collect())
 }
 
 fn expected_for_page(
@@ -155,14 +274,31 @@ fn expected_for_page(
     page: &Page,
     ledger: &ReviewLedger,
     inspected: Option<&Sha256Digest>,
+    digests: &mut crate::evidence::SourceDigests,
 ) -> ColorizerResult<Vec<ReviewEntry>> {
-    let (current, pack) = evidence(project, root, page, inspected)?;
+    let (current, pack) = evidence(project, root, page, inspected, digests)?;
     for entry in ledger
         .entries
         .iter()
         .filter(|entry| entry.page_id == page.page_id)
     {
         validate_pass(entry, &ledger.run_id, &current)?;
+        for finding in &entry.defects {
+            if finding.page_id != page.page_id
+                || finding.region_id.as_ref().is_some_and(|id| {
+                    !current.edit.as_ref().is_some_and(|edit| {
+                        edit.regions
+                            .regions
+                            .iter()
+                            .any(|region| region.label.to_string() == id.as_str())
+                    })
+                })
+            {
+                return Err(invalid(
+                    "review finding is not bound to a current page region",
+                ));
+            }
+        }
     }
     pack.items
         .iter()
@@ -200,13 +336,14 @@ pub fn review_blockers_with_lock(
             .push(entry);
     }
     let mut blocked = BTreeMap::new();
+    let mut digests = crate::evidence::SourceDigests::default();
     for page in marked {
         let local = ReviewLedger {
             schema_version: ledger.schema_version,
             run_id: ledger.run_id.clone(),
             entries: by_page.remove(&page.page_id).unwrap_or_default(),
         };
-        if let Err(error) = expected_for_page(project, root, page, &local, None)
+        if let Err(error) = expected_for_page(project, root, page, &local, None, &mut digests)
             .and_then(|expected| local.verify(&expected))
         {
             blocked.insert(
@@ -223,8 +360,9 @@ fn evidence(
     root: &WorkRoot,
     page: &Page,
     inspected: Option<&Sha256Digest>,
+    digests: &mut crate::evidence::SourceDigests,
 ) -> ColorizerResult<(Current, ReviewPack)> {
-    let (qa, policy, current) = qa::review_report(project, root, page, inspected)?;
+    let (qa, policy, current) = qa::review_report_in_pass(project, root, page, inspected, digests)?;
     let pack = current_pack(root, page, &current, &qa, policy.as_ref())?;
     Ok((current, pack))
 }

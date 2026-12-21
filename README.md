@@ -86,7 +86,7 @@ claude plugin install numera-comic-colorizer@numera-comic-colorizer-skill
 claude plugin details numera-comic-colorizer
 ```
 
-The marketplace installs both skills. Download the signed platform ZIP separately for the CLI. To check a project installation before writing files, run this command from the extracted platform directory on Linux.
+The current marketplace packages install both skills. Download the signed platform ZIP separately for the CLI. For an older versionless Claude installation, [check both skill entries and upgrade](docs/plugin-installation.md). To check a project installation before writing files, run this command from the extracted platform directory on Linux.
 
 ```sh
 ./bin/numera-comic-colorizer install --source . --client codex --project /path/to/project --preview --json
@@ -149,6 +149,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Status failed.' }
 | `qa repair`, `repair plan`, `repair reopen --page <ID>` | Plan repairs for failed regions or explicitly reopen a reviewed page for fresh composition. `qa check` records a round after validating the new render. |
 | `recolor` | Update only the work affected by a character-state palette revision. |
 | `preview` | Save an explicitly unfinished PNG preview folder. |
+| `private-proof` | Save an unfinished PDF for private review after cast approval. Use a new filename ending in `.proof.pdf`. |
+| `storage-report` | Show how much space a chapter uses, accounting for shared files without deleting anything. |
+| `estimate` | Estimate managed CPU and GPU buffers before composing a chapter. |
 | `export` | Write a page folder, CBZ, or raster PDF after QA passes. Select compression with `--quality`. |
 | `batch plan`, `batch merge`, `batch status` | Assign roles with `--assignments` and merge complete, current batches. See the [receipt format](skills/numera-comic-colorizer/references/parallel-workflow.md#batch-receipts). |
 | `resume` | Recover committed state and reconcile pending work. |
@@ -157,7 +160,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Status failed.' }
 | `update` | Update owned assets. |
 | `uninstall` | Remove owned assets. |
 
-Use `--json` for structured output on stdout. Diagnostics go to stderr. `compose --device auto` prefers a supported hardware GPU and reports any CPU fallback. `--device gpu` requires a GPU. Use `doctor --device cpu` and `compose --device cpu` on machines without a GPU. Both skip adapter discovery. Use `doctor --device gpu` and `compose --device gpu` to require hardware for the linear composition kernel in both coloring modes. Import, mask generation, color-field construction, QA and encoding run on the CPU in either mode. Use `--budget-mib` on `compose` and `guide project` to limit managed buffers. Each command defaults to 512 MiB. See [memory accounting](docs/performance.md).
+Use `--json` for structured output on stdout. A command execution error can return a JSON object with `ok: false`, `code` and `message` on stdout and a failing exit status. Parser and output-stream errors may leave no usable JSON, with diagnostics on stderr. Check the exit status and expected JSON structure before saving a new result or approval packet. Preserve existing reviewed files. `compose --device auto` prefers a supported hardware GPU and reports any CPU fallback. `--device gpu` requires a GPU. Use `doctor --device cpu` and `compose --device cpu` on machines without a GPU. Both skip adapter discovery. Use `doctor --device gpu` and `compose --device gpu` to require hardware for the linear composition kernel in both coloring modes. Import, mask generation, color-field construction, QA and encoding run on the CPU in either mode. Use `--budget-mib` on `compose` and `guide project` to limit managed buffers. Each command defaults to 512 MiB. See [memory accounting](docs/performance.md).
 
 Use one still image for each page or host original. Split animated PNGs, animated WebPs and multipage TIFFs before submitting them. Numera reads JPEGs with separate component scans directly, including supported RGB images embedded in PDFs. [Check colors after an older import](docs/compatibility.md#still-images-and-chapter-metadata)
 
@@ -177,7 +180,7 @@ For fixed-size host output, pass `jobs prepare --target-size <WIDTHxHEIGHT>` if 
 
 When you reopen an older chapter, run `qa verify-review --project <path>` with the existing valid ledger. This records accepted, already-colored pages without asking for a render. Check `recovery.blocked_review_reasons` in `status` or `resume` if an approved page is missing. Restore the matching evidence first. If a JPEG imported by an older version looks too dark, [reimport the original in a new workspace](docs/compatibility.md#supported-formats) and review the corrected page.
 
-Before `export`, run `qa check --fail-on-defects` and `qa verify-review`. Strict QA writes the complete page report and exits unsuccessfully if any page fails. After recomposing a page, run QA again before planning repairs. The planner verifies current evidence using the saved QA policy. Plain `qa check` provides the report for repair planning. Run `qa package` on the exported container to verify delivery. It rechecks the current cast approval, page QA and visual review against the same locked project used to inspect the delivery. If the render has changed, repeat QA and review before exporting again. Treat previews as unfinished.
+Before `export`, run `qa check --fail-on-defects` for the built-in policy, or `qa check --policy <policy.json> --fail-on-defects` for the selected custom policy, then `qa verify-review`. Strict QA writes the complete page report and exits unsuccessfully if any page fails. Every explicit check without `--policy` selects the built-in policy. Repeat review after changing policies or recomposing. Run QA with the selected policy again before planning repairs. The planner verifies current evidence using the saved QA policy. A check without `--fail-on-defects` provides the report for repair planning. Run `qa package` on the exported container to verify delivery. It rechecks the current cast approval, page QA and visual review against the same locked project used to inspect the delivery. If the render has changed, repeat QA and review before exporting again. Treat previews as unfinished.
 
 ```text
 export --project <path> --out <path> [--format png-dir|cbz|pdf] [--quality very-low|low|medium|high|lossless]
@@ -203,6 +206,22 @@ In your host, invoke `numera-comic-colorizer-character-sheets` to prepare six-vi
 With supplied character artwork, the agent inspects the actual page and reference images, proposes the appearance and material for each editable label, and records ambiguity. The local CLI verifies the returned mapping against current evidence before palette approval. An explicit manual import is available when assignments are known. [Reference workflow](skills/numera-comic-colorizer/references/reference-research.md#supplied-character-artwork) · [Replayable correspondence example](examples/character-correspondence/) · [Live acceptance](docs/character-correspondence-acceptance.md) · [Manual material manifest](examples/character-references/materials.json)
 
 For pages shared by two language editions, register a color proposal against each original with `guide project`. [Paired-edition guides](docs/paired-edition-guides.md)
+
+### Reopen a delivery
+
+Choose a `.cbz` or `.pdf` filename if you plan to import the result again. An explicit `export --format` accepts a custom name. `qa package` recognizes the container from its bytes, while CLI `import` uses the filename extension. For example, copy a PDF named `edition.data` to `edition.pdf` before importing it. Library callers can select `InputSpec::Pdf` or `InputSpec::Cbz` directly.
+
+### Check space and review an unfinished chapter
+
+```sh
+numera-comic-colorizer storage-report --project Book
+numera-comic-colorizer estimate --project Book --budget-mib 512 --mode region-flat
+numera-comic-colorizer private-proof --project Book --out chapter.proof.pdf
+```
+
+`storage-report` counts file lengths under `work/`. Shared files count once in the unique total. If a file cannot be inspected or the identity check reaches its limit, the unique total is unknown. The report excludes deliveries stored elsewhere and never deletes data. `estimate` checks managed buffers without decoding full pages, starting the GPU or spending an image attempt. The estimate includes committed palette dependencies. New dependencies, device availability and actual process memory can change the result.
+
+For `private-proof`, approve the current cast packet first. Choose a new path outside `work/` ending in `.proof.pdf`. Every page carries an unfinished label. Unrendered pages use the source. Keep the proof private. Renaming it cannot make it pass `qa package`. Use `export` for the reviewed delivery.
 
 ## Architecture
 
@@ -252,7 +271,7 @@ Offline evaluation uses local fixtures. It does not test a live host route or pr
 
 Before tagging a backend change, run the [GPU workstation check](docs/verification.md#opt-in-gpu-workstation-check) on the proposed commit. Record its full SHA, physical adapter, driver, backend, A27 verdict and measured RGBA8 and RGBA16 differences. If the maintainer explicitly defers this check, keep A27 open and state the missing evidence in the release notes. CPU results cannot establish hardware parity.
 
-For `v1.0.6` and later, dispatch the release workflow from the selected version tag after a successful Gitleaks run on the tag push. The tag must point to a commit on `main`. Release checks the exact main commit for coverage and uses its push CI artifacts, falling back to the tag push for CI. The patch release uses `v1.5.1`. The tags `1.5` and `v1.5.0` still identify the original 1.5 release. The build and signing jobs verify the embedded PNG and native Windows icons. Release reuses the four CI binaries, Authenticode-signs both Windows binaries in the protected `numera-signing` environment, and publishes provenance attestations for all six ZIPs. The signed `SHA256SUMS` covers the ZIPs and `PROVENANCE.json`. Starting with 1.2.4, a separate read-only job downloads all 24 published assets. It checks sizes, digests and signatures against the tagged publisher key, reads the provenance in every ZIP and verifies each GitHub attestation. It then installs both skills from the signed portable marketplace in an isolated Claude profile. Replacing assets on an existing release requires `allow_overwrite`. [Version tags](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags) · [Release workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/release.yml)
+For `v1.0.6` and later, dispatch the release workflow from the selected version tag after a successful Gitleaks run on the tag push. The tag must point to a commit on `main`. Release checks the exact main commit for coverage and uses its push CI artifacts, falling back to the tag push for CI. Use `v1.6.0` for this release. Before signing, the resolver checks the eight CI jobs, coverage and Gitleaks for both pushes, plus both Dependency Audit jobs and Semgrep on `main`. Tag binaries are eligible only if no main CI run exists. The tags `1.5` and `v1.5.0` still identify the original 1.5 release. The build and signing jobs verify the embedded PNG and native Windows icons. Release reuses the four CI binaries, Authenticode-signs both Windows binaries in the protected `numera-signing` environment, and publishes provenance attestations for all six ZIPs. The signed `SHA256SUMS` covers the ZIPs and `PROVENANCE.json`. Starting with 1.2.4, a separate read-only job downloads all 24 published assets. It checks sizes, digests and signatures against the tagged publisher key, reads the provenance in every ZIP and verifies each GitHub attestation. It then installs both skills from the signed portable marketplace in an isolated Claude profile. Replacing assets on an existing release requires `allow_overwrite`. [Version tags](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/tags) · [Release workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/release.yml)
 
 Use the trusted source copy of [`docs/signing/publisher.json`](docs/signing/publisher.json) to obtain the public key. Do not trust a replacement key solely because it came with the ZIP. In PowerShell 7, change to the download directory. The following commands require OpenSSL on `PATH` and a trusted source checkout at the example path. Set the platform to match your download. The signed checksum file supplies the archive version. Verify the signatures and checksum before extracting the ZIP.
 

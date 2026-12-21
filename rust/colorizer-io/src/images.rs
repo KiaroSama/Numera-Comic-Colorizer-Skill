@@ -210,12 +210,14 @@ pub(crate) fn write_png(image: &DynamicImage, path: &Path) -> ColorizerResult<()
     Ok(())
 }
 
-/// Decode a still reference from bytes with the same limits and orientation rules as pages.
+/// Decode a still reference, enforcing a 16,777,216-pixel limit before cropping.
+/// Codec and orientation rules match imported pages (which allow 33,554,432 pixels).
 pub fn decode_character_image(bytes: &[u8]) -> ColorizerResult<DynamicImage> {
     Ok(decode(bytes, 16 * 1024 * 1024)?.image)
 }
 
-/// Read a still reference using the same orientation, codec and allocation rules as pages.
+/// Read at most 32 MiB of a still reference and enforce the reference pixel limit.
+/// Both limits apply to the whole original before any patch crop.
 pub fn read_character_image(
     path: &Path,
 ) -> ColorizerResult<(DynamicImage, colorizer_ir::Sha256Digest)> {

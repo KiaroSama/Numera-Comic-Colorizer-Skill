@@ -22,6 +22,11 @@ pub enum ColorizerError {
     InvalidTransition(String),
     #[error("validation failed: {0}")]
     Validation(String),
+    #[error("validation failed: {message}")]
+    InstallerValidation {
+        reason: &'static str,
+        message: String,
+    },
     #[error("conflict: {0}")]
     Conflict(String),
     #[error("conflict: current human cast approval required for this job")]
@@ -51,11 +56,18 @@ impl ColorizerError {
             Self::LockHeld(_) => "LOCK_HELD",
             Self::BudgetExhausted(_) => "BUDGET_EXHAUSTED",
             Self::InvalidTransition(_) => "INVALID_TRANSITION",
-            Self::Validation(_) => "VALIDATION",
+            Self::Validation(_) | Self::InstallerValidation { .. } => "VALIDATION",
             Self::Conflict(_) | Self::StaleCastApproval => "CONFLICT",
             Self::DuplicateKey(_) => "DUPLICATE_KEY",
             Self::MissingArtifact(_) => "MISSING_ARTIFACT",
             Self::UnsupportedInput(_) => "UNSUPPORTED_INPUT",
+        }
+    }
+
+    pub fn installer_reason(&self) -> Option<&'static str> {
+        match self {
+            Self::InstallerValidation { reason, .. } => Some(*reason),
+            _ => None,
         }
     }
 }

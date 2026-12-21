@@ -57,14 +57,19 @@ fn search_args<'a>(
 }
 
 #[test]
-fn completed_search_submissions_survive_replay_and_planning() {
+fn reg_draft_discovery_completed_search_submissions_survive_replay_and_planning() {
     let f = Flow::new(1);
     let p = f.project_arg();
     f.lock_palette(1);
+    assert_eq!(
+        f.ok(["references", "discover", "--project", p])["search_briefs"],
+        json!([])
+    );
     let palette = f.work.join("color-bible.json");
     let mut unresolved: Value = read(&palette);
     unresolved["characters"][0]["swatches"]["cloth.base"]["status"] = json!("provisional");
-    write(palette, &unresolved);
+    write(f.temp.path().join("draft.json"), &unresolved);
+    f.ok(["palette", "propose", "--project", p, "--file", "draft.json"]);
     let plan = || f.ok(["references", "discover", "--project", p]);
     let path = f.work.join("references/search-rounds.json");
     assert_eq!(plan()["search_briefs"][0]["round"], 1);
@@ -114,6 +119,17 @@ fn completed_search_submissions_survive_replay_and_planning() {
     submit("empty.json", "completed-2");
     assert_eq!(fs::read(&path).unwrap(), second);
     submit("empty.json", "completed-3");
+    assert_eq!(plan()["search_briefs"], json!([]));
+    let draft = f.work.join("references/palette-proposal.json");
+    let mut corrupt: Value = read(&draft);
+    corrupt["revision"] = json!(99);
+    write(&draft, &corrupt);
+    assert!(
+        !run(f.temp.path(), ["references", "discover", "--project", p])
+            .status
+            .success()
+    );
+    fs::remove_file(draft).unwrap();
     assert_eq!(plan()["search_briefs"], json!([]));
 }
 
@@ -304,13 +320,48 @@ fn only_rechecked_repair_revisions_spend_the_persisted_budget() {
     assert_eq!(receipts["completed"].as_array().unwrap().len(), 3);
 }
 
+// A correctly quantized flat render now has zero residual. Model one real, sub-threshold
+// color error and bind the fixture's evidence to those exact bytes for strict-policy tests.
+fn compose_with_small_drift(f: &Flow) {
+    f.compose();
+    for page in f
+        .project()
+        .pages
+        .iter()
+        .filter(|p| p.rendered_rev.is_some())
+    {
+        let id = &page.page_id;
+        let masks: colorizer_ir::MaskSet = read(f.work.join(format!("masks/{id}.json")));
+        let alpha = image::open(f.work.join(masks.a_relpath.as_str()))
+            .unwrap()
+            .into_luma8();
+        let (x, y, _) = alpha
+            .enumerate_pixels()
+            .find(|(_, _, a)| a[0] == 255)
+            .unwrap();
+        let png = f.work.join(format!("rendered/{id}.png"));
+        let mut image = image::open(&png).unwrap();
+        let pixel = match &mut image {
+            image::DynamicImage::ImageRgb8(rgb) => &mut rgb.get_pixel_mut(x, y)[0],
+            image::DynamicImage::ImageRgba8(rgba) => &mut rgba.get_pixel_mut(x, y)[0],
+            _ => panic!("expected an 8-bit render"),
+        };
+        *pixel = pixel.checked_sub(1).unwrap();
+        image.save(&png).unwrap();
+        let proof = f.work.join(format!("rendered/{id}.evidence.json"));
+        let mut record: Value = read(&proof);
+        record["rendered_sha256"] = json!(Sha256Digest::from_file(&png).unwrap());
+        write(proof, &record);
+    }
+}
+
 #[test]
 fn repair_requires_current_qa_and_keeps_custom_policy_across_rechecks() {
     let f = Flow::new(1);
     let project = f.project_arg();
     f.lock_palette(1);
     f.build_masks(1);
-    f.compose();
+    compose_with_small_drift(&f);
     let page = f.project().pages[0].page_id.clone();
     let review = f.work.join("review");
     let report_path = review.join(format!("{page}.qa.json"));
@@ -374,11 +425,17 @@ fn strict_repair_fixture() -> Flow {
     strict_repair_pages(1)
 }
 
+#[path = "support/log_outcome.rs"]
+mod log_outcome;
+
+#[path = "support/visual_repair.rs"]
+mod visual_repair;
+
 fn strict_repair_pages(count: usize) -> Flow {
     let f = Flow::new(count);
     f.lock_palette(count);
     f.build_masks(count);
-    f.compose();
+    compose_with_small_drift(&f);
     let mut policy: Value =
         serde_json::from_str(include_str!("../../../config/qa-policy.json")).unwrap();
     policy["thresholds"]["max_palette_oklab_distance"]["value"] = json!(0.0);
@@ -409,7 +466,7 @@ fn identical_recomposition_requires_fresh_qa_before_planning() {
     let rounds = review.join(format!("{}.repair-rounds.json", page.page_id));
     let pending = fs::read(&rounds).unwrap();
     let prior_plan = fs::read(review.join("repair-plan.json")).unwrap();
-    f.compose();
+    compose_with_small_drift(&f);
     assert_ne!(f.project().pages[0].rendered_rev, page.rendered_rev);
     assert_eq!(fs::read(rendered).unwrap(), before);
     for args in [plan, ["qa", "repair", "--project", project]] {
@@ -458,7 +515,7 @@ fn review_pack_recheck_honors_the_persistent_repair_limit() {
     for round in 1..=3 {
         let planned = f.ok(plan);
         assert_eq!(planned["plans"][0]["items"][0]["round"], round, "{planned}");
-        f.compose();
+        compose_with_small_drift(&f);
         f.ok(refresh);
         f.ok(refresh);
         f.ok(["resume", "--project", project]);
@@ -592,7 +649,7 @@ fn a_failed_receipt_update_cannot_leave_a_new_report_with_an_old_round() {
     let rounds = f.work.join("review/p00001.repair-rounds.json");
     let old_report = fs::read(&report).unwrap();
     let pending = fs::read(&rounds).unwrap();
-    f.compose();
+    compose_with_small_drift(&f);
     fs::write(&rounds, b"{").unwrap();
     let check = [
         "qa",
@@ -629,7 +686,7 @@ fn a_failed_review_pack_preserves_pending_repairs_until_a_valid_retry() {
     let rounds = f.work.join("review/p00001.repair-rounds.json");
     let old_report = fs::read(&report).unwrap();
     let pending = fs::read(&rounds).unwrap();
-    f.compose();
+    compose_with_small_drift(&f);
     let mask = f.work.join("masks/p00001.json");
     let original = fs::read(&mask).unwrap();
     fs::remove_file(&mask).unwrap();
@@ -668,7 +725,7 @@ fn a_later_pack_failure_rolls_back_earlier_images_and_receipts() {
     let project = f.project_arg();
     let refresh = ["qa", "review-pack", "--project", project];
     f.ok(["repair", "plan", "--project", project]);
-    f.compose();
+    compose_with_small_drift(&f);
     let review = f.work.join("review");
     let report = review.join("p00001.qa.json");
     let rounds = review.join("p00001.repair-rounds.json");

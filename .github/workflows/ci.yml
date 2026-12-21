@@ -40,6 +40,26 @@ jobs:
             exit 1
           fi
           bash .github/scripts/check-host-plugins.sh
+          jq -ne --arg mode selftest -f .github/scripts/check-release-jobs.jq
+          bash .github/scripts/check-release-scans.sh --self-test
+          bash .github/scripts/check-coverage-state.sh --self-test
+          bash .github/scripts/check-offline-report.sh --self-test
+      - name: Lint workflow syntax and audit policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/workflow-lint-tools"
+          mkdir -p "$tools/actionlint" "$tools/zizmor" "$tools/bin"
+          curl -fsSL --retry 3 https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$tools/actionlint.tar.gz"
+          curl -fsSL --retry 3 https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz -o "$tools/zizmor.tar.gz"
+          printf '%s  %s\n' \
+            8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 "$tools/actionlint.tar.gz" \
+            3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43 "$tools/zizmor.tar.gz" | sha256sum --check --strict
+          tar -xzf "$tools/actionlint.tar.gz" -C "$tools/actionlint"
+          tar -xzf "$tools/zizmor.tar.gz" -C "$tools/zizmor"
+          install -m 755 "$(find "$tools/actionlint" -type f -name actionlint)" "$tools/bin/actionlint"
+          install -m 755 "$(find "$tools/zizmor" -type f -name zizmor)" "$tools/bin/zizmor"
+          PATH="$tools/bin:$PATH" bash .github/scripts/check-workflows.sh --self-test
       - name: Install Rust 1.100.1
         shell: bash
         run: |
@@ -47,26 +67,26 @@ jobs:
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
           rustup default 1.100.1
           rustc --version | grep -E '^rustc 1\.100\.1 '
-      - name: Verify zero banned crates in 4-target compiled dependency graphs
+      - name: Validate public Draft 2020-12 schemas and examples
         shell: bash
         run: |
           set -euo pipefail
-          for triple in x86_64-pc-windows-msvc aarch64-pc-windows-msvc x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
-            TREE="$(cargo tree --locked --target "$triple" --edges normal --prefix none --format '{p}')"
-            for banned in ureq reqwest rustls ring openssl-sys axum tokio cosmic-text harfrust swash dav1d rav1e avif-native bzip2-sys zstd-sys lzma-sys; do
-              if printf '%s\n' "$TREE" | grep -Eq "^${banned} v"; then
-                echo "Forbidden compiled dependency on ${triple}: ${banned}" >&2
-                exit 1
-              fi
-            done
-          done
+          python3.12 -m venv "$RUNNER_TEMP/schema-validator"
+          cat > "$RUNNER_TEMP/schema-requirements.txt" <<'EOF'
+          jsonschema==4.26.0 --hash=sha256:d489f15263b8d200f8387e64b4c3a75f06629559fb73deb8fdfb525f2dab50ce
+          jsonschema-specifications==2025.9.1 --hash=sha256:98802fee3a11ee76ecaca44429fda8a41bff98b00a0f2838151b113f210cc6fe
+          referencing==0.37.0 --hash=sha256:381329a9f99628c9069361716891d34ad94af76e461dcb0335825aecc7692231
+          rpds-py==2026.9.1 --hash=sha256:addeda51556dac7c1a2f14cda62db8b621cd12afba3091d03a96c72932387eab
+          attrs==26.1.0 --hash=sha256:c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309
+          typing-extensions==4.15.0 --hash=sha256:f0fa19c6845758ab08074a0cfa8b7aecb71c999ca73d62883bc25cc018c4e548
+          EOF
+          "$RUNNER_TEMP/schema-validator/bin/python" -m pip install --require-hashes --only-binary=:all: -r "$RUNNER_TEMP/schema-requirements.txt"
+          PYTHON="$RUNNER_TEMP/schema-validator/bin/python" bash .github/scripts/check-public-schemas.sh --self-test
       - name: Run pure Rust xtask verification, dependency report, and licenses
         shell: bash
         run: |
           set -euo pipefail
-          cargo run --locked -p xtask -- verify
-          cargo run --locked -p xtask -- dependency-report >/dev/null
-          cargo run --locked -p xtask -- licenses >/dev/null
+          cargo run --locked -p xtask -- hygiene
       - name: Check dependency resolution without changing the lockfile
         shell: bash
         run: |
@@ -145,6 +165,7 @@ jobs:
           rustup toolchain install 1.100.1 --profile minimal
           rustup default 1.100.1
       - name: Run offline evaluation with the staged developer tool
+        id: offline
         shell: bash
         run: |
           set -euo pipefail
@@ -160,17 +181,63 @@ jobs:
           evaluator="$evaluator_dir/xtask"
           strip --strip-unneeded -o "$evaluator" target/debug/xtask
           chmod +x "$evaluator"
+          install -d "$evaluator_dir/empty" "$evaluator_dir/home"
+          printf '%s' '{not-json}' > "$evaluator_dir/malformed.json"
+          # Mask the build path only inside a disposable mount namespace.
+          if sudo -n unshare --mount --propagation private bash -c '
+            set -euo pipefail
+            mount --bind "$1" "$2"
+            cd "$1"
+            test ! -e "$3"
+            exec setpriv --reuid "$6" --regid "$7" --init-groups \
+              env -i HOME="$8" PATH=/usr/bin:/bin "$4" verify-live "$5"
+          ' _ "$evaluator_dir/empty" "$(dirname "$GITHUB_WORKSPACE")" "$GITHUB_WORKSPACE" \
+            "$evaluator" "$evaluator_dir/malformed.json" "$(id -u)" "$(id -g)" "$evaluator_dir/home" \
+            > "$evaluator_dir/live-smoke.log" 2>&1; then
+            echo "Malformed live manifest was accepted" >&2
+            exit 1
+          fi
+          grep -F 'key must be a string' "$evaluator_dir/live-smoke.log"
           log DEBUG "Running the acceptance matrix with an unusable caller state path."
           caller_state="$evaluator_dir/caller-state"
           printf '%s' 'caller-owned' > "$caller_state"
-          REPORT="$(XDG_STATE_HOME="$caller_state" "$evaluator" evaluate --offline --workspace-root "$GITHUB_WORKSPACE")"
+          namespace="$(readlink /proc/self/ns/net)"
+          isolated() {
+            sudo -n unshare --net -- setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups \
+              env -i HOME="$evaluator_dir/home" PATH=/usr/bin:/bin XDG_STATE_HOME="$caller_state" \
+              bash -c '
+                set -euo pipefail
+                test "$(readlink /proc/self/ns/net)" != "$1"
+                test "$(tail -n +3 /proc/self/net/dev | cut -d: -f1 | xargs)" = lo
+                shift
+                exec "$@"
+              ' _ "$namespace" "$evaluator" evaluate --offline --device cpu --workspace-root "$1"
+          }
+          if isolated "$evaluator_dir/empty" > "$evaluator_dir/missing.json" 2> "$evaluator_dir/missing.log"; then
+            echo "Missing fixture inputs were accepted" >&2
+            exit 1
+          fi
+          raw_report="$evaluator_dir/offline-raw.json"
+          evaluator_status=0
+          (ulimit -f 2048; isolated "$GITHUB_WORKSPACE") > "$raw_report" 2> "$evaluator_dir/offline.log" || evaluator_status=$?
+          test -s "$raw_report"
+          test "$(wc -c < "$raw_report")" -le 1048576
+          REPORT="$(cat "$raw_report")"
+          REPORT="$(jq '.network = "isolated_linux" | .cases[35].evidence += " Hosted Linux execution was isolated from networking."' <<< "$REPORT")"
           test "$(cat "$caller_state")" = 'caller-owned'
-          printf '%s\n' "$REPORT" | jq '.counts'
           gate() {
             jq -se --slurpfile manifest tests/fixtures/manifest.json -f .github/scripts/check-acceptance.jq
           }
-          gate <<< "$REPORT" >/dev/null
-          printf '%s\n' "$REPORT" > "$RUNNER_TEMP/offline-acceptance.json"
+          printf '%s\n' "$REPORT" > "$evaluator_dir/offline-checked.json"
+          bash .github/scripts/check-offline-report.sh "$evaluator_dir/offline-checked.json" > "$RUNNER_TEMP/offline-acceptance.json"
+          echo 'report_valid=true' >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$REPORT" | jq '.counts'
+          gate_status=0
+          gate <<< "$REPORT" >/dev/null || gate_status=$?
+          if (( evaluator_status != 0 || gate_status != 0 )); then
+            printf 'Offline evaluator exited %s; report gate exited %s\n' "$evaluator_status" "$gate_status" >&2
+            exit 1
+          fi
           for change in '.counts.fail = 7' \
             '.cases[9].status = "not_exercised" | recount' \
             '.cases[21].status = "pass" | recount' \
@@ -184,6 +251,9 @@ jobs:
             '.cases[2].scenario = .cases[1].scenario' \
             '.cases[1].id = "A01"' \
             '.live = {"status":"pass"}' \
+            'del(.network)' \
+            '.network = "offline_requested"' \
+            '.cases[27].evidence = "Project journal only"' \
             '., .'; do
             invalid_report="$(jq "def recount: .counts = (reduce .cases[] as \$c ({}; .[\$c.status] += 1)); $change" <<< "$REPORT")"
             if gate <<< "$invalid_report" >/dev/null; then
@@ -191,9 +261,10 @@ jobs:
               exit 1
             fi
           done
-          log INFO "Verified all 39 identities and rejected all 14 inconsistent reports."
+          log INFO "Verified all 39 identities and rejected all 17 inconsistent reports."
       - name: Save offline case verdicts
         id: verdicts
+        if: ${{ !cancelled() && steps.offline.outputs.report_valid == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: colorizer-offline-acceptance
@@ -201,6 +272,7 @@ jobs:
           retention-days: 14
           if-no-files-found: error
       - name: Link each verdict to the complete evidence
+        if: ${{ !cancelled() && steps.verdicts.outcome == 'success' }}
         env:
           ARTIFACT_URL: ${{ steps.verdicts.outputs.artifact-url }}
         shell: bash

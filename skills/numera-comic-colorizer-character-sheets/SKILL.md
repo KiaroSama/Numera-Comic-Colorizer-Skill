@@ -3,7 +3,7 @@ name: numera-comic-colorizer-character-sheets
 description: Use when a comic chapter needs six-view character sheets, colors for a specific era or costume, matching to supplied character images, or human approval of cast references before coloring.
 license: GPL-3.0-or-later
 metadata:
-  version: "1.5.1"
+  version: "1.6.0"
 compatibility: Requires the portable numera-comic-colorizer binary on Windows or Linux (x64 or arm64). An artist, supplied artwork, or a host image tool can provide the views.
 ---
 
@@ -21,7 +21,17 @@ Inspect the selected pages, including flashbacks and any costume, age, injury or
 
 Start with authorized, era-matched artwork supplied by the user. Check the chapter and volume for labeled artwork, then look for the exact-era design from the publisher or artist. Search under the original name and aliases. Use any official adaptation art only where you can verify the match. Preserve the traits established by same-period monochrome art when color evidence is incomplete. Keep observed details and inferred colors or costume construction in the review notes.
 
-Give `cast scope` a roster with `schema_version: 1` and an `appearances` array of `{character_id, state_id}` entries. Use an empty array only after inspecting a chapter with no visible cast. That roster still needs a human decision.
+Give `cast scope` a roster with `schema_version: 1` and an `appearances` array of `{character_id, state_id}` entries. Declare named props in `non_cast_props`, using the same entry structure. A `character_id` must not occur in both arrays, even with different states. For a chapter with no visible cast but a named lantern, the roster can be:
+
+```json
+{
+  "schema_version": 1,
+  "appearances": [],
+  "non_cast_props": [{"character_id": "lantern", "state_id": "brass"}]
+}
+```
+
+Use two empty arrays only after confirming the chapter needs no named appearances or props. Every roster still needs a human decision.
 
 ## Reuse the angles you have
 
@@ -45,7 +55,12 @@ numera-comic-colorizer cast scope --project "$PROJECT" --roster roster.json
 numera-comic-colorizer cast plan --project "$PROJECT" --manifest sources.json --json
 # Obtain and measure the required views, then register each appearance.
 numera-comic-colorizer cast register --project "$PROJECT" --sheet sheet.json
-numera-comic-colorizer cast approval-packet --project "$PROJECT" --json > cast-review.json
+packet=$(numera-comic-colorizer cast approval-packet --project "$PROJECT" --json) || exit 1
+printf '%s\n' "$packet" | jq -e 'type == "object" and .schema_version == 1 and (.packet_sha256 | type == "string" and test("^[0-9a-f]{64}$")) and (.project_id | type == "string") and (.appearances | type == "array") and (.sheets | type == "array")' >/dev/null || exit 1
+# Publish once. Noclobber also protects an existing packet if another process writes it.
+packet_path=cast-review.json
+test ! -e "$packet_path" && test ! -L "$packet_path" || exit 1
+(set -C; printf '%s\n' "$packet" > "$packet_path") || exit 1
 ```
 
 ## Show the sheets and wait for approval

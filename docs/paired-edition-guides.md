@@ -36,4 +36,23 @@ Use three corresponding, non-collinear landmarks on stable illustrated details f
 
 Save all three masks as single-frame, native 8-bit grayscale PNGs with values 0 or 255. Disable conversion to a palette or 1-bit image on save. The generated support mask uses the same format. Mark each reviewed target artwork interior in `art`. In `target_guard`, mark target lettering, its antialias fringe, white balloons, gutters and publisher marks. In `donor_guard`, mark donor-only lettering and its fringe in the donor scan coordinates. The projector never samples the color of a marked donor glyph. It can recover a tint across that glyph when at least two opposing pairs of nearby unmarked samples agree on the color within the same target panel and material. A target stroke, mark, strong change in source tone or conflicting sampled hue can withhold recovery. The receipt counts color changes recovered this way. Target protection always wins, including current native mask protections when bound. Weak guide hue can tint positively marked pale fabric. Pure neutral samples keep the target tone. Strip negative-space paper from `art` before running the command.
 
-`work/guides/<request-sha256>/` contains `candidate.png` in target coordinates and bit depth, binary `support.png` marking actual color changes, the original request and `receipt.json`. The receipt binds input images, masks, registration and output digests. Repeating an unchanged request verifies the existing bytes. To use a whole-page proposal in an active whole-page host job, place its `candidate_relpath`, `candidate_sha256`, pixel dimensions, expected artifact role and `is_original: true` in the normal result envelope and run `jobs ingest`. Use a whole-page color-proposal job with an identity transform. The projected pixels already occupy the destination grid. Host ingestion, smooth composition and final review check the archived request, donor, destination, masks, support and receipt before using the proposal. Continue with the normal review and export commands.
+`work/guides/<request-sha256>/` contains `candidate.png` in target coordinates and bit depth, binary `support.png` marking actual color changes, the original request and `receipt.json`. The receipt binds input images, masks, registration and output digests. Repeating an unchanged request verifies the existing bytes. To ingest the original projected candidate into an active whole-page color-proposal job with an identity transform, use the following field mapping in the normal result envelope. Values in angle brackets describe the source of each value.
+
+```json
+{
+  "schema_version": 1,
+  "render_job_id": "<job.render_job_id>",
+  "attempt_id": "<begin-attempt.attempt_id>",
+  "outcome": "succeeded",
+  "artifacts": [{
+    "relpath": "<receipt.candidate_relpath>",
+    "sha256": "<receipt.candidate_sha256>",
+    "role": "color_proposal",
+    "is_original": true
+  }]
+}
+```
+
+The artifact role must match `job.expected_role`. Use the actual original `candidate.png` produced by projection. Optional `artifacts[0].width` and `artifacts[0].height` can contain its measured positive integer dimensions. The projected pixels already occupy the destination grid, so use the job's identity transform and do not submit this result for a cropped or scaled job. Run `jobs ingest` with the completed envelope.
+
+Generation and regeneration of the projection read the original donor and target sources. Later ingestion, smooth composition and final review check the donor identity and digest recorded in the archived request against the receipt, the current target identity and mask, and the digests of the local candidate, support, archived request and receipt. This verification can use the archived evidence after the donor workspace moves. If the donor changes, run a fresh projection and repeat review. Retain the original sources for any regeneration. Continue with the normal review and export commands.

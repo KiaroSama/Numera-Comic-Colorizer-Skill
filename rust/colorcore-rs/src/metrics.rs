@@ -65,13 +65,13 @@ pub fn count_protected_pixel_diffs(
 }
 // The saved raster can only represent discrete sRGB samples. Predict that encoding
 // from the source and approved palette before comparing adjacent-pixel energy.
-fn encoded_baseline_luminance(
+fn encoded_baseline_rgb(
     rgb: [f32; 3],
     luminance: f32,
     factor: [f32; 3],
     alpha: u8,
     depth: BitDepth,
-) -> f32 {
+) -> [f32; 3] {
     let blend = if luminance <= ComposeOptions::default().preserve_black_ink_threshold {
         0.0
     } else {
@@ -81,11 +81,11 @@ fn encoded_baseline_luminance(
         BitDepth::Rgba8 => f32::from(u8::MAX),
         BitDepth::Rgba16 => f32::from(u16::MAX),
     };
-    relative_luminance(std::array::from_fn(|c| {
+    std::array::from_fn(|c| {
         let sample = rgb[c] * (1.0 - blend * (1.0 - factor[c]));
         let encoded = (linear_to_srgb_f32(sample) * levels).round();
         srgb_to_linear(encoded / levels)
-    }))
+    })
 }
 
 pub fn check_spatial_correspondence(
@@ -94,6 +94,28 @@ pub fn check_spatial_correspondence(
     masks: &MaskBuffers,
     plan: &RegionColorPlan,
     t: &CorrespondenceThresholds,
+) -> CoreResult<CorrespondenceMetrics> {
+    check_correspondence(source, candidate, masks, plan, t, true)
+}
+
+/// A host proposal can contain full-strength colors before effective mask blending.
+pub fn check_proposal_spatial_correspondence(
+    source: &CanonicalImage,
+    candidate: &CanonicalImage,
+    masks: &MaskBuffers,
+    plan: &RegionColorPlan,
+    t: &CorrespondenceThresholds,
+) -> CoreResult<CorrespondenceMetrics> {
+    check_correspondence(source, candidate, masks, plan, t, false)
+}
+
+fn check_correspondence(
+    source: &CanonicalImage,
+    candidate: &CanonicalImage,
+    masks: &MaskBuffers,
+    plan: &RegionColorPlan,
+    t: &CorrespondenceThresholds,
+    rendered: bool,
 ) -> CoreResult<CorrespondenceMetrics> {
     let n = masks.validate()?;
     if source.dimensions() != (masks.width, masks.height)
@@ -144,8 +166,14 @@ pub fn check_spatial_correspondence(
         if let Some(&factor) = factor
             && y > 0.10
         {
+            let expected = if rendered {
+                let rgb = encoded_baseline_rgb(s, y, factor, masks.a[i], candidate.bit_depth());
+                std::array::from_fn(|c| (rgb[c] / s[c].max(0.015)).min(1.0))
+            } else {
+                factor
+            };
             let ratio = std::array::from_fn(|c| (g[c] / s[c].max(0.015)).min(1.0));
-            if oklab_delta_e(linear_srgb_to_oklab(ratio), linear_srgb_to_oklab(factor))
+            if oklab_delta_e(linear_srgb_to_oklab(ratio), linear_srgb_to_oklab(expected))
                 > t.region_delta_e
             {
                 m.region_color_outliers += 1;
@@ -158,6 +186,8 @@ pub fn check_spatial_correspondence(
             .or_default()
             .add([y, expected, yg]);
         let [_, a, b] = linear_srgb_to_oklab(g);
+        let expected_rgb = encoded_baseline_rgb(s, y, factor, masks.a[i], candidate.bit_depth());
+        let [_, ea, eb] = linear_srgb_to_oklab(expected_rgb);
         let mut encoded_expected = None;
         for j in crate::field::neighbors(i, masks.width as usize, n)
             .into_iter()
@@ -174,7 +204,17 @@ pub fn check_spatial_correspondence(
             let dg = yg - relative_luminance(gj);
             let de = expected - baseline_luminance(sj, yj, factor, masks.a[j]);
             let [_, aj, bj] = linear_srgb_to_oklab(gj);
-            if ds.abs() <= t.flat_luminance && (a - aj).hypot(b - bj) > t.chromatic_edge {
+            let expected_neighbor =
+                encoded_baseline_rgb(sj, yj, factor, masks.a[j], candidate.bit_depth());
+            let [_, eaj, ebj] = linear_srgb_to_oklab(expected_neighbor);
+            let expected_edge = if rendered {
+                [ea - eaj, eb - ebj]
+            } else {
+                [0.0; 2]
+            };
+            if ds.abs() <= t.flat_luminance
+                && (a - aj - expected_edge[0]).hypot(b - bj - expected_edge[1]) > t.chromatic_edge
+            {
                 m.novel_chromatic_edges += 1;
             }
             let collapse =
@@ -187,11 +227,9 @@ pub fn check_spatial_correspondence(
                 lost_contrast = true;
             }
             if ds.abs() > t.flat_luminance {
-                let depth = candidate.bit_depth();
-                let center = *encoded_expected.get_or_insert_with(|| {
-                    encoded_baseline_luminance(s, y, factor, masks.a[i], depth)
-                });
-                let neighbor = encoded_baseline_luminance(sj, yj, factor, masks.a[j], depth);
+                let center =
+                    *encoded_expected.get_or_insert_with(|| relative_luminance(expected_rgb));
+                let neighbor = relative_luminance(expected_neighbor);
                 let expected_contrast = (center - neighbor)
                     .abs()
                     .max(MIN_VISIBLE_RETENTION * ds.abs());

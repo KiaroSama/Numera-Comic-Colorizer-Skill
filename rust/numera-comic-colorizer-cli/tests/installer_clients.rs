@@ -4,14 +4,22 @@ use colorizer_install::OWNERSHIP_MANIFEST;
 use std::{fs, path::Path};
 use support::{ok, run};
 
-fn source() -> String {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_owned()
+fn source(parent: &Path) -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // Project-local scratch lies under the checkout, so use a sibling fixture bundle.
+    let fixture = parent.join("source-package");
+    let list = "install/skill-files.txt";
+    let files = fs::read_to_string(root.join(list)).unwrap();
+    for file in std::iter::once(list).chain(
+        files
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#')),
+    ) {
+        let destination = fixture.join(file);
+        fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        fs::copy(root.join(file), destination).unwrap();
+    }
+    fixture.canonicalize().unwrap().to_str().unwrap().to_owned()
 }
 
 const SKILL: &str = "numera-comic-colorizer/SKILL.md";
@@ -19,10 +27,33 @@ const SHEETS: &str = "numera-comic-colorizer-character-sheets/SKILL.md";
 const GUIDE: &str = "numera-comic-colorizer/references/quality-review.md";
 
 #[test]
+fn reg_missing_owned_source_free_client_removal_matches_preview() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let source = source(dir);
+    let root = dir.join("installed");
+    ok(
+        dir,
+        ["install", "--source", &source, "--skills-dir", "installed"],
+    );
+    fs::remove_dir_all(&source).unwrap();
+    fs::remove_file(root.join(SHEETS)).unwrap();
+    fs::write(root.join("personal"), b"keep").unwrap();
+    let preview = ok(dir, ["uninstall", "--skills-dir", "installed", "--preview"]);
+    let remove = preview["remove"].as_array().unwrap();
+    assert!(!remove.iter().any(|path| path == SHEETS));
+    assert!(remove.iter().any(|path| path == SKILL));
+    let receipt = ok(dir, ["uninstall", "--skills-dir", "installed"]);
+    assert_eq!(preview["remove"], receipt["removed"]);
+    assert!(!root.join(OWNERSHIP_MANIFEST).exists());
+    assert_eq!(fs::read(root.join("personal")).unwrap(), b"keep");
+}
+
+#[test]
 fn project_clients_keep_references_in_the_chosen_skills_directory() {
     let (temp, project) = support::chapter().unwrap();
     let dir = temp.path();
-    let source = source();
+    let source = source(dir);
     let name = project.file_name().unwrap().to_str().unwrap();
     for (client, rel) in [
         ("claude", ".claude/skills"),
@@ -86,7 +117,7 @@ fn project_clients_keep_references_in_the_chosen_skills_directory() {
 fn preview_shows_relative_changes_and_never_recovers_an_interrupted_target() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    let source = source();
+    let source = source(dir);
     let target = "Chosen custom directory";
     let root = dir.join(target);
     let preview = |action| {
@@ -156,7 +187,7 @@ fn preview_shows_relative_changes_and_never_recovers_an_interrupted_target() {
 fn incomplete_and_mixed_destinations_fail_without_writing() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    let src = source();
+    let src = source(dir);
     let rejects = [
         run(dir, ["install", "--source", &src]),
         run(dir, ["install", "--source", &src, "--project", "here"]),
@@ -230,7 +261,7 @@ fn incomplete_and_mixed_destinations_fail_without_writing() {
 fn aliases_share_only_compatible_formats() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    let src = source();
+    let src = source(dir);
     for (client, canonical, entry) in [
         ("cline", "agent-bundle", "plugin.json"),
         ("grok-build", "agent-bundle", "plugin.json"),
@@ -304,7 +335,7 @@ fn linked_project_directory_is_not_an_installation_destination() {
         [
             "install",
             "--source",
-            &source(),
+            &source(dir.path()),
             "--project",
             ".",
             "--client",

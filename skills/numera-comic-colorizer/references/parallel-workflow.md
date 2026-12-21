@@ -31,6 +31,8 @@ On cancellation, account for the old worker before reassigning its IDs. Resume o
 
 ## Batch receipts
 
+For a worker who supplied a render or repair, use a writable proposal role (`stage4_color_application` or `stage5b_defect_repair`) with `canonical_writer` false. After merging, the coordinator can run `compose --project BOOK --adopt handoff.json`. Set `plan_sha256` to the digest of the issued plan bytes and `outputs` to a nonempty array. Each object names `page_id`, `worker_id` and `rendered_sha256` for one accepted PNG. Use the worker's actual output hash. The coordinator reproduces the render locally and checks the bytes before committing the revision. A wrong digest, duplicate page, ineligible role, stale generation or missing merge stops adoption. Only an accepted contributor is excluded from independently reviewing that page along with the coordinator.
+
 By default, each shard is a read-only Stage 5a assignment. You can choose the worker at handoff. To bind the worker or request a different role, pass `--assignments roles.json` with one object per actual shard, in source order. For a one-page book, supply one object even when you requested two shards. Here is a two-shard example.
 
 ```json

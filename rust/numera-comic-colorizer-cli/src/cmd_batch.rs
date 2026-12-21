@@ -11,6 +11,92 @@ const COORDINATOR: &str = "coordinator";
 const REPLAN: &str = "batch plan is stale or incomplete. Run batch plan and collect fresh receipts";
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Adoption {
+    plan_sha256: Sha256Digest,
+    outputs: Vec<AcceptedOutput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AcceptedOutput {
+    page_id: PageId,
+    worker_id: String,
+    rendered_sha256: Sha256Digest,
+}
+
+// A merged assignment grants authority. Only an explicit handoff of matching bytes
+// makes the assigned worker a contributor to the new render.
+pub(crate) fn accepted_outputs(
+    root: &WorkRoot,
+    project: &Project,
+    receipt: Option<&Path>,
+) -> ColorizerResult<std::collections::BTreeMap<PageId, (String, Sha256Digest)>> {
+    let mut accepted = std::collections::BTreeMap::new();
+    let Some(file) = receipt else {
+        return Ok(accepted);
+    };
+    let adoption: Adoption = read(file)?;
+    let issued: IssuedPlan = read(&path(root, GENERATION)?)?;
+    let plan_bytes = read_json_bytes(&path(root, PLAN)?)?;
+    let merged = read_json_bytes(&path(root, MERGED)?)?;
+    if adoption.outputs.is_empty()
+        || issued.plan_sha256 != adoption.plan_sha256
+        || issued.plan_sha256 != Sha256Digest::from_bytes(&plan_bytes)
+        || issued.merged_sha256 != Some(Sha256Digest::from_bytes(&merged))
+    {
+        return Err(invalid(REPLAN));
+    }
+    let plan: BoundPlan = serde_json::from_slice(&plan_bytes)?;
+    let rows: Vec<AssignmentReceipt> = serde_json::from_slice(&merged)?;
+    validate_assignments(project, &rows, issued.generation, COORDINATOR)?;
+    let count = rows.len();
+    if plan.generation != issued.generation
+        || plan.project_id != project.project_id
+        || plan.revision != project.revision
+        || plan.assignments.len() != count
+        || plan.plan.shards != BatchPlan::for_pages(project.pages.len(), Some(count))?.shards
+        || plan.shard_dependencies != dependencies(root, project, &plan.plan)?
+    {
+        return Err(invalid(REPLAN));
+    }
+    let mut workers = std::collections::BTreeMap::new();
+    for (i, row) in rows.iter().enumerate() {
+        let shard = &plan.plan.shards[i];
+        let pages = &project.pages[shard.first_page..shard.first_page + shard.page_count];
+        if !plan.assignments[i].permits(row)
+            || row.dependencies != plan.shard_dependencies[i]
+            || !row
+                .page_ids
+                .iter()
+                .eq(pages.iter().map(|page| &page.page_id))
+        {
+            return Err(invalid(REPLAN));
+        }
+        if !row.read_only
+            && !row.canonical_writer
+            && row.worker_id != COORDINATOR
+            && matches!(
+                row.role,
+                StageRole::Stage4ColorApplication | StageRole::Stage5bDefectRepair
+            )
+        {
+            workers.extend(row.page_ids.iter().map(|id| (id, &row.worker_id)));
+        }
+    }
+    for output in adoption.outputs {
+        if workers.get(&output.page_id).copied() != Some(&output.worker_id)
+            || accepted
+                .insert(output.page_id, (output.worker_id, output.rendered_sha256))
+                .is_some()
+        {
+            return Err(invalid("duplicate page or unauthorized render contributor"));
+        }
+    }
+    Ok(accepted)
+}
+
+#[derive(Deserialize)]
 struct Receipt {
     plan_sha256: Sha256Digest,
     assignment: AssignmentReceipt,
@@ -244,6 +330,13 @@ fn dependencies(
         }
     }
     let mut context = DependencyHashes::new();
+    let status = cast::status(root, project)?;
+    if status.status != "legacy" {
+        context.insert(
+            "cast-approval".to_owned(),
+            Sha256Digest::from_bytes(&serde_json::to_vec(&status)?),
+        );
+    }
     for name in [
         "project.json",
         "color-bible.json",

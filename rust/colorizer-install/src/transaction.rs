@@ -171,6 +171,7 @@ fn lock_at(root: &Path, dir: &Path) -> InstallResult<File> {
 pub(crate) struct Transaction<'a> {
     root: &'a Path,
     pub journal: Journal,
+    created_dirs: Vec<(String, same_file::Handle)>,
 }
 
 #[derive(Default)]
@@ -211,7 +212,11 @@ impl<'a> Transaction<'a> {
             return Err(InstallError::Changed(path));
         }
         fs::rename(dir.path(), &path)?;
-        let transaction = Self { root, journal };
+        let transaction = Self {
+            root,
+            journal,
+            created_dirs: Vec::new(),
+        };
         if let Err(error) = sync_dir(root) {
             return transaction.abort(error);
         }
@@ -259,16 +264,28 @@ impl<'a> Transaction<'a> {
         )
     }
 
-    pub(crate) fn publish(self) -> InstallResult<()> {
+    pub(crate) fn publish(mut self, missing_owned: &BTreeSet<String>) -> InstallResult<()> {
         let result = (|| {
             sync_dir(&self.dir())?;
             for dir in &self.journal.create_dirs {
                 let path = self.root.join(dir);
+                if checked(self.root, dir, true)?.is_some() {
+                    return Err(InstallError::Changed(path));
+                }
                 fs::create_dir(&path)?;
+                let identity_path = checked(self.root, dir, true)?
+                    .ok_or_else(|| InstallError::Changed(path.clone()))?;
+                self.created_dirs
+                    .push((dir.clone(), same_file::Handle::from_path(identity_path)?));
                 sync_parent(&path)?;
             }
             for (i, item) in self.journal.swaps.iter().enumerate() {
                 self.publish_one(i, item)?;
+            }
+            for path in missing_owned {
+                if checked(self.root, path, false)?.is_some() {
+                    return Err(InstallError::Changed(self.root.join(path)));
+                }
             }
             persist_noclobber(&self.dir().join(PENDING), &self.dir().join(COMMITTED))
         })();
@@ -279,7 +296,7 @@ impl<'a> Transaction<'a> {
         self.clean(COMMITTED)
     }
 
-    pub(crate) fn abort<T>(&self, error: InstallError) -> InstallResult<T> {
+    pub(crate) fn abort<T>(self, error: InstallError) -> InstallResult<T> {
         match self.rollback() {
             Ok(()) => Err(error),
             Err(rollback) => Err(InstallError::Rollback {
@@ -326,7 +343,7 @@ impl<'a> Transaction<'a> {
         })
     }
 
-    fn rollback(&self) -> InstallResult<()> {
+    fn rollback(self) -> InstallResult<()> {
         // Check every file before undoing any of them. Recheck each just before changing it.
         for (i, item) in self.journal.swaps.iter().enumerate() {
             self.rollback_step(i, item)?;
@@ -401,7 +418,7 @@ impl<'a> Transaction<'a> {
         Ok(files)
     }
 
-    fn clean(&self, marker: &str) -> InstallResult<()> {
+    fn clean(mut self, marker: &str) -> InstallResult<()> {
         let directory = self.dir();
         let pending = directory.join(PENDING);
         let alias = metadata(&pending)?.is_some();
@@ -423,14 +440,20 @@ impl<'a> Transaction<'a> {
         for file in files {
             remove_local_file(&file)?;
         }
-        let dirs = if marker == COMMITTED {
-            &self.journal.retire_dirs
+        if marker == COMMITTED {
+            for dir in self.journal.retire_dirs.iter().rev() {
+                if let Some(path) = checked(self.root, dir, true)? {
+                    remove_empty_dir(&path)?;
+                }
+            }
         } else {
-            &self.journal.create_dirs
-        };
-        for dir in dirs.iter().rev() {
-            if let Some(path) = checked(self.root, dir, true)? {
-                remove_empty_dir(&path)?;
+            // A recovered journal proves intent only. Live rollback has identity witnesses.
+            while let Some((dir, identity)) = self.created_dirs.pop() {
+                if let Ok(Some(path)) = checked(self.root, &dir, true)
+                    && same_file::Handle::from_path(&path).is_ok_and(|current| current == identity)
+                {
+                    remove_empty_dir(&path)?;
+                }
             }
         }
         check_entries(&directory, marker, &BTreeSet::new())?;
@@ -566,7 +589,11 @@ pub(crate) fn recover(root: &Path) -> InstallResult<()> {
         ));
     }
     let (marker, journal) = journals.remove(0);
-    let transaction = Transaction { root, journal };
+    let transaction = Transaction {
+        root,
+        journal,
+        created_dirs: Vec::new(),
+    };
     if marker == PENDING {
         transaction.rollback()
     } else {
@@ -576,3 +603,8 @@ pub(crate) fn recover(root: &Path) -> InstallResult<()> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "verification")]
+mod verification;
+#[cfg(feature = "verification")]
+pub use verification::verify_update_recovery;

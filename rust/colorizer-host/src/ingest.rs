@@ -1,7 +1,8 @@
 use crate::{
     jobs::{
-        history_path, read_history, read_request, stale_job_context, validate_attempt_route,
-        validate_job_inputs, validate_job_references,
+        history_bytes_with_room, history_path, read_history, read_request, stale_job_context,
+        validate_attempt_route, validate_history_events, validate_job_inputs,
+        validate_job_references,
     },
     store::*,
 };
@@ -25,7 +26,7 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
         return Ok(quarantine("result does not match the active attempt"));
     };
     let attempt = &history[last];
-    if let Err(error) = validate_intent(attempt) {
+    if let Err(error) = validate_history_events(&job, &history) {
         return Ok(quarantine(&error.to_string()));
     }
     // A pending or partial submission cannot have supplied the approved render.
@@ -74,7 +75,8 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
         } else if attempt.state != next {
             result.validate_binding(&job, attempt)?;
             history[last].transition(next)?;
-            write_json(&history_path(root, &job.render_job_id)?, &history, true)?;
+            let receipts = history_bytes_with_room(&history)?;
+            write_bytes(&history_path(root, &job.render_job_id)?, &receipts, true)?;
         }
         return Ok(IngestOutcome::StateUpdated);
     }
@@ -87,6 +89,10 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
     }
     let primary = match result.expected_original(job.expected_role) {
         Ok(original) => original,
+        Err(error) => return Ok(quarantine(&error.to_string())),
+    };
+    let next = match result.validate_binding(&job, attempt) {
+        Ok(next) => next,
         Err(error) => return Ok(quarantine(&error.to_string())),
     };
     let mut verified = None;
@@ -140,8 +146,6 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
             return Ok(quarantine(
                 "candidate conflicts with another eligible attempt",
             ));
-        } else {
-            archive_candidate(root, active)?;
         }
     }
     let ext = artifact
@@ -158,6 +162,7 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
         declared_transform: result.declared_transform.clone(),
     };
     let stored = root.resolve(&candidate.artifact.relpath)?;
+    let publish_original = prior.is_none();
     if let Some(prior) = prior {
         if prior != candidate {
             return Ok(quarantine(
@@ -167,21 +172,19 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
         if Sha256Digest::from_bounded_file(stored, ResultArtifact::MAX_BYTES)? != candidate.sha256 {
             return Err(ColorizerError::DigestMismatch("stored candidate".into()));
         }
-    } else {
-        if finalized
-            || matches!(
-                attempt.state,
-                JobState::Validated | JobState::Composed | JobState::ReviewRequired
-            )
-        {
-            return Err(ColorizerError::MissingArtifact(
-                "validated candidate receipt".into(),
-            ));
-        }
-        write_bytes(&stored, &bytes, false)?;
+    } else if finalized
+        || matches!(
+            attempt.state,
+            JobState::Validated | JobState::Composed | JobState::ReviewRequired
+        )
+    {
+        return Err(ColorizerError::MissingArtifact(
+            "validated candidate receipt".into(),
+        ));
     }
-    write_json(&attempt_path, &candidate, false)?;
+    let archived = json_bytes(&candidate)?;
     let attempt = &mut history[last];
+    let state_changed = attempt.state != next;
     if attempt
         .state
         .validate_transition(JobState::ArtifactReceived)
@@ -189,13 +192,28 @@ pub fn ingest_result(root: &WorkRoot, result: &RenderJobResult) -> ColorizerResu
     {
         attempt.transition(JobState::ArtifactReceived)?;
     }
-    if result.outcome == ResultOutcome::Succeeded && attempt.state == JobState::ArtifactReceived {
-        attempt.transition(JobState::Validated)?;
+    if attempt.state != next {
+        attempt.transition(next)?;
     }
+    let receipts = if state_changed {
+        history_bytes_with_room(&history)?
+    } else {
+        json_bytes(&history)?
+    };
+    if let Some(active) = &active
+        && active.attempt_id != candidate.attempt_id
+    {
+        archive_candidate(root, active)?;
+    }
+    if publish_original {
+        write_bytes(&root.resolve(&candidate.artifact.relpath)?, &bytes, false)?;
+    }
+    write_bytes(&attempt_path, &archived, false)?;
     if !finalized {
-        write_json(&history_path(root, &job.render_job_id)?, &history, true)?;
+        // An interrupted pointer write can be retried using the immutable attempt receipt.
+        write_bytes(&history_path(root, &job.render_job_id)?, &receipts, true)?;
         if active.as_ref() != Some(&candidate) {
-            write_json(&active_path, &candidate, true)?;
+            write_bytes(&active_path, &archived, true)?;
         }
     }
     Ok(IngestOutcome::CandidateReady(candidate))
@@ -232,12 +250,15 @@ fn close_attempt(
     let active: Option<ValidatedCandidate> = optional_json(&active_path)?;
     let active = active
         .filter(|c| c.render_job_id == job.render_job_id && c.attempt_id == attempt.attempt_id);
-    if let Some(candidate) = &active {
-        archive_candidate(root, candidate)?;
-    }
     if attempt.state != next {
         attempt.transition(next)?;
-        write_json(&history_path(root, &job.render_job_id)?, &history, true)?;
+        let receipts = json_bytes(&history)?;
+        if let Some(candidate) = &active {
+            archive_candidate(root, candidate)?;
+        }
+        write_bytes(&history_path(root, &job.render_job_id)?, &receipts, true)?;
+    } else if let Some(candidate) = &active {
+        archive_candidate(root, candidate)?;
     }
     if active.is_some() {
         fs::remove_file(active_path)?;
@@ -370,7 +391,7 @@ fn validate_successful_attempt(
 
 // An event sequence starting at the submission intent can only reach the
 // successful states above by passing through ArtifactReceived and Validated.
-fn validate_intent(attempt: &RenderAttempt) -> ColorizerResult<()> {
+pub(crate) fn validate_intent(attempt: &RenderAttempt) -> ColorizerResult<()> {
     let mut state = JobState::AwaitingHostRender;
     if attempt
         .events
@@ -451,6 +472,7 @@ fn effective_transform<'a>(
         return Ok(&job.transform);
     };
     transform.validate()?;
+    ResultArtifact::validate_dimensions(transform.dst_width, transform.dst_height)?;
     let [_, _, w, h] = job.crop_rect;
     if (transform.src_width, transform.src_height) != (w, h) {
         return Err(ColorizerError::Validation(
@@ -502,19 +524,15 @@ fn verify_artifact(
         .format()
         .ok_or_else(|| ColorizerError::UnsupportedInput("unrecognized image format".into()))?;
     let mut limits = Limits::default();
-    limits.max_image_width = Some(16384);
-    limits.max_image_height = Some(16384);
+    limits.max_image_width = Some(ResultArtifact::MAX_AXIS);
+    limits.max_image_height = Some(ResultArtifact::MAX_AXIS);
     limits.max_alloc = Some(buffer_bytes.map_or(256 << 20, |limit| {
         (256 << 20).min(limit.saturating_sub(bytes.len() as u64))
     }));
     let mut metadata = ImageReader::with_format(Cursor::new(&bytes), format);
     metadata.limits(limits.clone());
     let (w, h) = metadata.into_dimensions().map_err(image_error)?;
-    if u64::from(w) * u64::from(h) > 32 * 1024 * 1024 {
-        return Err(ColorizerError::Validation(
-            "image pixel limit exceeded".into(),
-        ));
-    }
+    ResultArtifact::validate_dimensions(w, h)?;
     if (has_declared_transform || artifact.role != ArtifactRole::PaletteSheet)
         && (w, h) != (transform.dst_width, transform.dst_height)
     {

@@ -1,3 +1,6 @@
+#[path = "support/isolated.rs"]
+mod isolated;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -9,6 +12,19 @@ use tempfile::TempDir;
 
 #[path = "support/bundles.rs"]
 mod bundles;
+
+#[path = "support/lock_fixtures.rs"]
+mod lock_fixtures;
+
+#[path = "support/uninstall_policy.rs"]
+mod uninstall_policy;
+
+#[path = "support/missing_owned.rs"]
+mod missing_owned;
+#[path = "support/skill_headers.rs"]
+mod skill_headers;
+#[path = "support/unix_mode.rs"]
+mod unix_mode;
 
 struct Fixture {
     _temp: TempDir,
@@ -55,6 +71,9 @@ fn write(root: &Path, name: &str, bytes: &[u8]) {
 
 #[test]
 fn install_writes_manifest_and_supports_spaces_and_unicode() {
+    if !isolated::isolated_test("install_writes_manifest_and_supports_spaces_and_unicode") {
+        return;
+    }
     let fixture = Fixture::new();
     let name = "guide/章 one.md";
     write(&fixture.source, name, b"hello");
@@ -76,6 +95,9 @@ fn install_writes_manifest_and_supports_spaces_and_unicode() {
 
 #[test]
 fn install_update_and_uninstall_preserve_revayat_files() {
+    if !isolated::isolated_test("install_update_and_uninstall_preserve_revayat_files") {
+        return;
+    }
     let fixture = Fixture::new();
     let owned = "skills/numera/SKILL.md";
     let obsolete = "skills/numera/obsolete.md";
@@ -124,6 +146,9 @@ fn assert_peers(root: &Path, peers: &[(&str, &[u8])]) {
 
 #[test]
 fn update_rechecks_modifications_and_override_is_owned_only() {
+    if !isolated::isolated_test("update_rechecks_modifications_and_override_is_owned_only") {
+        return;
+    }
     let fixture = Fixture::new();
     let owned = "script.md";
     write(&fixture.source, owned, b"original");
@@ -158,6 +183,9 @@ fn update_rechecks_modifications_and_override_is_owned_only() {
 
 #[test]
 fn inventory_rejects_invalid_or_reserved_paths_before_mutation() {
+    if !isolated::isolated_test("inventory_rejects_invalid_or_reserved_paths_before_mutation") {
+        return;
+    }
     let fixture = Fixture::new();
     for path in [
         "../file.md",
@@ -184,6 +212,9 @@ fn inventory_rejects_invalid_or_reserved_paths_before_mutation() {
 
 #[test]
 fn default_inventory_selects_only_the_requested_plugin_format() {
+    if !isolated::isolated_test("default_inventory_selects_only_the_requested_plugin_format") {
+        return;
+    }
     let fixture = Fixture::new();
     let assets = [
         ".agents/plugins/marketplace.json",
@@ -221,6 +252,9 @@ fn default_inventory_selects_only_the_requested_plugin_format() {
 
 #[test]
 fn changed_package_is_rejected_before_update() {
+    if !isolated::isolated_test("changed_package_is_rejected_before_update") {
+        return;
+    }
     let fixture = Fixture::new();
     write(&fixture.source, "skill.md", b"v1");
     apply_install(
@@ -246,8 +280,29 @@ fn changed_package_is_rejected_before_update() {
 const COLOR: &str = "skills/numera-comic-colorizer/SKILL.md";
 const SHEETS: &str = "skills/numera-comic-colorizer-character-sheets/SKILL.md";
 
+fn skill_document(path: &str, body: &[u8]) -> Vec<u8> {
+    if [COLOR, SHEETS].contains(&path) {
+        let name = path
+            .trim_start_matches("skills/")
+            .trim_end_matches("/SKILL.md");
+        let mut document =
+            format!("---\nname: {name}\ndescription: Test skill\n---\n").into_bytes();
+        document.extend_from_slice(body);
+        document
+    } else {
+        body.to_vec()
+    }
+}
+
+fn write_document(root: &Path, path: &str, body: &[u8]) {
+    write(root, path, &skill_document(path, body));
+}
+
 #[test]
 fn every_host_has_both_skills_and_only_its_own_entry_points() {
+    if !isolated::isolated_test("every_host_has_both_skills_and_only_its_own_entry_points") {
+        return;
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()
@@ -349,6 +404,11 @@ fn every_host_has_both_skills_and_only_its_own_entry_points() {
 
 #[test]
 fn native_host_rejects_an_incomplete_bundle_and_rechecks_mapped_sources() {
+    if !isolated::isolated_test(
+        "native_host_rejects_an_incomplete_bundle_and_rechecks_mapped_sources",
+    ) {
+        return;
+    }
     let fixture = Fixture::new();
     let source = &fixture.source;
     let target = &fixture.target;
@@ -357,7 +417,7 @@ fn native_host_rejects_an_incomplete_bundle_and_rechecks_mapped_sources() {
     let inventory = "install/skill-files.txt";
     let files = [COLOR, SHEETS, manifest, entry];
     for file in files {
-        write(source, file, file.as_bytes());
+        write_document(source, file, file.as_bytes());
     }
     let plan = || {
         plan_install(
@@ -391,6 +451,9 @@ fn native_host_rejects_an_incomplete_bundle_and_rechecks_mapped_sources() {
 
 #[test]
 fn a_broken_inventory_cannot_remove_modern_skills_or_linked_guides() {
+    if !isolated::isolated_test("a_broken_inventory_cannot_remove_modern_skills_or_linked_guides") {
+        return;
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let list = "install/skill-files.txt";
     let guide = "skills/numera-comic-colorizer/references/recovery.md";
@@ -447,13 +510,16 @@ fn a_broken_inventory_cannot_remove_modern_skills_or_linked_guides() {
 
 #[test]
 fn a_legacy_manifest_cannot_downgrade_a_modern_target() {
+    if !isolated::isolated_test("a_legacy_manifest_cannot_downgrade_a_modern_target") {
+        return;
+    }
     let f = Fixture::new();
     let list = "install/skill-files.txt";
     let loader = ".codex-plugin/plugin.json";
     let guide = "skills/numera-comic-colorizer/references/recovery.md";
     write(&f.source, loader, b"{}");
-    write(&f.source, COLOR, b"[Resume](references/recovery.md#review)");
-    write(&f.source, SHEETS, b"Character sheets");
+    write_document(&f.source, COLOR, b"[Resume](references/recovery.md#review)");
+    write_document(&f.source, SHEETS, b"Character sheets");
     let plan = |mode| plan_install(&f.source, &f.target, PluginFormat::Codex, mode, None, false);
     let modern = format!("{loader}\n{COLOR}\n{SHEETS}\n");
     write(&f.source, list, modern.as_bytes());
@@ -469,6 +535,11 @@ fn a_legacy_manifest_cannot_downgrade_a_modern_target() {
 
 #[test]
 fn markdown_destinations_are_checked_independently_of_titles_and_formatting() {
+    if !isolated::isolated_test(
+        "markdown_destinations_are_checked_independently_of_titles_and_formatting",
+    ) {
+        return;
+    }
     let f = Fixture::new();
     let list = "install/skill-files.txt";
     let target = &f.target;
@@ -482,7 +553,7 @@ fn markdown_destinations_are_checked_independently_of_titles_and_formatting() {
             false,
         )
     };
-    write(
+    write_document(
         &f.source,
         SHEETS,
         b"[Main](../numera-comic-colorizer/SKILL.md)",
@@ -519,7 +590,7 @@ fn markdown_destinations_are_checked_independently_of_titles_and_formatting() {
         let guide = format!("skills/numera-comic-colorizer/references/{name}");
         let skill =
             format!("{link}\n\n[Remote](https://example.org/read.md)\n\n`[Example](example.md)`");
-        write(&f.source, COLOR, skill.as_bytes());
+        write_document(&f.source, COLOR, skill.as_bytes());
         write(&f.source, &guide, b"Restore");
         let pair = format!("{COLOR}\n{SHEETS}\n");
         write(&f.source, list, format!("{pair}{guide}\n").as_bytes());
@@ -536,6 +607,10 @@ fn markdown_destinations_are_checked_independently_of_titles_and_formatting() {
 
 #[test]
 fn skill_links_require_exact_markdown_files_but_ignore_other_assets() {
+    if !isolated::isolated_test("skill_links_require_exact_markdown_files_but_ignore_other_assets")
+    {
+        return;
+    }
     let f = Fixture::new();
     let plan = || {
         plan_install(
@@ -548,20 +623,20 @@ fn skill_links_require_exact_markdown_files_but_ignore_other_assets() {
         )
     };
     let nested = "skills/numera-comic-colorizer/guide.md/one.md";
-    write(&f.source, SHEETS, b"Sheets");
+    write_document(&f.source, SHEETS, b"Sheets");
     write(&f.source, nested, b"Guide");
     write(
         &f.source,
         "install/skill-files.txt",
         format!("{COLOR}\n{SHEETS}\n{nested}\n").as_bytes(),
     );
-    write(&f.source, COLOR, b"[Guide](guide.md)");
+    write_document(&f.source, COLOR, b"[Guide](guide.md)");
     assert!(matches!(
         plan(),
         Err(InstallError::MissingGuide { destination, .. })
             if destination == "skills/numera-comic-colorizer/guide.md"
     ));
-    write(
+    write_document(
         &f.source,
         COLOR,
         b"[Guide](guide.md/one.md) ![Preview](missing.png) [More](absent/)",
@@ -639,6 +714,11 @@ mod portable_guides {
 
 #[test]
 fn changing_a_validated_document_cannot_retire_its_guide_during_update() {
+    if !isolated::isolated_test(
+        "changing_a_validated_document_cannot_retire_its_guide_during_update",
+    ) {
+        return;
+    }
     let f = Fixture::new();
     let guide = "skills/numera-comic-colorizer/references/recovery.md";
     let list = "install/skill-files.txt";
@@ -654,8 +734,8 @@ fn changing_a_validated_document_cannot_retire_its_guide_during_update() {
         )
         .unwrap()
     };
-    write(&f.source, COLOR, b"[Original](references/recovery.md)");
-    write(&f.source, SHEETS, b"Sheets");
+    write_document(&f.source, COLOR, b"[Original](references/recovery.md)");
+    write_document(&f.source, SHEETS, b"Sheets");
     write(&f.source, guide, b"Recovery");
     write(&f.source, list, format!("{pair}{guide}\n").as_bytes());
     apply_install(&plan(InstallMode::Install)).unwrap();
@@ -663,10 +743,10 @@ fn changing_a_validated_document_cannot_retire_its_guide_during_update() {
 
     // A genuine retirement is allowed only with the exact document that dropped the link.
     let replacement = "New instructions for 章\r\n".as_bytes();
-    write(&f.source, COLOR, replacement);
+    write_document(&f.source, COLOR, replacement);
     write(&f.source, list, pair.as_bytes());
     let update = plan(InstallMode::Update);
-    write(&f.source, COLOR, b"[Replacement](references/recovery.md)");
+    write_document(&f.source, COLOR, b"[Replacement](references/recovery.md)");
     assert!(matches!(
         apply_update(&update),
         Err(InstallError::Changed(_))
@@ -677,12 +757,15 @@ fn changing_a_validated_document_cannot_retire_its_guide_during_update() {
     );
     assert_eq!(
         fs::read(f.target.join(COLOR)).unwrap(),
-        b"[Original](references/recovery.md)"
+        skill_document(COLOR, b"[Original](references/recovery.md)")
     );
     assert_eq!(fs::read(f.target.join(guide)).unwrap(), b"Recovery");
 
-    write(&f.source, COLOR, replacement);
+    write_document(&f.source, COLOR, replacement);
     apply_update(&update).unwrap();
-    assert_eq!(fs::read(f.target.join(COLOR)).unwrap(), replacement);
+    assert_eq!(
+        fs::read(f.target.join(COLOR)).unwrap(),
+        skill_document(COLOR, replacement)
+    );
     assert!(!f.target.join(guide).exists());
 }

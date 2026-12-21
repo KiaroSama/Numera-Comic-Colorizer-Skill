@@ -40,6 +40,10 @@ Use `lossless` when the recipient needs exact decoded pixels. `qa package` detec
 
 ## Archives and allocation limits
 
+Folder imports read images from the selected level. An omitted subdirectory appears with a trailing slash in `omitted_input_entries`. Metadata directories and the active output directory are excluded. Archives can contain nested page paths.
+
+Keep a trusted copy of the input CBZ or CBR. Resume verifies the extracted page originals referenced by the manifest. It has no independent digest for the entire retained archive or its sidecars.
+
 Tests cover malformed CBR rejection and byte-exact import from real RAR4 store and WinRAR 7.23 RAR5 archives. The Rust reader does not call `unrar`. Import rejects incomplete chapters with unsupported page files by default. An OS file lock protects import. A retry removes promoted hard links from an interrupted import and keeps independently created destination files, even when their bytes match. After publication it retires verified staging links while preserving the committed pages. If recovery reports an unexpected staging entry, move your own files out of the staging directory and retry.
 
 An interrupted CLI import through v1.2.2 could leave a mixed page marked `colored`, causing correspondence and composition to skip editable artwork. If an older import stopped after creating `project.json`, keep that workspace and reimport the same source into a fresh directory with the original import options. Compare the page classes and canonical hashes with `status --json` before rebuilding affected masks and references. An existing revision number alone cannot identify an interrupted import.
@@ -54,7 +58,11 @@ Password-protected and split RAR `.cbr` archives are unsupported. Deterministic 
 
 The importer caps decoded images at 33,554,432 pixels. The archive reader caps supported page counts at 4,096, member output at 128 MiB, and total output at 2 GiB. `masks revise` still caps the override JSON at 16 MiB and returns `BUDGET_EXHAUSTED` for oversized inline arrays. For large pages, use `p_png`, `e_png`, `u_png`, `a_png`, or `r_png` to reference non-symlink grayscale PNGs relative to the override file. These limits do not measure throughput or total process memory.
 
+Reference images have separate limits of 32 MiB per file and 16,777,216 decoded pixels. Both apply to the entire original before cropping, and multi-frame files are rejected. Each measured material crop is limited to 2,097,152 pixels after decoding. A small crop cannot make an oversized source readable. Prepare a supported still reference within these bounds outside the importer. If the appearance is managed by cast approval, use the accepted sheet bytes or obtain approval for a revised sheet.
+
 ## GPU evidence
+
+[Snyk advisory SNYK-RUST-NAGA-7251687](https://security.snyk.io/vuln/SNYK-RUST-NAGA-7251687) flags the shader parser in `naga` 31.0.1. Snyk lists no fixed version. The GPU kernel compiles only the bundled `compose.wgsl`. Pages, masks and palettes supply numeric buffers. The CLI accepts no shader text or shader path. The `shader_boundary` regression checks the shader creation site without a GPU. Reassess this exposure before adding any shader loading path or changing the GPU dependency.
 
 Earlier parity runs on an NVIDIA GeForce RTX 4070 Ti used DX12 (`32.0.16.2124`) and Vulkan (`NVIDIA 621.24`). Both preserved protected samples exactly; editable RGBA8 and RGBA16 samples differed by at most one least-significant bit. The 512 MiB default covers managed buffers in composition and guide projection. Total process memory can be higher because codecs, drivers and the allocator need extra space. [Performance](performance.md) separates buffer accounting from earlier debug timings.
 

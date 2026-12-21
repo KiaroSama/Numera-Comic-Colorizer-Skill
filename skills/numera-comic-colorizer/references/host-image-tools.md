@@ -53,7 +53,7 @@ Before planning or starting a submission, record a nonblank tool name, nonblank 
 4. Save original returned bytes under the local work root. Supply exactly one original in the requested role. If the host returned two alternatives, choose the reviewed one before ingestion. Previews, thumbnails, remote paths, and URLs are not local originals. Verify file type, decoded dimensions, page and crop identity, declared transform, and the artifact's role. Keep sanitized provenance and report values the tool did not expose as unknown.
 5. Run `jobs ingest --project <path> --result <path>`. `StateUpdated` records status only, `CandidateReady` records the validated artifact for its declared role, and `Quarantined` blocks the candidate. Composition additionally requires a successful attempt and an eligible spatial role; a stored partial result or palette sheet does not satisfy that requirement. Reconcile missing artifacts before proceeding.
 
-For a live reference-guided job, create a local forwarding receipt beside the run evidence, for example `work/host-forwarding/<attempt-id>.json`. This is agent-owned evidence and can accompany the existing ingest contract. Record what the actual tool call supplied:
+For a live reference-guided job, create a local forwarding receipt beside the run evidence, for example `work/host-forwarding/<render-job-id>/<attempt-id>.json`. Use the exact job and attempt IDs from the local job record after validating that each is a safe single path component. Refuse to replace an existing file for the same pair. This operator evidence is separate from the ingest contract. Record what the actual tool call supplied:
 
 | Receipt field | Evidence to retain |
 | --- | --- |

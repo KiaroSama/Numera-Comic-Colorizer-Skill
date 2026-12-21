@@ -70,10 +70,21 @@ fn preserves_source(previous: &Project, next: &Project) -> bool {
         && previous.pages.len() == next.pages.len()
         && previous.pages.iter().zip(&next.pages).all(|(a, b)| {
             a.page_id == b.page_id
+                && a.source_order == b.source_order
+                && a.display_name == b.display_name
                 && a.original_relpath == b.original_relpath
                 && a.original_sha256 == b.original_sha256
                 && a.canonical_relpath == b.canonical_relpath
                 && a.canonical_sha256 == b.canonical_sha256
+                && a.width == b.width
+                && a.height == b.height
+                && a.bit_depth == b.bit_depth
+                && a.has_alpha == b.has_alpha
+                && a.exif_orientation == b.exif_orientation
+                && a.icc_policy == b.icc_policy
+                && a.pdf_transform == b.pdf_transform
+                && a.is_spread == b.is_spread
+            // Classification, color ratio and mask, layer, render and review revisions can change.
         })
 }
 

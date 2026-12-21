@@ -7,6 +7,71 @@ fn prompt_path(ex: &Exchange) -> std::path::PathBuf {
 }
 
 #[test]
+fn reg_attempt_history_rejects_a_corrupted_closed_attempt() {
+    let ex = Exchange::new();
+    ex.close(ResultOutcome::Failed);
+    let path = ex
+        .root
+        .path()
+        .join(format!("jobs/{}.attempts.json", ex.job.render_job_id));
+    let valid = ex.history();
+    for field in ["attempt", "job", "event", "state"] {
+        let mut bad = valid.clone();
+        match field {
+            "attempt" => bad[0].attempt_id = "attempt-0002".into(),
+            "job" => bad[0].render_job_id = "other".into(),
+            "event" => bad[0].events[1].kind = AttemptEventKind::SubmissionIntent,
+            "state" => bad[0].state = JobState::Cancelled,
+            _ => unreachable!(),
+        }
+        let bytes = serde_json::to_vec(&bad).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert!(colorizer_host::jobs::read_validated_history(&ex.root, &ex.job).is_err());
+        assert!(ex.begin().is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    fs::write(&path, serde_json::to_vec(&valid).unwrap()).unwrap();
+    assert_eq!(ex.begin().unwrap().attempt_id, "attempt-0002");
+    assert_eq!(
+        colorizer_host::jobs::read_validated_history(&ex.root, &ex.job)
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn reg_orphan_attempt_blocks_reusing_active_and_archived_receipts() {
+    let ex = Exchange::new();
+    candidate(ex.ingest(&ex.result));
+    let path = ex
+        .root
+        .path()
+        .join(format!("jobs/{}.attempts.json", ex.job.render_job_id));
+    let saved = fs::read(&path).unwrap();
+    let active = fs::read(ex.active_path()).unwrap();
+    fs::remove_file(&path).unwrap();
+    assert!(colorizer_host::jobs::read_validated_history(&ex.root, &ex.job).is_err());
+    assert!(ex.begin().is_err());
+    assert_eq!(fs::read(ex.active_path()).unwrap(), active);
+    assert!(!path.exists());
+    fs::write(&path, saved).unwrap();
+    ex.close(ResultOutcome::Failed);
+    let truncated = fs::read(&path).unwrap();
+    let second = ex.begin().unwrap();
+    let mut result = ex.result.clone();
+    result.attempt_id.clone_from(&second.attempt_id);
+    candidate(ex.ingest(&result));
+    fs::remove_file(ex.active_path()).unwrap();
+    let archive = ex.attempt_receipt(&second.attempt_id);
+    fs::write(&path, &truncated).unwrap();
+    assert!(colorizer_host::jobs::read_validated_history(&ex.root, &ex.job).is_err());
+    assert!(ex.begin().is_err());
+    assert_eq!(fs::read(&path).unwrap(), truncated);
+    assert_eq!(ex.attempt_receipt(&second.attempt_id), archive);
+}
+
+#[test]
 fn a_lost_prompt_does_not_prevent_closing_a_pending_attempt() {
     for (outcome, expected) in [
         (ResultOutcome::Cancelled, JobState::Cancelled),

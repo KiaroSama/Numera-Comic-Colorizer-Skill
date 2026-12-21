@@ -1,9 +1,6 @@
 #![forbid(unsafe_code)]
 use clap::Parser;
-use numera_comic_colorizer_cli::{
-    cli::{Cli, Command, Qa},
-    run,
-};
+use numera_comic_colorizer_cli::{cli::Cli, run, strict_report_failed, strict_report_requested};
 use std::{
     io::{self, Write},
     process::ExitCode,
@@ -16,21 +13,10 @@ fn main() -> ExitCode {
 
     let cli = Cli::parse();
     let json = cli.json;
-    let fail_on_defects = matches!(
-        &cli.command,
-        Command::Qa {
-            action: Qa::Check {
-                fail_on_defects: true,
-                ..
-            }
-        }
-    );
+    let fail_on_defects = strict_report_requested(&cli);
     let (value, code) = match run(cli) {
         Ok(value) => {
-            let failed = fail_on_defects
-                && !value.as_array().is_some_and(|pages| {
-                    !pages.is_empty() && pages.iter().all(|page| page["passed"] == true)
-                });
+            let failed = strict_report_failed(fail_on_defects, &value);
             (
                 value,
                 if failed {
@@ -45,10 +31,12 @@ fn main() -> ExitCode {
                 eprintln!("{}: {error}", error.code());
                 return ExitCode::FAILURE;
             }
-            (
-                serde_json::json!({"ok":false,"code":error.code(),"message":error.to_string()}),
-                ExitCode::FAILURE,
-            )
+            let mut value =
+                serde_json::json!({"ok":false,"code":error.code(),"message":error.to_string()});
+            if let Some(reason) = error.installer_reason() {
+                value["installer_reason"] = serde_json::json!(reason);
+            }
+            (value, ExitCode::FAILURE)
         }
     };
     let result = if json {

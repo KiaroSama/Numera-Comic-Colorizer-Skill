@@ -370,7 +370,7 @@ fn checked_in_example_is_a_complete_exchange() {
     assert_eq!(job, saved_job);
     assert_eq!(
         result.validate_binding(&job, &attempt).unwrap(),
-        JobState::ArtifactReceived
+        JobState::Validated
     );
     assert_eq!(
         unknown.validate_binding(&job, &attempt).unwrap(),
@@ -687,3 +687,9 @@ fn two_originals_for_the_same_role_do_not_choose_a_winner_by_array_order() {
     assert!(matches!(ex.ingest(), IngestOutcome::CandidateReady(_)));
     assert_eq!(ex.state(), JobState::Validated);
 }
+
+#[path = "support/result_transition.rs"]
+mod result_transition;
+
+#[path = "support/history_room.rs"]
+mod history_room;

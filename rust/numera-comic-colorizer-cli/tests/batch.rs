@@ -1,3 +1,6 @@
+#[path = "support/flow.rs"]
+#[allow(dead_code)]
+mod flow;
 mod support;
 
 use colorizer_ir::Sha256Digest;
@@ -7,6 +10,114 @@ use support::{chapter, ok, read, run};
 
 const PLAN: &str = "book/work/parallel/plan.json";
 const MERGED: &str = "book/work/parallel/merged.json";
+
+#[test]
+fn reg_worker_trace_only_the_adopted_render_excludes_its_author() {
+    use colorizer_ir::{ReviewMode, WorkRoot};
+    use colorizer_review::{ReviewPass, review_entry};
+    use flow::{Flow, write};
+
+    let f = Flow::new(2);
+    let project = f.project_arg();
+    f.lock_palette(2);
+    f.build_masks(2);
+    f.compose();
+    let before = f.project();
+    let page = &before.pages[0];
+    let rendered = f.work.join(format!("rendered/{}.png", page.page_id));
+    let hash = Sha256Digest::from_file(&rendered).unwrap();
+    let authority = json!([{
+        "worker_id":"artist", "role":"stage4_color_application",
+        "read_only":false, "canonical_writer":false
+    }]);
+    write(f.temp.path().join("grants.json"), &authority);
+    let issued = f.ok([
+        "batch",
+        "plan",
+        "--project",
+        project,
+        "--shards",
+        "1",
+        "--assignments",
+        "grants.json",
+    ]);
+    let plan_hash = Sha256Digest::from_file(f.work.join("parallel/plan.json")).unwrap();
+    let ids: Vec<_> = before.pages.iter().map(|p| &p.page_id).collect();
+    write(
+        f.work.join("parallel/shard-0.receipt.json"),
+        &json!({
+            "plan_sha256":plan_hash, "assignment":{
+                "project_id":before.project_id, "project_revision":before.revision,
+                "generation":issued["generation"], "worker_id":"artist",
+                "role":"stage4_color_application", "read_only":false,
+                "canonical_writer":false,"nested":false, "page_ids":ids,
+                "dependencies":issued["shard_dependencies"][0]
+            }
+        }),
+    );
+    let mut receipt = json!({
+        "plan_sha256":plan_hash, "outputs":[{
+            "worker_id":"artist", "page_id":page.page_id, "rendered_sha256":hash
+        }]
+    });
+    let file = f.temp.path().join("accepted.json");
+    write(&file, &receipt);
+    let args = [
+        "compose",
+        "--project",
+        project,
+        "--device",
+        "cpu",
+        "--adopt",
+        "accepted.json",
+    ];
+    let reject = || {
+        assert!(!run(f.temp.path(), args).status.success());
+        assert_eq!(f.project().revision, before.revision);
+        assert_eq!(Sha256Digest::from_file(&rendered).unwrap(), hash);
+    };
+    reject();
+    f.ok(["batch", "merge", "--project", project]);
+    for (field, value) in [
+        ("worker_id", json!("someone-else")),
+        ("rendered_sha256", json!(Sha256Digest::from_bytes(b"wrong"))),
+        ("page_id", json!(before.pages[2].page_id)),
+    ] {
+        let saved = receipt["outputs"][0][field].take();
+        receipt["outputs"][0][field] = value;
+        write(&file, &receipt);
+        reject();
+        receipt["outputs"][0][field] = saved;
+    }
+    write(&file, &receipt);
+    f.ok(args);
+    assert!(!run(f.temp.path(), args).status.success());
+    let root = WorkRoot::open(f.temp.path().join(project)).unwrap();
+    f.ok(["qa", "check", "--project", project]);
+    f.ok(["qa", "review-pack", "--project", project]);
+    let current = f.project();
+    let review = |i: usize, worker| {
+        review_entry(
+            &current,
+            &root,
+            &current.pages[i].page_id,
+            &ReviewPass {
+                run_id: "review",
+                item_id: "full_page",
+                mode: ReviewMode::IndependentAgent,
+                worker_id: Some(worker),
+            },
+        )
+    };
+    assert!(
+        review(0, "artist")
+            .unwrap_err()
+            .to_string()
+            .contains("render author")
+    );
+    review(0, "other").unwrap();
+    review(1, "artist").unwrap();
+}
 
 fn imported(pages: usize) -> tempfile::TempDir {
     let (temp, input) = chapter().unwrap();
@@ -70,6 +181,70 @@ fn reject(dir: &Path) {
             .success()
     );
     assert_eq!(fs::read(dir.join(MERGED)).ok(), before);
+}
+
+#[test]
+fn reg_cast_shards_bind_approval_before_a_palette_exists() {
+    let temp = imported(1);
+    let dir = temp.path();
+    let approve = || {
+        let packet = ok(dir, ["cast", "approval-packet", "--project", "book"]);
+        fs::write(
+            dir.join("decision.json"),
+            json!({
+                "schema_version":1,"packet_sha256":packet["packet_sha256"],"human_id":"fixture",
+                "evidence":"The fixture approved the packet.","decision":"accept"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        ok(
+            dir,
+            [
+                "cast",
+                "human-approve",
+                "--project",
+                "book",
+                "--receipt",
+                "decision.json",
+            ],
+        );
+    };
+    let scope = |prop| {
+        fs::write(dir.join("roster.json"), json!({
+            "schema_version":1,"appearances":[],"non_cast_props":[{"character_id":prop,"state_id":"base"}]
+        }).to_string()).unwrap();
+        ok(
+            dir,
+            [
+                "cast",
+                "scope",
+                "--project",
+                "book",
+                "--roster",
+                "roster.json",
+            ],
+        );
+    };
+    scope("lamp");
+    let pending = plan(dir);
+    receipts(dir, &pending);
+    let merge = || ok(dir, ["batch", "merge", "--project", "book"]);
+    merge();
+    approve();
+    reject(dir);
+    let approved = plan(dir);
+    assert_eq!(approved["revision"], pending["revision"]);
+    receipts(dir, &approved);
+    merge();
+    scope("lantern");
+    approve();
+    reject(dir);
+    let next = plan(dir);
+    assert_eq!(next["revision"], approved["revision"]);
+    receipts(dir, &next);
+    let merged = merge();
+    assert_eq!(merge(), merged);
 }
 
 #[test]

@@ -220,6 +220,102 @@ fn originals_of_different_formats_still_form_a_lossless_cbz() {
     );
 }
 
+#[test]
+fn reg_jpeg_passthrough_skips_original_comparison_for_recompression() {
+    use crate::export::{PASSTHROUGH_DECODES, page_buffer};
+    let temp = tempfile::tempdir().unwrap();
+    let original = include_bytes!("../../../../tests/fixtures/rasters/split-green.jpg");
+    let input = temp.path().join("swatch.jpg");
+    fs::write(&input, original).unwrap();
+    let root = WorkRoot::create(temp.path().join("work")).unwrap();
+    let project = import_project(
+        &InputSpec::SingleImage(input),
+        &ImportOptions::default(),
+        &root,
+    )
+    .unwrap();
+    let page = &project.pages[0];
+    PASSTHROUGH_DECODES.with(|count| count.set(0));
+    let (jpeg_pixels, bytes, ext) =
+        page_buffer(page, &root, ExportFormat::Cbz, false, false).unwrap();
+    assert_eq!(ext, "png");
+    assert_eq!(
+        bytes,
+        fs::read(root.resolve(&page.canonical_relpath).unwrap()).unwrap()
+    );
+    PASSTHROUGH_DECODES.with(|count| assert_eq!(count.get(), 0));
+    let (lossless_pixels, bytes, ext) =
+        page_buffer(page, &root, ExportFormat::Cbz, false, true).unwrap();
+    assert_eq!(jpeg_pixels, lossless_pixels);
+    assert_eq!(bytes, original);
+    assert_eq!(ext, "jpg");
+    PASSTHROUGH_DECODES.with(|count| assert_eq!(count.get(), 1));
+}
+
+#[test]
+fn reg_zip_budget_bounds_headers_directory_and_seek_patches() {
+    use crate::export::{BoundedZipWriter, zip_error, zip_io_error};
+    use std::io::{Cursor, Seek, SeekFrom};
+    let write_zip = |limit| -> colorizer_ir::ColorizerResult<Vec<u8>> {
+        let mut zip = zip::ZipWriter::new(BoundedZipWriter {
+            inner: Cursor::new(Vec::new()),
+            limit,
+        });
+        for name in ["page-00001.png", "page-00002.png", "ComicInfo.xml"] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .map_err(zip_error)?;
+            zip.write_all(b"tiny synthetic member")
+                .map_err(zip_io_error)?;
+        }
+        Ok(zip.finish().map_err(zip_error)?.inner.into_inner())
+    };
+    let expected = write_zip(4096).unwrap();
+    let size = expected.len() as u64;
+    assert_eq!(write_zip(size).unwrap(), expected);
+    for excess in [size - 1, 30] {
+        assert!(matches!(
+            write_zip(excess),
+            Err(colorizer_ir::ColorizerError::BudgetExhausted(_))
+        ));
+    }
+    let mut writer = BoundedZipWriter {
+        inner: Cursor::new(Vec::new()),
+        limit: 4,
+    };
+    writer.write_all(b"1234").unwrap();
+    writer.seek(SeekFrom::Start(1)).unwrap();
+    writer.write_all(b"X").unwrap();
+    writer.seek(SeekFrom::End(0)).unwrap();
+    assert!(writer.write_all(b"5").is_err());
+    assert_eq!(writer.inner.into_inner(), b"1X34");
+
+    let temp = tempfile::tempdir().unwrap();
+    let (project, root) = chapter(temp.path(), 2);
+    let existing = temp.path().join("existing.cbz");
+    fs::write(&existing, b"keep previous delivery").unwrap();
+    let spec = ExportSpec::new(ExportFormat::Cbz, &existing);
+    crate::export::ZIP_TEST_LIMIT.with(|value| value.set(30));
+    let failed = encode_fixture(&project, &root, &spec);
+    crate::export::ZIP_TEST_LIMIT.with(|value| value.set(crate::images::MAX_INPUT));
+    assert!(matches!(
+        failed,
+        Err(colorizer_ir::ColorizerError::BudgetExhausted(_))
+    ));
+    assert_eq!(fs::read(existing).unwrap(), b"keep previous delivery");
+    assert!(!fs::read_dir(temp.path()).unwrap().any(|item| {
+        item.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("colorizer-export-")
+    }));
+    let retry = ExportSpec::new(ExportFormat::Cbz, temp.path().join("retry.cbz"));
+    assert!(
+        encode_fixture(&project, &root, &retry)
+            .unwrap()
+            .lossless_verified
+    );
+}
+
 // Exercise the actual 128 MiB boundary once per native matrix. Repeated legal
 // ancillary chunks keep the fixture tiny in git and isolate byte vs pixel limits.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

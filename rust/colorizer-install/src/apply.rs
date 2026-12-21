@@ -69,7 +69,7 @@ fn plan_with_lock(
     recover(&plan.target_root)?;
     let previous = manifest(&plan.target_root)?;
     plan.previous_manifest_sha256 = previous.as_ref().map(|(hash, _)| hash.clone());
-    inspect(&plan, previous.as_ref().map(|(_, manifest)| manifest))?;
+    plan.missing_owned = inspect(&plan, previous.as_ref().map(|(_, manifest)| manifest))?.1;
     Ok(plan)
 }
 
@@ -108,6 +108,7 @@ fn collect_inputs(
         assets,
         allow_overwrite_modified,
         previous_manifest_sha256: None,
+        missing_owned: BTreeSet::new(),
     })
 }
 
@@ -154,7 +155,7 @@ pub fn preview_install(
         write: vec![],
         remove: vec![],
     };
-    for swap in inspect(&plan, previous)? {
+    for swap in inspect(&plan, previous)?.0 {
         if swap.after.is_some() {
             preview.write.push(swap.relpath);
         } else {
@@ -176,7 +177,7 @@ pub fn plan_uninstall(target_root: &Path) -> InstallResult<InstallPlan> {
     let (hash, previous) = manifest(&target_root)?.ok_or(InstallError::Invalid(
         "target has no installation to uninstall",
     ))?;
-    let plan = InstallPlan {
+    let mut plan = InstallPlan {
         source_root: None,
         bundled: false,
         target_root,
@@ -185,8 +186,9 @@ pub fn plan_uninstall(target_root: &Path) -> InstallResult<InstallPlan> {
         assets: Vec::new(),
         allow_overwrite_modified: false,
         previous_manifest_sha256: Some(hash),
+        missing_owned: BTreeSet::new(),
     };
-    inspect(&plan, Some(&previous))?;
+    plan.missing_owned = inspect(&plan, Some(&previous))?.1;
     Ok(plan)
 }
 
@@ -250,7 +252,7 @@ fn apply(
         return Err(InstallError::Changed(root.join(OWNERSHIP_MANIFEST)));
     }
     let previous = previous.as_ref().map(|(_, manifest)| manifest);
-    let mut swaps = inspect(plan, previous)?;
+    let (mut swaps, missing_owned) = inspect(plan, previous)?;
     let (created_dirs, create_dirs, retire_dirs) = directories(root, &plan.assets, previous)?;
     let manifest_bytes = if mode == InstallMode::Uninstall {
         None
@@ -307,7 +309,7 @@ fn apply(
     if let Err(error) = stage(plan, &tx, manifest_bytes.as_deref()) {
         return tx.abort(error);
     }
-    tx.publish()?;
+    tx.publish(&missing_owned)?;
     Ok(receipt)
 }
 
@@ -348,7 +350,15 @@ pub(crate) fn parse_manifest(bytes: &[u8]) -> InstallResult<OwnershipManifest> {
     Ok(manifest)
 }
 
-fn inspect(plan: &InstallPlan, previous: Option<&OwnershipManifest>) -> InstallResult<Vec<Swap>> {
+fn inspect(
+    plan: &InstallPlan,
+    previous: Option<&OwnershipManifest>,
+) -> InstallResult<(Vec<Swap>, BTreeSet<String>)> {
+    if plan.mode == InstallMode::Uninstall && plan.allow_overwrite_modified {
+        return Err(InstallError::Invalid(
+            "uninstall cannot overwrite modified files",
+        ));
+    }
     match (plan.mode, previous) {
         (InstallMode::Install, Some(_)) => {
             return Err(InstallError::Invalid(
@@ -358,6 +368,11 @@ fn inspect(plan: &InstallPlan, previous: Option<&OwnershipManifest>) -> InstallR
         (InstallMode::Update, None) => {
             return Err(InstallError::Invalid(
                 "target has no installation; use install",
+            ));
+        }
+        (InstallMode::Uninstall, None) => {
+            return Err(InstallError::Invalid(
+                "target has no installation to uninstall",
             ));
         }
         (_, Some(old)) if old.format != plan.format => {
@@ -394,11 +409,21 @@ fn inspect(plan: &InstallPlan, previous: Option<&OwnershipManifest>) -> InstallR
     unique_paths(paths.iter().copied())?;
     let mut swaps = Vec::new();
     let mut conflicts = Vec::new();
+    let mut missing_owned = BTreeSet::new();
     for path in paths {
         let before = old_files.get(path);
         let after = new_files.get(path);
         let actual = current_digest(&plan.target_root, path)?;
         if let Some(file) = before {
+            if plan.mode == InstallMode::Uninstall {
+                if actual.is_none() {
+                    missing_owned.insert(path.to_owned());
+                    continue;
+                }
+                if plan.missing_owned.contains(path) {
+                    return Err(InstallError::Changed(plan.target_root.join(path)));
+                }
+            }
             if actual.as_deref() != Some(file.sha256.as_str()) && !plan.allow_overwrite_modified {
                 conflicts.push(InstallConflict::Modified {
                     relpath: path.to_owned(),
@@ -412,6 +437,21 @@ fn inspect(plan: &InstallPlan, previous: Option<&OwnershipManifest>) -> InstallR
             });
         }
         let after = after.map(|file| file.sha256.clone());
+        #[cfg(unix)]
+        if plan.format == PluginFormat::PortableBinary
+            && plan.mode == InstallMode::Update
+            && before.is_some()
+            && plan.format.entry_points().contains(&path)
+            && actual == after
+            && after.is_some()
+        {
+            let target = checked(&plan.target_root, path, false)?
+                .ok_or_else(|| InstallError::Changed(plan.target_root.join(path)))?;
+            crate::inventory::require_owner_execute(
+                &fs::metadata(target)?,
+                "installed portable binary requires owner execute permission; restore its mode before updating",
+            )?;
+        }
         if actual != after {
             swaps.push(Swap {
                 relpath: path.to_owned(),
@@ -423,7 +463,7 @@ fn inspect(plan: &InstallPlan, previous: Option<&OwnershipManifest>) -> InstallR
     if !conflicts.is_empty() {
         return Err(InstallError::Conflicts(conflicts));
     }
-    Ok(swaps)
+    Ok((swaps, missing_owned))
 }
 
 fn parent_paths(files: &[OwnedFileRecord]) -> BTreeSet<&str> {
@@ -500,10 +540,23 @@ fn stage(
             let source = checked(source, &path_in_bundle, false)?
                 .ok_or_else(|| InstallError::Changed(source.join(path_in_bundle.as_ref())))?;
             let mut source = File::open(source)?;
+            #[cfg(unix)]
+            let permissions = {
+                let metadata = source.metadata()?;
+                if plan.format == PluginFormat::PortableBinary
+                    && plan.format.entry_points().contains(&swap.relpath.as_str())
+                {
+                    crate::inventory::require_owner_execute(
+                        &metadata,
+                        "portable binary source requires owner execute permission",
+                    )?;
+                }
+                metadata.permissions()
+            };
             let mut file = File::create_new(&path)?;
             std::io::copy(&mut source, &mut file)?;
             #[cfg(unix)]
-            file.set_permissions(source.metadata()?.permissions())?;
+            file.set_permissions(permissions)?;
             file.sync_all()?;
         }
         if digest_file(&path)? != *expected {

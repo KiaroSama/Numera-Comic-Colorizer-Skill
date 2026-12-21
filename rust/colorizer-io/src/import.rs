@@ -223,16 +223,22 @@ fn stage_and_commit(
         InputSpec::Folder(p) => {
             let mut entries = Vec::new();
             let mut comic_info = None;
+            let mut skipped_directories = Vec::new();
             for entry in fs::read_dir(p)? {
                 let entry = entry?;
                 let kind = entry.file_type()?;
-                if kind.is_dir() {
-                    continue;
-                }
                 let n = entry
                     .file_name()
                     .into_string()
                     .map_err(|_| invalid("folder entry name is not UTF-8"))?;
+                if kind.is_dir() {
+                    if !root.path().starts_with(entry.path().canonicalize()?)
+                        && !matches!(entry_kind(&format!("{n}/child")), EntryKind::Metadata)
+                    {
+                        skipped_directories.push(format!("{n}/"));
+                    }
+                    continue;
+                }
                 match entry_kind(&n) {
                     EntryKind::Page if !kind.is_file() => {
                         return Err(invalid(format!("image entry is not a regular file: {n}")));
@@ -256,6 +262,15 @@ fn stage_and_commit(
                 }
             }
             check_omissions(&mut omitted, options.allow_partial_import)?;
+            if entries.is_empty() && !skipped_directories.is_empty() {
+                skipped_directories.sort_by(|a, b| natural_cmp(a, b));
+                return Err(invalid(format!(
+                    "folder contains no immediate image pages; skipped subdirectories: {}",
+                    skipped_directories.join(", ")
+                )));
+            }
+            omitted.extend(skipped_directories);
+            omitted.sort_by(|a, b| natural_cmp(a, b));
             if let Some(path) = comic_info {
                 chapter_metadata = metadata::import(&read_file(&path, metadata::MAX_BYTES)?)?;
             }
@@ -318,12 +333,13 @@ fn stage_and_commit(
         }
     }
     check_count(stage.pages.len())?;
-    let digest = stage
-        .pages
-        .first()
-        .ok_or_else(|| invalid("no source pages"))?
-        .original_sha256
-        .as_str();
+    let mut identity = b"comic-chapter-v1\0".to_vec();
+    identity.extend_from_slice(&(stage.pages.len() as u64).to_be_bytes());
+    for page in &stage.pages {
+        identity.extend_from_slice(page.original_sha256.as_str().as_bytes());
+        identity.extend_from_slice(page.canonical_sha256.as_str().as_bytes());
+    }
+    let digest = Sha256Digest::from_bytes(&identity);
     let infer_rtl = !options.reading_direction_explicit
         && chapter_metadata
             .as_ref()
@@ -335,7 +351,7 @@ fn stage_and_commit(
         options.reading_direction
     };
     let mut project = Project::new(
-        format!("comic-{}", &digest[..16]),
+        format!("comic-{}", &digest.as_str()[..16]),
         SourceSpec {
             kind,
             original_name: source_name(path)?,
@@ -451,7 +467,7 @@ fn recover_staging(root: &WorkRoot, state: &Path, staging: &Path) -> ColorizerRe
             {
                 let stage = work_path(root, &format!("import-{suffix}"))?;
                 if let Some(files) = StagedFiles::read(root, &stage, true)? {
-                    files.remove(root, &stage, false)?;
+                    files.remove(root, &stage, false, true)?;
                 }
             }
         }
@@ -478,7 +494,7 @@ fn clear_recorded_stage(root: &WorkRoot, stage: &Path, published: bool) -> Color
     let files = StagedFiles::read(root, stage, false)?.ok_or_else(|| {
         ColorizerError::Conflict("unexpected import staging entry; retained for recovery".into())
     })?;
-    files.remove(root, stage, published)
+    files.remove(root, stage, published, false)
 }
 
 impl StagedFiles {
@@ -536,7 +552,13 @@ impl StagedFiles {
         Ok((!legacy || page_directories == 2).then_some(files))
     }
 
-    fn remove(self, root: &WorkRoot, stage: &Path, published: bool) -> ColorizerResult<()> {
+    fn remove(
+        self,
+        root: &WorkRoot,
+        stage: &Path,
+        published: bool,
+        legacy: bool,
+    ) -> ColorizerResult<()> {
         if published && !self.rar_members.is_empty() {
             return Err(ColorizerError::Conflict(
                 "unexpected loose RAR files after publication; retained for recovery".into(),
@@ -545,7 +567,15 @@ impl StagedFiles {
         let mut promoted = Vec::new();
         for (staged, target) in &self.pages {
             let linked = match target.symlink_metadata() {
-                Ok(metadata) => metadata.is_file() && same_file::is_same_file(staged, target)?,
+                Ok(metadata) => {
+                    let linked = metadata.is_file() && same_file::is_same_file(staged, target)?;
+                    if legacy && !linked {
+                        return Err(ColorizerError::Conflict(
+                            "ambiguous legacy import stage retained".into(),
+                        ));
+                    }
+                    linked
+                }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => false,
                 Err(error) => return Err(error.into()),
             };
@@ -558,6 +588,9 @@ impl StagedFiles {
             if linked && !published {
                 promoted.push(target);
             }
+        }
+        if legacy && promoted.is_empty() {
+            return Ok(());
         }
         if !promoted.is_empty() {
             for path in promoted {

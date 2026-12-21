@@ -219,6 +219,13 @@ fn read_registry(root: &WorkRoot, project: &Project) -> ColorizerResult<Option<R
             "cast roster or source".into(),
         ));
     }
+    if let Some(index) = registry.current_decision {
+        let decision = registry
+            .decisions
+            .get(index)
+            .ok_or_else(|| invalid("invalid current cast decision index"))?;
+        validate_receipt(&decision.receipt)?;
+    }
     Ok(Some(registry))
 }
 
@@ -535,6 +542,16 @@ pub fn approval_packet(root: &WorkRoot, project: &Project) -> ColorizerResult<Ap
     registry.packet(root, project)
 }
 
+fn validate_receipt(receipt: &HumanReceipt) -> ColorizerResult<()> {
+    document::check_schema(receipt.schema_version)?;
+    if !text(&receipt.human_id) || !text(&receipt.evidence) {
+        return Err(invalid(
+            "record the human's identity and explicit response evidence",
+        ));
+    }
+    Ok(())
+}
+
 pub fn record_decision(
     root: &WorkRoot,
     lock: &WorkspaceLock,
@@ -542,12 +559,7 @@ pub fn record_decision(
     receipt: HumanReceipt,
 ) -> ColorizerResult<RecordedDecision> {
     root.validate_lock(lock)?;
-    document::check_schema(receipt.schema_version)?;
-    if !text(&receipt.human_id) || !text(&receipt.evidence) {
-        return Err(invalid(
-            "record the human's identity and explicit response evidence",
-        ));
-    }
+    validate_receipt(&receipt)?;
     let mut registry = managed_registry(root, project)?;
     verify_source_bytes(root, project)?;
     let packet = registry.packet(root, project)?;

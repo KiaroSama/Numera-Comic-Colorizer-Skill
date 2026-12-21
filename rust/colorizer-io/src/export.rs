@@ -3,7 +3,7 @@ use crate::{
     invalid, metadata,
     output_directory::{Directory, StagingDirectory},
     package::{PackageReport, verify_at},
-    pdf::{export_transform, verify_pdf_originals},
+    pdf::{export_transforms, verify_pdf_originals},
 };
 use colorizer_ir::{
     ColorizerError, ColorizerResult, Page, PageClassification, Project, RelativeWorkPath,
@@ -14,7 +14,7 @@ use image::{DynamicImage, ImageFormat};
 use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, TextStr};
 use std::{
     fs::{self, File},
-    io::Write,
+    io::{self, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -67,6 +67,12 @@ impl ExportSpec {
 
 pub(crate) const PREVIEW: &str = "PREVIEW-UNFINISHED.txt";
 
+#[cfg(test)]
+thread_local! {
+    static PASSTHROUGH_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static ZIP_TEST_LIMIT: std::cell::Cell<u64> = const { std::cell::Cell::new(crate::images::MAX_INPUT) };
+}
+
 fn verified(bytes: Vec<u8>, digest: &Sha256Digest) -> ColorizerResult<Vec<u8>> {
     if Sha256Digest::from_bytes(&bytes) != *digest {
         return Err(invalid("source digest mismatch"));
@@ -85,6 +91,7 @@ pub(crate) fn page_buffer(
     root: &WorkRoot,
     format: ExportFormat,
     preview: bool,
+    select_exact: bool,
 ) -> ColorizerResult<(DynamicImage, Vec<u8>, &'static str)> {
     let rendered = root.resolve(&RelativeWorkPath::new(format!(
         "rendered/{}.png",
@@ -124,7 +131,8 @@ pub(crate) fn page_buffer(
     }
     // A decoder update can change an original's pixels without changing its digest.
     // Always use the reviewed PNG as the source for re-encoding and package QA.
-    if !preview
+    if select_exact
+        && !preview
         && is_color_passthrough(page)
         && format != ExportFormat::Pdf
         && page.pdf_transform.is_none()
@@ -140,11 +148,17 @@ pub(crate) fn page_buffer(
             Some(ImageFormat::WebP) if format == ExportFormat::Cbz => Some("webp"),
             _ => None,
         };
-        if let Some(ext) = ext
-            && (original == bytes
-                || images::same_pixels(&images::decode(&original, MAX_PIXELS)?.image, &image))
-        {
-            return Ok((image, original, ext));
+        if let Some(ext) = ext {
+            let same = if original == bytes {
+                true
+            } else {
+                #[cfg(test)]
+                PASSTHROUGH_DECODES.with(|count| count.set(count.get() + 1));
+                images::same_pixels(&images::decode(&original, MAX_PIXELS)?.image, &image)
+            };
+            if same {
+                return Ok((image, original, ext));
+            }
         }
     }
     Ok((image, bytes, "png"))
@@ -153,8 +167,9 @@ pub(crate) fn page_buffer(
 pub(crate) fn pdf_page_buffer(
     page: &Page,
     root: &WorkRoot,
+    preview: bool,
 ) -> ColorizerResult<(DynamicImage, Option<Vec<u8>>)> {
-    let (image, _, _) = page_buffer(page, root, ExportFormat::Pdf, false)?;
+    let (image, _, _) = page_buffer(page, root, ExportFormat::Pdf, preview, false)?;
     let profile = if is_color_passthrough(page) && page.pdf_transform.is_none() {
         let original = verified(
             read_file(&root.resolve(&page.original_relpath)?, MAX_PAGE_BYTES)?,
@@ -232,6 +247,11 @@ fn write_export(
 ) -> ColorizerResult<PackageReport> {
     project.validate()?;
     crate::archive::check_count(project.pages.len())?;
+    let comic_info = if spec.format == ExportFormat::Cbz {
+        metadata::export(project)?
+    } else {
+        None
+    };
     let parent = spec
         .path
         .parent()
@@ -272,26 +292,28 @@ fn write_export(
             }
         }
         ExportFormat::Cbz => {
-            let mut zip = zip::ZipWriter::new(File::create(&destination)?);
+            let limit = crate::images::MAX_INPUT;
+            #[cfg(test)]
+            let limit = ZIP_TEST_LIMIT.with(|value| value.get().min(limit));
+            let mut zip = zip::ZipWriter::new(BoundedZipWriter {
+                inner: File::create(&destination)?,
+                limit,
+            });
             let options = zip::write::SimpleFileOptions::default()
                 .compression_method(zip::CompressionMethod::Stored);
             for (i, page) in project.pages.iter().enumerate() {
                 let (name, bytes) = raster_payload(page, root, spec.format, false, i, quality)?;
-                zip.start_file(name, options)
-                    .map_err(|e| invalid(format!("CBZ write: {e}")))?;
-                zip.write_all(&bytes)?;
+                zip.start_file(name, options).map_err(zip_error)?;
+                zip.write_all(&bytes).map_err(zip_io_error)?;
             }
-            if let Some(xml) = metadata::export(project)? {
-                zip.start_file(metadata::NAME, options)
-                    .map_err(|e| invalid(format!("CBZ write: {e}")))?;
-                zip.write_all(xml.as_bytes())?;
+            if let Some(xml) = comic_info {
+                zip.start_file(metadata::NAME, options).map_err(zip_error)?;
+                zip.write_all(xml.as_bytes()).map_err(zip_io_error)?;
             }
-            zip.finish()
-                .map_err(|e| invalid(format!("CBZ finish: {e}")))?
-                .sync_all()?;
+            zip.finish().map_err(zip_error)?.inner.sync_all()?;
         }
         ExportFormat::Pdf => {
-            let bytes = write_pdf(project, root, quality)?;
+            let bytes = write_pdf(project, root, quality, false)?;
             fs::write(&destination, bytes)?;
         }
     }
@@ -314,7 +336,12 @@ fn write_export(
     })
 }
 
-fn write_pdf(project: &Project, root: &WorkRoot, quality: Option<u8>) -> ColorizerResult<Vec<u8>> {
+pub(crate) fn write_pdf(
+    project: &Project,
+    root: &WorkRoot,
+    quality: Option<u8>,
+    preview: bool,
+) -> ColorizerResult<Vec<u8>> {
     let mut pdf = Pdf::new();
     let (catalog, tree, info) = (Ref::new(1), Ref::new(2), Ref::new(3));
     let mut refs = Ref::new(4);
@@ -323,11 +350,20 @@ fn write_pdf(project: &Project, root: &WorkRoot, quality: Option<u8>) -> Coloriz
     pdf.pages(tree)
         .kids(pages.iter().copied())
         .count(pages.len() as i32);
-    pdf.document_info(info)
-        .producer(TextStr("Numera Comic Colorizer"));
-    for (page, page_ref) in project.pages.iter().zip(pages) {
-        let geometry = export_transform(root, page)?;
-        let (image, profile) = pdf_page_buffer(page, root)?;
+    let mut details = pdf.document_info(info);
+    details.producer(TextStr("Numera Comic Colorizer"));
+    if preview {
+        details.title(TextStr(crate::private_pdf::PROOF_LABEL));
+    }
+    details.finish();
+    let proof_font = preview.then(|| {
+        let font = refs.bump();
+        pdf.type1_font(font).base_font(Name(b"Helvetica-Bold"));
+        font
+    });
+    let transforms = export_transforms(root, project)?;
+    for ((page, page_ref), geometry) in project.pages.iter().zip(pages).zip(transforms) {
+        let (image, profile) = pdf_page_buffer(page, root, preview)?;
         let (w, h) = (image.width(), image.height());
         let image_ref = refs.bump();
         let content_ref = refs.bump();
@@ -343,7 +379,12 @@ fn write_pdf(project: &Project, root: &WorkRoot, quality: Option<u8>) -> Coloriz
         if geometry.rotation_deg != 0 {
             out.rotate(i32::from(geometry.rotation_deg));
         }
-        out.resources().x_objects().pair(Name(b"Scan"), image_ref);
+        let mut resources = out.resources();
+        resources.x_objects().pair(Name(b"Scan"), image_ref);
+        if let Some(font) = proof_font {
+            resources.fonts().pair(Name(b"Proof"), font);
+        }
+        resources.finish();
         out.finish();
         let (width_pt, height_pt) = (x1 - x0, y1 - y0);
         // Undo the rotation in the imported raster before the viewer applies /Rotate.
@@ -357,9 +398,16 @@ fn write_pdf(project: &Project, root: &WorkRoot, quality: Option<u8>) -> Coloriz
         placement
             .save_state()
             .transform(matrix)
-            .x_object(Name(b"Scan"))
-            .restore_state();
-        pdf.stream(content_ref, &placement.finish());
+            .x_object(Name(b"Scan"));
+        let content = if preview {
+            let mut content = placement.finish().into_vec();
+            content.extend_from_slice(crate::private_pdf::PROOF_MARKER);
+            content
+        } else {
+            placement.restore_state();
+            placement.finish().into_vec()
+        };
+        pdf.stream(content_ref, &content);
         let (rgb, alpha, depth, filter) = if let Some(q) = quality {
             (jpeg(&image, q)?, Vec::new(), 8, Filter::DctDecode)
         } else {
@@ -416,10 +464,57 @@ fn raster_payload(
     index: usize,
     quality: Option<u8>,
 ) -> ColorizerResult<(String, Vec<u8>)> {
-    let (image, bytes, ext) = page_buffer(page, root, format, preview)?;
+    let (image, bytes, ext) = page_buffer(page, root, format, preview, quality.is_none())?;
     match quality {
         Some(q) => Ok((format!("{:04}.jpg", index + 1), jpeg(&image, q)?)),
         None => Ok((entry_name(index, ext), bytes)),
+    }
+}
+
+struct BoundedZipWriter<W> {
+    inner: W,
+    limit: u64,
+}
+
+impl<W: Write + Seek> Write for BoundedZipWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self
+            .inner
+            .stream_position()?
+            .checked_add(bytes.len() as u64)
+            .is_none_or(|end| end > self.limit)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "CBZ output byte limit",
+            ));
+        }
+        self.inner.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl<W: Seek> Seek for BoundedZipWriter<W> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+fn zip_io_error(error: io::Error) -> ColorizerError {
+    if error.kind() == io::ErrorKind::FileTooLarge {
+        ColorizerError::BudgetExhausted("CBZ output byte limit".into())
+    } else {
+        error.into()
+    }
+}
+
+fn zip_error(error: zip::result::ZipError) -> ColorizerError {
+    match error {
+        zip::result::ZipError::Io(error) => zip_io_error(error),
+        error => invalid(format!("CBZ write: {error}")),
     }
 }
 

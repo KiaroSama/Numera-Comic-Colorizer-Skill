@@ -37,6 +37,7 @@ fn workspace(command: &Command) -> Option<&Path> {
         | Command::Compose { project, .. }
         | Command::Recolor { project, .. }
         | Command::Preview { project, .. }
+        | Command::PrivateProof { project, .. }
         | Command::Export { project, .. }
         | Command::Resume { project }
         | Command::Status { project } => Some(project),
@@ -88,21 +89,61 @@ fn workspace(command: &Command) -> Option<&Path> {
         } => Some(project),
         Command::Import { out, .. } => Some(out),
         Command::Doctor { .. }
+        | Command::StorageReport { .. }
+        | Command::Estimate { .. }
         | Command::Install { .. }
         | Command::Update { .. }
         | Command::Uninstall { .. } => None,
     }
 }
 
+pub fn strict_report_requested(cli: &Cli) -> bool {
+    matches!(
+        &cli.command,
+        Command::Qa {
+            action: Qa::Check {
+                fail_on_defects: true,
+                ..
+            }
+        }
+    )
+}
+
+pub fn strict_report_failed(strict: bool, value: &Value) -> bool {
+    strict
+        && !value.as_array().is_some_and(|pages| {
+            !pages.is_empty() && pages.iter().all(|page| page["passed"] == true)
+        })
+}
+
 pub fn run(cli: Cli) -> ColorizerResult<Value> {
+    let strict = strict_report_requested(&cli);
+    let label = logging::command_label(&cli.command);
     let root = workspace(&cli.command).map(Path::to_path_buf);
     let logger = root.as_deref().and_then(|p| files::open(p).ok());
-    logging::record(logger.as_ref(), LogLevel::Debug, "Command started");
+    logging::record(
+        logger.as_ref(),
+        LogLevel::Debug,
+        &format!("{label}: Command started"),
+    );
     let result = execute(cli.command);
     let logger = logger.or_else(|| root.as_deref().and_then(|p| files::open(p).ok()));
     match &result {
-        Ok(_) => logging::record(logger.as_ref(), LogLevel::Info, "Command finished"),
-        Err(error) => logging::record(logger.as_ref(), LogLevel::Error, error.code()),
+        Ok(value) if strict_report_failed(strict, value) => logging::record(
+            logger.as_ref(),
+            LogLevel::Warning,
+            &format!("{label}: Strict report failed"),
+        ),
+        Ok(_) => logging::record(
+            logger.as_ref(),
+            LogLevel::Info,
+            &format!("{label}: Command finished"),
+        ),
+        Err(error) => logging::record(
+            logger.as_ref(),
+            LogLevel::Error,
+            &format!("{label}: {}", error.code()),
+        ),
     }
     result
 }
@@ -127,6 +168,14 @@ fn execute(command: Command) -> ColorizerResult<Value> {
             mode,
         } => cmd_workflow::plan(&project, &capabilities, mode),
         Command::Jobs { action } => cmd_workflow::jobs(action),
+        Command::StorageReport { project } => {
+            files::value(colorizer_io::storage_report(&files::open(&project)?)?)
+        }
+        Command::Estimate {
+            project,
+            budget_mib,
+            mode,
+        } => cmd_compose::compose_estimate::run(&project, budget_mib, mode),
         Command::Compose {
             project,
             device,
@@ -134,7 +183,16 @@ fn execute(command: Command) -> ColorizerResult<Value> {
             chroma_only,
             mode,
             jobs,
-        } => cmd_compose::run(&project, device, budget_mib, mode, &jobs, chroma_only),
+            adopt,
+        } => cmd_compose::run(
+            &project,
+            device,
+            budget_mib,
+            mode,
+            &jobs,
+            chroma_only,
+            adopt.as_deref(),
+        ),
         Command::Qa { action } => cmd_export::qa(action),
         Command::Repair {
             action: Repair::Plan { project },
@@ -148,6 +206,11 @@ fn execute(command: Command) -> ColorizerResult<Value> {
             state,
             palette,
         } => cmd_palette::recolor(&project, &character, &state, palette),
+        Command::PrivateProof { project, out } => {
+            let root = files::open(&project)?;
+            let spec = colorizer_io::ExportSpec::new(colorizer_io::ExportFormat::Pdf, out);
+            files::value(colorizer_io::export_private_pdf_proof(&root, &spec)?)
+        }
         Command::Preview {
             project,
             out,

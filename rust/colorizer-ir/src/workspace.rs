@@ -1,4 +1,7 @@
-use crate::{ColorizerError, ColorizerResult, Project, RelativeWorkPath, Sha256Digest};
+use crate::{
+    ColorizerError, ColorizerResult, PDF_GEOMETRY_VERSION, Page, Project, RelativeWorkPath,
+    Sha256Digest,
+};
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, Seek, Write},
@@ -137,17 +140,20 @@ impl Drop for WorkspaceLock {
 pub fn verify_originals_immutable(root: &WorkRoot, project: &Project) -> ColorizerResult<()> {
     let mut checked = std::collections::BTreeMap::new();
     for page in &project.pages {
-        let path = root.resolve(&page.original_relpath)?;
+        let path = root
+            .resolve(&page.original_relpath)
+            .map_err(|e| original_error(page, e))?;
         let digest = match checked.entry((path, page.original_byte_limit())) {
             std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::btree_map::Entry::Vacant(e) => {
                 let hash = match Sha256Digest::from_bounded_file(&e.key().0, e.key().1) {
                     Err(ColorizerError::Io(err)) if err.kind() == io::ErrorKind::NotFound => {
-                        return Err(ColorizerError::MissingArtifact(
-                            page.original_relpath.to_string(),
+                        return Err(original_error(
+                            page,
+                            ColorizerError::MissingArtifact(page.original_relpath.to_string()),
                         ));
                     }
-                    result => result?,
+                    result => result.map_err(|e| original_error(page, e))?,
                 };
                 e.insert(hash)
             }
@@ -159,6 +165,28 @@ pub fn verify_originals_immutable(root: &WorkRoot, project: &Project) -> Coloriz
         }
     }
     Ok(())
+}
+
+fn original_error(page: &Page, error: ColorizerError) -> ColorizerError {
+    if !page
+        .pdf_transform
+        .as_ref()
+        .is_some_and(|pdf| pdf.geometry_version < PDF_GEOMETRY_VERSION)
+    {
+        return error;
+    }
+    let message = || {
+        format!(
+            "legacy PDF geometry cannot be verified for {}: the retained original PDF is missing or unreadable ({error}); restore the original bytes or reimport the source PDF",
+            page.page_id
+        )
+    };
+    match &error {
+        ColorizerError::MissingArtifact(_) => ColorizerError::MissingArtifact(message()),
+        ColorizerError::InvalidPath(_) => ColorizerError::InvalidPath(message()),
+        ColorizerError::Io(e) => ColorizerError::Io(io::Error::new(e.kind(), message())),
+        _ => error,
+    }
 }
 
 #[cfg(test)]

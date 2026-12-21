@@ -1,3 +1,6 @@
+#[path = "support/isolated.rs"]
+mod isolated;
+
 use std::fs;
 use std::path::Path;
 
@@ -24,6 +27,9 @@ fn stage_bundle(root: &Path) {
 
 #[test]
 fn readme_bundle_and_plugin_roots_install_with_spaces_and_unicode() {
+    if !isolated::isolated_test("readme_bundle_and_plugin_roots_install_with_spaces_and_unicode") {
+        return;
+    }
     let temp = tempfile::tempdir().unwrap();
     let local_app_data = temp.path().join("Local App Data 漫画");
     let bundle = local_app_data.join("Numera Comic Colorizer Bundle");
@@ -50,6 +56,9 @@ fn readme_bundle_and_plugin_roots_install_with_spaces_and_unicode() {
 
 #[test]
 fn installer_still_rejects_a_target_inside_the_bundle() {
+    if !isolated::isolated_test("installer_still_rejects_a_target_inside_the_bundle") {
+        return;
+    }
     let temp = tempfile::tempdir().unwrap();
     let bundle = temp.path().join("Numera Comic Colorizer Bundle");
     let plugin = bundle.join("Claude Plugin");

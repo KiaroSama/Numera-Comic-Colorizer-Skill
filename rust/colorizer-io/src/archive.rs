@@ -79,10 +79,7 @@ impl ZipPages {
         omitted: &mut Vec<String>,
         delivery: bool,
     ) -> ColorizerResult<Self> {
-        let file = File::open(path)?;
-        if file.metadata()?.len() > MAX_INPUT {
-            return Err(ColorizerError::BudgetExhausted("ZIP input limit".into()));
-        }
+        let file = colorizer_ir::open_regular_input(path, MAX_INPUT)?;
         let bad = |e| invalid(format!("ZIP archive: {e}"));
         let mut archive = ZipArchive::new(file).map_err(bad)?;
         // ZipArchive indexes by raw name. Its length and indexed entries

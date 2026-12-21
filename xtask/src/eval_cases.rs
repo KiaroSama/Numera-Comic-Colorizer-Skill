@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, path::Path};
 
 pub(super) fn check(condition: bool, evidence: &'static str) -> Result<String> {
     if !condition {
-        return Err(evidence.into());
+        return Err(format!("Failed expectation: {evidence}").into());
     }
     Ok(evidence.into())
 }
@@ -22,11 +22,7 @@ pub(super) fn run(case: u32, root: &Path) -> Option<Result<String>> {
         17 | 18 => contours(case),
         19..=21 => host_route(case, root),
         23 => transforms(),
-        32 => check(
-            reserve_attempt(3, 3, None).is_err()
-                && reserve_attempt(1, 3, Some(colorizer_ir::JobState::OutcomeUnknown)).is_err(),
-            "Image attempt cap and unresolved attempt block a new submission.",
-        ),
+        32 => repairs(),
         39 => smooth(),
         _ => return None,
     })
@@ -85,6 +81,75 @@ fn search_cap() -> Result<String> {
     )
 }
 
+fn repairs() -> Result<String> {
+    use colorizer_ir::{
+        DEFAULT_MAX_REPAIR_ROUNDS, DefectCode, DefectFinding, FindingSeverity, QaReport, RegionId,
+        RepairDisposition, WorkRoot, load_project, plan_repairs,
+    };
+    let temp = tempfile::tempdir()?;
+    colorizer_host::generate_exchange_examples(temp.path())?;
+    let project = load_project(&WorkRoot::open(temp.path())?)?;
+    let page = &project.pages[0];
+    let first = Some(RegionId::new("coat")?);
+    let second = Some(RegionId::new("hat")?);
+    let report = QaReport {
+        page_id: page.page_id.clone(),
+        policy_version: "fixture".into(),
+        passed: false,
+        hard_gate_failures: [first.clone(), second.clone()]
+            .map(|region_id| DefectFinding {
+                code: DefectCode::InkDetailLost,
+                severity: FindingSeverity::HardFail,
+                page_id: page.page_id.clone(),
+                region_id,
+                message: "fixture ink loss".into(),
+                measured_value: None,
+                threshold: None,
+            })
+            .into(),
+        measured_findings: vec![],
+        protected_changed_pixels: 0,
+        editable_coverage_ratio: 1.0,
+        source_sha256: page.canonical_sha256.clone(),
+        rendered_sha256: page.canonical_sha256.clone(),
+    };
+    for round in [
+        DEFAULT_MAX_REPAIR_ROUNDS - 1,
+        DEFAULT_MAX_REPAIR_ROUNDS,
+        DEFAULT_MAX_REPAIR_ROUNDS + 1,
+    ] {
+        let counts = BTreeMap::from([(first.clone(), round)]);
+        let plan = plan_repairs(&project, &report, &counts)?;
+        let capped = round >= DEFAULT_MAX_REPAIR_ROUNDS;
+        check(
+            plan.blocked == capped
+                && plan.items.len() == 2
+                && plan.items.iter().any(|item| {
+                    item.region_id == first
+                        && item.round == DEFAULT_MAX_REPAIR_ROUNDS
+                        && item.disposition
+                            == if capped {
+                                RepairDisposition::Blocked
+                            } else {
+                                RepairDisposition::Ready
+                            }
+                })
+                && plan.items.iter().any(|item| {
+                    item.region_id == second
+                        && item.round == 1
+                        && item.disposition == RepairDisposition::Ready
+                })
+                && plan == plan_repairs(&project, &report, &counts)?,
+            "Repair rounds cap only the repeatedly failed region and planning does not consume a round.",
+        )?;
+    }
+    check(
+        reserve_attempt(3, 3, None).is_err()
+            && reserve_attempt(1, 3, Some(colorizer_ir::JobState::OutcomeUnknown)).is_err(),
+        "Image attempt cap, unresolved attempt and independent failed-region repair cap block further work.",
+    )
+}
+
 fn host_route(case: u32, root: &Path) -> Result<String> {
     let attempt: RenderAttempt = read_json(&root.join("examples/host-exchange/attempt.json"))?;
     let mut caps = attempt.capabilities;
@@ -121,21 +186,65 @@ fn host_route(case: u32, root: &Path) -> Result<String> {
 }
 
 fn transforms() -> Result<String> {
-    let source = CanonicalImage::new(10, 6, BitDepth::Rgba8, vec![210; 240])?;
+    let samples = [
+        [12, 30, 44, 255],
+        [61, 74, 80, 255],
+        [92, 101, 120, 255],
+        [132, 140, 159, 255],
+    ];
+    let padding = [250, 1, 244, 255];
+    let source = raster(
+        12,
+        7,
+        (0..84).map(|i| {
+            let (x, y) = (i % 12, i / 12);
+            if (1..9).contains(&x) && (2..6).contains(&y) {
+                samples[usize::from(x >= 5) + 2 * usize::from(y >= 4)]
+            } else {
+                padding
+            }
+        }),
+    )?;
+    let before = source.clone();
     let transform = DeclaredTransform::UniformScalePad {
         src_w: 4,
         src_h: 2,
-        dst_w: 10,
-        dst_h: 6,
+        dst_w: 12,
+        dst_h: 7,
         scale_x: 2.0,
         scale_y: 2.0,
         pad_left: 1,
-        pad_top: 1,
+        pad_top: 2,
+    };
+    let expected = raster(
+        4,
+        2,
+        [
+            samples[0], samples[0], samples[1], samples[1], samples[2], samples[2], samples[3],
+            samples[3],
+        ],
+    )?;
+    let registered = validate_and_register_candidate((4, 2), &source, transform)?;
+    let shifted = DeclaredTransform::UniformScalePad {
+        src_w: 4,
+        src_h: 2,
+        dst_w: 12,
+        dst_h: 7,
+        scale_x: 2.0,
+        scale_y: 2.0,
+        pad_left: 3,
+        pad_top: 2,
     };
     check(
         validate_and_register_candidate((4, 2), &source, DeclaredTransform::Identity).is_err()
-            && validate_and_register_candidate((4, 2), &source, transform).is_ok(),
-        "Undeclared output dimensions fail and a uniform bounded scale and padding register.",
+            && registered.dimensions() == (4, 2)
+            && (0..8).all(|i| registered.pixel_bytes(i) == expected.pixel_bytes(i))
+            && validate_and_register_candidate((4, 2), &source, shifted)
+                .is_ok_and(|bad| (0..8).any(|i| bad.pixel_bytes(i) != expected.pixel_bytes(i)))
+            && validate_and_register_candidate((4, 2), &expected, DeclaredTransform::Identity)
+                .is_ok_and(|same| (0..8).all(|i| same.pixel_bytes(i) == expected.pixel_bytes(i)))
+            && (0..84).all(|i| source.pixel_bytes(i) == before.pixel_bytes(i)),
+        "Identity and asymmetric padding preserve expected quadrant coordinates; shifted or undeclared geometry is rejected by the fixture.",
     )
 }
 
@@ -177,18 +286,7 @@ fn contours(case: u32) -> Result<String> {
                 [c, c, c, 255]
             }),
         )?;
-        let candidate = raster(4, 2, [[230, 230, 230, 255]; 8])?;
-        let report = check_spatial_correspondence(
-            &source,
-            &candidate,
-            &masks,
-            &colors,
-            &CorrespondenceThresholds::default(),
-        )?;
-        return check(
-            !report.passed(),
-            "Removing a source ink structure fails spatial correspondence.",
-        );
+        return ink_control(&source, &masks, &colors);
     }
     let source = raster(4, 2, [[180, 180, 180, 255]; 8])?;
     let y = source.linear_rgb(0)[0];
@@ -214,6 +312,46 @@ fn contours(case: u32) -> Result<String> {
     check(
         report.novel_chromatic_edges > 0 && !report.passed(),
         "Same-luminance chromatic contour fails correspondence.",
+    )
+}
+
+fn ink_control(
+    source: &CanonicalImage,
+    masks: &MaskBuffers,
+    colors: &RegionColorPlan,
+) -> Result<String> {
+    let field = build_region_flat_field(masks, colors)?;
+    let good = compose_page(
+        source,
+        masks,
+        &field,
+        &ComposeOptions::default(),
+        &CpuComputeKernel,
+    )?
+    .image;
+    let thresholds = CorrespondenceThresholds::default();
+    let measure =
+        |candidate| check_spatial_correspondence(source, candidate, masks, colors, &thresholds);
+    let mut erased = good.bytes().to_vec();
+    for offset in [0, 16] {
+        erased[offset..offset + 4].copy_from_slice(good.pixel_bytes(1));
+    }
+    let erased = CanonicalImage::new(4, 2, BitDepth::Rgba8, erased)?;
+    let mut wrong_color = good.bytes().to_vec();
+    for p in wrong_color.as_chunks_mut::<4>().0 {
+        p.swap(0, 2);
+    }
+    let wrong_color = CanonicalImage::new(4, 2, BitDepth::Rgba8, wrong_color)?;
+    let erasure = measure(&erased)?;
+    let chroma = measure(&wrong_color)?;
+    check(
+        measure(&good)?.passed()
+            && erasure.ink_detail_losses > 0
+            && erasure.structure_edge_mismatches > 0
+            && erasure.region_color_outliers == 0
+            && chroma.region_color_outliers > 0
+            && chroma.ink_detail_losses == 0,
+        "The intact fine line passes, erased ink fails with structural loss and no color outliers, and wrong color alone has no ink loss.",
     )
 }
 
@@ -260,4 +398,35 @@ fn smooth() -> Result<String> {
         }) && field.field_linear_rgb[7][0] - field.field_linear_rgb[1][0] > 0.19,
         "Smooth field retains local color variation with one source-tone factor.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reg_accept_padding() {
+        transforms().unwrap();
+    }
+
+    #[test]
+    fn reg_accept_repairs() {
+        repairs().unwrap();
+    }
+
+    #[test]
+    fn reg_accept_ink() {
+        contours(17).unwrap();
+        contours(18).unwrap();
+    }
+
+    #[test]
+    fn reg_failure_detail() {
+        let expectation = "Preserve the fine ink line.";
+        assert_eq!(check(true, expectation).unwrap(), expectation);
+        assert_eq!(
+            check(false, expectation).unwrap_err().to_string(),
+            "Failed expectation: Preserve the fine ink line."
+        );
+    }
 }

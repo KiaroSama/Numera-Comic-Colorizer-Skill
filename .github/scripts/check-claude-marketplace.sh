@@ -7,6 +7,8 @@ log() {
 trap 'status=$?; log ERROR "Claude marketplace check failed at line $LINENO (exit $status)."; exit "$status"' ERR
 unset GH_TOKEN GITHUB_TOKEN
 export DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+registration="$(cd "$(dirname "$0")" && pwd)/check-claude-registration.sh"
+bash "$registration" --self-test
 cd "${1:?Provide an extracted package or a source checkout}"
 marketplace=$PWD
 version=$(jq -er '.version' .claude-plugin/plugin.json)
@@ -30,11 +32,8 @@ cd "$work/client"
 name=numera-comic-colorizer
 id="$name@numera-comic-colorizer-skill"
 "$work/claude" plugin install "$id"
-"$work/claude" plugin list > "$work/installed.txt"
-grep -F -- "$id" "$work/installed.txt"
-grep -iw enabled "$work/installed.txt"
+"$work/claude" plugin list --json > "$work/installed.json"
 "$work/claude" plugin details "$name" > "$work/details.txt"
-grep -E '(^|[^[:alnum:]_-])numera-comic-colorizer([^[:alnum:]_-]|$)' "$work/details.txt"
-grep -F numera-comic-colorizer-character-sheets "$work/details.txt"
+bash "$registration" "$work/installed.json" "$work/details.txt" "$version"
 "$work/claude" plugin uninstall "$id"
 log INFO "Claude loaded both skills and removed the test installation."
