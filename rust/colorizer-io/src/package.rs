@@ -58,11 +58,7 @@ pub fn verify_package(
             }
         }
     };
-    if format == ExportFormat::Pdf {
-        pdf::verify_pdf_originals(root, project)?;
-    } else {
-        colorizer_ir::verify_originals_immutable(root, project)?;
-    }
+    colorizer_ir::verify_originals_immutable(root, project)?;
     verify_at(project, root, path, format, false)
 }
 

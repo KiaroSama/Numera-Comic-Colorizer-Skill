@@ -189,6 +189,13 @@ fn save_legacy_pdf_project(root: &WorkRoot, mut project: Project) -> Project {
         assert_eq!(transform.geometry_version, PDF_GEOMETRY_VERSION);
         transform.geometry_version = 0;
     }
+    assert!(matches!(
+        commit_project(root, &project),
+        Err(ColorizerError::Conflict(_))
+    ));
+    // Recreate an initial legacy record only in this disposable fixture workspace.
+    fs::remove_file(root.path().join("project.json")).unwrap();
+    project.revision = 0;
     commit_project(root, &project).unwrap();
     let saved = fs::read_to_string(root.path().join("project.json")).unwrap();
     assert!(!saved.contains("\"geometry_version\""));
@@ -319,12 +326,37 @@ fn legacy_pdf_missing_or_unreadable_original_requires_reimport() {
         if replace_with_directory {
             fs::create_dir(&original).unwrap();
         }
-        assert_legacy_pdf_reimport(encode_fixture(&legacy, &root, &spec).unwrap_err(), cause);
-        assert_legacy_pdf_reimport(verify_package(&legacy, &root, &package).unwrap_err(), cause);
+        for error in [
+            encode_fixture(&legacy, &root, &spec).unwrap_err(),
+            verify_package(&legacy, &root, &package).unwrap_err(),
+        ] {
+            if replace_with_directory {
+                assert!(matches!(&error, ColorizerError::InvalidPath(_)), "{error}");
+            } else {
+                assert!(
+                    matches!(&error, ColorizerError::MissingArtifact(_)),
+                    "{error}"
+                );
+            }
+            let message = error.to_string();
+            assert!(
+                message.contains(cause) && message.contains("reimport"),
+                "{error}"
+            );
+        }
         assert!(!output.exists());
         assert_eq!(fs::read(&package).unwrap(), previous);
     }
     fs::remove_dir(&original).unwrap();
+    fs::write(&original, b"changed original").unwrap();
+    for error in [
+        encode_fixture(&legacy, &root, &spec).unwrap_err(),
+        verify_package(&legacy, &root, &package).unwrap_err(),
+    ] {
+        assert!(matches!(error, ColorizerError::DigestMismatch(_)));
+    }
+    assert!(!output.exists());
+    assert_eq!(fs::read(&package).unwrap(), previous);
     fs::write(&original, saved).unwrap();
     assert!(
         verify_package(&legacy, &root, &package)

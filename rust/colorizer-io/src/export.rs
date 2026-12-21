@@ -3,7 +3,7 @@ use crate::{
     invalid, metadata,
     output_directory::{Directory, StagingDirectory},
     package::{PackageReport, verify_at},
-    pdf::{export_transforms, verify_pdf_originals},
+    pdf::export_transforms,
 };
 use colorizer_ir::{
     ColorizerError, ColorizerResult, Page, PageClassification, Project, RelativeWorkPath,
@@ -217,11 +217,7 @@ fn encode_final(
     spec: &ExportSpec,
     check_current: impl FnOnce() -> ColorizerResult<()>,
 ) -> ColorizerResult<PackageReport> {
-    if spec.format == ExportFormat::Pdf {
-        verify_pdf_originals(root, project)?;
-    } else {
-        colorizer_ir::verify_originals_immutable(root, project)?;
-    }
+    colorizer_ir::verify_originals_immutable(root, project)?;
     write_export(project, root, spec, false, check_current)
 }
 

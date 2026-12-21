@@ -412,6 +412,68 @@ pub(crate) fn signing(root: &Path) -> Result<()> {
     Ok(())
 }
 
+fn release_checks(script: &str, jobs: &str) -> Result<()> {
+    // The workflow delegates run selection to the shell and job identity to jq.
+    // Match executable lines, so comments or test fixtures cannot stand in for a check.
+    let required = [
+        "for workflow in dependency-audit.yml semgrep.yml ci.yml coverage.yml gitleaks.yml; do",
+        r#"-f head_sha="$COMMIT_SHA" -f event=push -F per_page=100)"#,
+        "refs=(main)",
+        r#"ci.yml|coverage.yml|gitleaks.yml) refs+=("$tag") ;;"#,
+        "absent=reject",
+        "if [[ $workflow == ci.yml ]]; then",
+        "if [[ $ref == main ]]; then absent=allow; fi",
+        r#"run=$(select_run "$ref" "$absent" <<< "$runs") || {"#,
+        r#"jq -e --arg mode "$mode" -f check-release-jobs.jq >/dev/null"#,
+    ];
+    let production = script
+        .split_once("COMMIT_SHA=${1:?expected the exact release commit}")
+        .ok_or("missing release commit argument")?
+        .1;
+    if required
+        .iter()
+        .any(|line| !production.lines().any(|actual| actual.trim() == *line))
+        || !script.contains(r#".head_branch == $ref and .event == "push" and .head_sha == $sha"#)
+        || !script.contains(
+            r#"max_by(.run_number) | select(.status == "completed" and .conclusion == "success")"#,
+        )
+        || !jobs.contains(r#"elif . == "gitleaks.yml" then ["Gitleaks secret scan"]"#)
+        || !jobs.contains("([.jobs[].name] | sort) == ($expected | sort)")
+        || !jobs.contains(r#"all(.jobs[]; .status == "completed" and"#)
+    {
+        return Err("release checks must require successful push runs and their named jobs".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn release_verification_requires_both_pushes_and_named_security_jobs() {
+    let script = include_str!("../../.github/scripts/check-release-scans.sh");
+    let jobs = include_str!("../../.github/scripts/check-release-jobs.jq");
+    release_checks(script, jobs).unwrap();
+    for gate in [
+        "gitleaks.yml",
+        "coverage.yml",
+        "semgrep.yml",
+        "dependency-audit.yml",
+        "$ref == main",
+        "max_by(.run_number)",
+        "check-release-jobs.jq",
+        ".head_sha == $sha",
+    ] {
+        assert!(
+            release_checks(&script.replace(gate, "missing"), jobs).is_err(),
+            "{gate}"
+        );
+    }
+    for gate in ["Gitleaks secret scan", "($expected | sort)", "completed"] {
+        assert!(
+            release_checks(script, &jobs.replace(gate, "missing")).is_err(),
+            "{gate}"
+        );
+    }
+}
+
 fn release_source(workflow: &str) -> Result<()> {
     let workflow = workflow.replace("\r\n", "\n");
     let (trigger, resolve) = workflow
@@ -465,31 +527,11 @@ fn release_source(workflow: &str) -> Result<()> {
             resolve,
             "git merge-base --is-ancestor \"$COMMIT_SHA\" origin/main",
         )
-        || !has_line(resolve, "CI_RUN=$(find_run ci.yml push main)")
         || !has_line(
             resolve,
-            "| jq -e --arg mode ci -f .github/scripts/check-release-jobs.jq >/dev/null",
+            r#"CI_RUN_ID=$(bash .github/scripts/check-release-scans.sh "$COMMIT_SHA" "$TAG")"#,
         )
-        || !has_line(
-            resolve,
-            "bash .github/scripts/check-release-scans.sh \"$COMMIT_SHA\"",
-        )
-        || !has_line(resolve, "COVERAGE_RUN=$(find_run coverage.yml push main)")
-        || !has_line(resolve, "require_success \"$COVERAGE_RUN\" Coverage main")
-        || !has_line(resolve, "if [[ \"$CI_RUN\" == null ]]; then")
-        || !has_line(resolve, "CI_RUN=$(find_run ci.yml push \"$TAG\")")
-        || !has_line(
-            resolve,
-            "CI_RUN_ID=$(require_success \"$CI_RUN\" CI \"$CI_REF\")",
-        )
-        || !has_line(
-            resolve,
-            "GITLEAKS_RUN=$(find_run gitleaks.yml push \"$TAG\")",
-        )
-        || !has_line(
-            resolve,
-            "GITLEAKS_RUN_ID=$(require_success \"$GITLEAKS_RUN\" 'Gitleaks push' \"$TAG\")",
-        )
+        || !has_line(resolve, r#"[[ "$CI_RUN_ID" =~ ^[1-9][0-9]*$ ]]"#)
         || !has_line(windows, "needs: resolve")
         || !has_line(windows, "run: ./.github/scripts/windows-authenticode.ps1")
         || !has_line(publish, "needs: [resolve, sign_windows]")
@@ -516,9 +558,7 @@ fn release_source(workflow: &str) -> Result<()> {
 fn release_verification_rejects_a_branch_checkout_or_missing_tag_recheck() {
     let workflow = include_str!("../../.github/workflows/release.yml");
     release_source(workflow).unwrap();
-    for gate in ["check-release-jobs.jq", "check-release-scans.sh"] {
-        assert!(release_source(&workflow.replace(gate, "missing")).is_err());
-    }
+    assert!(release_source(&workflow.replace("check-release-scans.sh", "missing")).is_err());
     let head_guard = "test \"$HEAD_SHA\" = \"$COMMIT_SHA\"";
     assert!(release_source(&workflow.replace(head_guard, "true")).is_err());
     assert!(
@@ -532,10 +572,6 @@ fn release_verification_rejects_a_branch_checkout_or_missing_tag_recheck() {
     let signing_recheck =
         "test \"$(git rev-parse --verify \"refs/tags/${TAG}^{commit}\")\" = \"$EXPECTED_SHA\"";
     assert!(release_source(&workflow.replace(signing_recheck, "# tag check removed")).is_err());
-    let gitleaks = "GITLEAKS_RUN=$(find_run gitleaks.yml push \"$TAG\")";
-    assert!(release_source(&workflow.replace(gitleaks, "# scan check removed")).is_err());
-    let ci_fallback = "if [[ \"$CI_RUN\" == null ]]; then";
-    assert!(release_source(&workflow.replace(ci_fallback, "if true; then")).is_err());
     let readback = "run: bash .github/scripts/verify-published-release.sh";
     assert!(release_source(&workflow.replace(readback, "run: true")).is_err());
     assert!(
@@ -582,6 +618,10 @@ pub(crate) fn checked_json(
     release_source(&fs::read_to_string(
         root.join(".github/workflows/release.yml"),
     )?)?;
+    release_checks(
+        &fs::read_to_string(root.join(".github/scripts/check-release-scans.sh"))?,
+        &fs::read_to_string(root.join(".github/scripts/check-release-jobs.jq"))?,
+    )?;
     let schema_count = schemas(root)?.len();
     colorizer_review::QaPolicy::from_json(&fs::read(root.join("config/qa-policy.json"))?)?;
     exchange(root)?;

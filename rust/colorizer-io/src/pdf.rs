@@ -8,7 +8,7 @@ use crate::{
 };
 use colorizer_ir::{
     ColorizerError, ColorizerResult, PDF_GEOMETRY_VERSION, Page, PdfTransform, Project,
-    Sha256Digest, WorkRoot, verify_originals_immutable,
+    Sha256Digest, WorkRoot,
 };
 use hayro::{
     PixmapSettings, RenderCache, RenderSettings,
@@ -33,29 +33,6 @@ fn read_legacy_original(root: &WorkRoot, page: &Page) -> ColorizerResult<Vec<u8>
     root.resolve(&page.original_relpath)
         .and_then(|path| read_file(&path, MAX_INPUT))
         .map_err(|error| legacy_original_error(page, error))
-}
-
-pub(crate) fn verify_pdf_originals(root: &WorkRoot, project: &Project) -> ColorizerResult<()> {
-    let Err(error) = verify_originals_immutable(root, project) else {
-        return Ok(());
-    };
-    // Give legacy sources reimport guidance without accepting an original that failed its check.
-    let missing = match &error {
-        ColorizerError::MissingArtifact(path) => Some(path.as_str()),
-        ColorizerError::Io(_) | ColorizerError::InvalidPath(_) => None,
-        _ => return Err(error),
-    };
-    for page in &project.pages {
-        if missing.is_none_or(|path| path == page.original_relpath.as_str())
-            && page
-                .pdf_transform
-                .as_ref()
-                .is_some_and(|pdf| pdf.geometry_version < PDF_GEOMETRY_VERSION)
-        {
-            drop(read_legacy_original(root, page)?);
-        }
-    }
-    Err(error)
 }
 
 fn legacy_box_matches(actual: [f32; 4], saved: [f32; 4]) -> bool {

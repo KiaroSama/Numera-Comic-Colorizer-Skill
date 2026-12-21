@@ -69,6 +69,52 @@ fn reg_orphan_attempt_blocks_reusing_active_and_archived_receipts() {
     assert!(ex.begin().is_err());
     assert_eq!(fs::read(&path).unwrap(), truncated);
     assert_eq!(ex.attempt_receipt(&second.attempt_id), archive);
+    let archive_path = ex.root.path().join(format!(
+        "jobs/{}.{}.candidate.json",
+        ex.job.render_job_id, second.attempt_id
+    ));
+    fs::write(&archive_path, b"{").unwrap();
+    assert!(colorizer_host::jobs::read_validated_history(&ex.root, &ex.job).is_err());
+    assert!(ex.begin().is_err());
+    assert_eq!(fs::read(&archive_path).unwrap(), b"{");
+    assert_eq!(fs::read(&path).unwrap(), truncated);
+}
+
+#[test]
+fn reg_orphan_attempt_keeps_known_archive_corruption_local() {
+    let ex = Exchange::new();
+    let original = candidate(ex.ingest(&ex.result));
+    let archive = ex.root.path().join(format!(
+        "jobs/{}.{}.candidate.json",
+        ex.job.render_job_id, ex.first.attempt_id
+    ));
+    let saved = fs::read(&archive).unwrap();
+    let history = ex.history();
+    fs::write(&archive, b"{").unwrap();
+    assert_eq!(
+        colorizer_host::jobs::read_validated_history(&ex.root, &ex.job).unwrap(),
+        history
+    );
+    assert!(ex.begin().is_err());
+    assert!(verify_render_ingestion(&ex.root, &ex.project(), &ex.job).is_err());
+    assert_eq!(ex.history(), history);
+    assert_eq!(fs::read(&archive).unwrap(), b"{");
+
+    let active = fs::read(ex.active_path()).unwrap();
+    fs::write(ex.active_path(), b"{").unwrap();
+    assert!(colorizer_host::jobs::read_validated_history(&ex.root, &ex.job).is_err());
+    fs::write(ex.active_path(), active).unwrap();
+    fs::write(&archive, &saved).unwrap();
+    assert_eq!(ex.eligible(), Some(original));
+    ex.close(ResultOutcome::Failed);
+
+    // A malformed archive must not become a ready job when all attempts are closed.
+    let closed = ex.history();
+    fs::write(&archive, b"{").unwrap();
+    assert!(colorizer_host::jobs::read_validated_history(&ex.root, &ex.job).is_err());
+    assert!(ex.begin().is_err());
+    assert_eq!(ex.history(), closed);
+    assert_eq!(fs::read(&archive).unwrap(), b"{");
 }
 
 #[test]

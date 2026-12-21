@@ -301,10 +301,18 @@ pub fn read_validated_history(
     root: &WorkRoot,
     job: &RenderJobRequest,
 ) -> ColorizerResult<Vec<RenderAttempt>> {
+    validated_history(root, job, false)
+}
+
+fn validated_history(
+    root: &WorkRoot,
+    job: &RenderJobRequest,
+    for_reservation: bool,
+) -> ColorizerResult<Vec<RenderAttempt>> {
     job.validate()?;
     let history = read_history(root, job)?;
     validate_history_events(job, &history)?;
-    orphan_attempt::check_receipts(root, job, &history)?;
+    orphan_attempt::check_receipts(root, job, &history, for_reservation)?;
     Ok(history)
 }
 pub(crate) fn validate_job_inputs(
@@ -729,7 +737,7 @@ pub fn begin_attempt_with_check(
             "prove original artifact retrieval before beginning a host attempt".into(),
         ));
     }
-    let mut history = read_validated_history(root, &job)?;
+    let mut history = validated_history(root, &job, true)?;
     check_host_route(&job, caps, route)?;
     let attempt = RenderAttempt::begin(
         &job,
