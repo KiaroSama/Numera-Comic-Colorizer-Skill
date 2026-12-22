@@ -12,6 +12,8 @@ Store masks, proposals, composites, and exports separately from the inputs. Use 
 | `A` | Color alpha coverage. It must be zero in `P`, `U`, and outside `E`. |
 | `R` | Stable region IDs that bind the geometry to palette, scene, job, and review evidence. |
 
+Keep the source alpha channel unchanged across the entire render. The coverage mask controls how much color to apply. Where coverage is zero, retain every original channel, even inside an editable region. Inspect the failing crop in the review pack before repairing the mask or recomposing.
+
 Use `masks build` for initial masks and `masks inspect` to check overlays against the source at full size. `masks build` refuses to overwrite confirmed or manually added protection, even after a semantic-only edit. Use `masks revise` to change an existing protected mask. Keep `P`, `E`, and `U` disjoint. Check text, enclosed white areas, and ink boundaries. A native host mask cannot override local protection.
 
 Use `masks refine` to split editable flats at narrow openings. Import source-bound external text, balloon or segmentation proposals with `masks import-detections`; every newly covered sample enters U pending review. `masks hints` emits one interior point for each resolved region bound to an approved locked swatch.

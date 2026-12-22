@@ -53,6 +53,109 @@ fn fixture(gray: &[u8]) -> (CanonicalImage, MaskBuffers, RegionColorPlan) {
 }
 
 #[test]
+fn rendered_correspondence_preserves_zero_coverage_and_alpha() {
+    let mut masks = fixture(&[180; 3]).1;
+    masks.p[0] = 255;
+    masks.e[0] = 0;
+    masks.a[0] = 0;
+    masks.a[1] = 0;
+    masks.r[0] = 0;
+    let mut plan = RegionColorPlan::default();
+    plan.regions.insert(1, RegionColor::from_srgb([255; 3]));
+    for depth in [BitDepth::Rgba8, BitDepth::Rgba16] {
+        let image = |samples: [u8; 12]| {
+            let bytes = match depth {
+                BitDepth::Rgba8 => samples.to_vec(),
+                BitDepth::Rgba16 => samples
+                    .into_iter()
+                    .flat_map(|v| (u16::from(v) * 257).to_le_bytes())
+                    .collect(),
+            };
+            CanonicalImage::new(3, 1, depth, bytes).unwrap()
+        };
+        let source = image([180, 180, 180, 255, 180, 180, 180, 255, 180, 180, 180, 255]);
+        let proposal = image([180, 180, 180, 255, 120, 180, 180, 255, 180, 180, 180, 255]);
+        let proposal_metrics = check_proposal_spatial_correspondence(
+            &source,
+            &proposal,
+            &masks,
+            &plan,
+            &CorrespondenceThresholds::default(),
+        )
+        .unwrap();
+        assert_eq!(proposal_metrics.protected_changed_pixels, 0);
+        let mut rendered_bytes = proposal.bytes().to_vec();
+        // Decrement the least significant native alpha sample, even in RGBA16.
+        rendered_bytes[11 * depth.bytes_per_pixel() / 4] -= 1;
+        let rendered = CanonicalImage::new(3, 1, depth, rendered_bytes).unwrap();
+        let metrics = check_spatial_correspondence(
+            &source,
+            &rendered,
+            &masks,
+            &plan,
+            &CorrespondenceThresholds::default(),
+        )
+        .unwrap();
+        assert_eq!(metrics.protected_changed_pixels, 2);
+        assert_eq!(
+            count_protected_pixel_diffs(&source, &rendered, &masks).unwrap(),
+            2
+        );
+        assert_eq!(
+            protected_pixel_diffs(&source, &rendered, &masks)
+                .unwrap()
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert!(!metrics.passed());
+        assert_eq!(
+            count_protected_pixel_diffs(&source, &source, &masks).unwrap(),
+            0
+        );
+        assert_eq!(
+            protected_pixel_diffs(&source, &source, &masks)
+                .unwrap()
+                .next(),
+            None
+        );
+        let wrong_size = CanonicalImage::new(1, 1, depth, source.pixel_bytes(0).to_vec()).unwrap();
+        assert!(protected_pixel_diffs(&source, &wrong_size, &masks).is_err());
+    }
+}
+
+#[test]
+fn proposal_protected_alpha_must_survive_depth_conversion() {
+    let (source, mut masks, plan) = fixture(&[180]);
+    masks.p[0] = 255;
+    masks.e[0] = 0;
+    masks.a[0] = 0;
+    masks.r[0] = 0;
+    let image16 = |alpha: u16| {
+        CanonicalImage::new(
+            1,
+            1,
+            BitDepth::Rgba16,
+            [180 * 257u16, 180 * 257, 180 * 257, alpha]
+                .into_iter()
+                .flat_map(u16::to_le_bytes)
+                .collect(),
+        )
+        .unwrap()
+    };
+    for (alpha, expected) in [(u16::MAX, 0), (u16::MAX - 100, 0), (0, 1)] {
+        let metrics = check_proposal_spatial_correspondence(
+            &source,
+            &image16(alpha),
+            &masks,
+            &plan,
+            &CorrespondenceThresholds::default(),
+        )
+        .unwrap();
+        assert_eq!(metrics.protected_changed_pixels, expected);
+    }
+}
+
+#[test]
 fn native_screentone_energy_uses_the_encoded_bit_depth_and_detects_flattening() {
     let (eight_bit, masks, mut plan) = fixture(&[226, 231, 236, 226, 231, 236, 226, 231]);
     plan.regions
@@ -453,6 +556,25 @@ fn transforms_require_declared_uniform_in_bounds_geometry() {
     assert!(validate_and_register_candidate((4, 2), &proposal, transform(1, 2.0)).is_ok());
     assert!(validate_and_register_candidate((4, 2), &proposal, transform(3, 2.0)).is_err());
     assert!(validate_and_register_candidate((4, 2), &proposal, transform(1, 1.6)).is_err());
+}
+
+#[test]
+fn registration_accepts_f32_rounding_at_single_pixel_extent() {
+    let proposal = CanonicalImage::new(1, 1, BitDepth::Rgba8, vec![210; 4]).unwrap();
+    let transform = |scale: f32| DeclaredTransform::UniformScalePad {
+        src_w: 25,
+        src_h: 25,
+        dst_w: 1,
+        dst_h: 1,
+        pad_left: 0,
+        pad_top: 0,
+        scale_x: f64::from(scale),
+        scale_y: f64::from(scale),
+    };
+    let registered =
+        validate_and_register_candidate((25, 25), &proposal, transform(1.0 / 25.0)).unwrap();
+    assert_eq!(registered.bytes(), vec![210; 25 * 25 * 4]);
+    assert!(validate_and_register_candidate((25, 25), &proposal, transform(0.03)).is_err());
 }
 
 #[test]

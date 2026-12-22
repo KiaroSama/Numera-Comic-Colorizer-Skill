@@ -55,22 +55,52 @@ fn unique_bytes(files: BTreeMap<u64, Vec<PathBuf>>) -> Option<u64> {
     Some(total)
 }
 
-/// Inventory the work tree without creating a lock, logging to it or parsing chapter content.
-pub fn storage_report(root: &WorkRoot) -> ColorizerResult<StorageReport> {
-    let lock_path = root.resolve(&RelativeWorkPath::new("project.lock")?)?;
-    let _guard = match lock_path.symlink_metadata() {
+fn shared_lock(root: &WorkRoot, name: &str) -> ColorizerResult<Option<File>> {
+    let lock_path = root.resolve(&RelativeWorkPath::new(name)?)?;
+    match lock_path.symlink_metadata() {
         Ok(meta) if meta.is_file() => {
             let file = File::open(lock_path)?;
             file.try_lock_shared().map_err(|err| match err {
-                fs::TryLockError::WouldBlock => ColorizerError::LockHeld("project.lock".into()),
+                fs::TryLockError::WouldBlock => ColorizerError::LockHeld(name.into()),
                 fs::TryLockError::Error(e) => e.into(),
             })?;
-            Some(file)
+            Ok(Some(file))
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.into()),
-        _ => return Err(invalid("expected a regular project lock")),
-    };
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+        _ => Err(invalid(format!("expected a regular lock: {name}"))),
+    }
+}
+
+/// Hold the existing import and project locks without creating or modifying them.
+/// Refuse the read if a previously absent lock appears before it finishes.
+pub fn with_read_snapshot<T>(
+    root: &WorkRoot,
+    read: impl FnOnce() -> ColorizerResult<T>,
+) -> ColorizerResult<T> {
+    // Import promotion acquires the project lock after the import lock.
+    let import_lock = shared_lock(root, ".import.lock")?;
+    let project_lock = shared_lock(root, "project.lock")?;
+    let result = read()?;
+    for (name, lock) in [
+        (".import.lock", &import_lock),
+        ("project.lock", &project_lock),
+    ] {
+        if lock.is_none() && root.resolve(&RelativeWorkPath::new(name)?)?.try_exists()? {
+            return Err(ColorizerError::Conflict(format!(
+                "{name} appeared during the read-only snapshot"
+            )));
+        }
+    }
+    Ok(result)
+}
+
+/// Inventory the work tree without creating a lock, logging to it or parsing chapter content.
+pub fn storage_report(root: &WorkRoot) -> ColorizerResult<StorageReport> {
+    with_read_snapshot(root, || inventory(root))
+}
+
+fn inventory(root: &WorkRoot) -> ColorizerResult<StorageReport> {
     let mut report = StorageReport::default();
     let mut files = BTreeMap::<u64, Vec<PathBuf>>::new();
     let mut stack = vec![root.path().to_owned()];

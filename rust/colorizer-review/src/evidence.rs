@@ -75,7 +75,7 @@ pub struct RenderEvidence {
 }
 
 pub fn write_region_evidence(root: &WorkRoot, evidence: &RegionEvidence) -> ColorizerResult<()> {
-    files::write_bounded_json(
+    files::atomic_json(
         &path(root, format!("masks/{}.regions.json", evidence.page_id))?,
         evidence,
     )

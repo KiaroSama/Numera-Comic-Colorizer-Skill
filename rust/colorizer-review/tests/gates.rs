@@ -551,6 +551,9 @@ fn ledger(entries: Vec<colorizer_ir::ReviewEntry>) -> ReviewLedger {
     }
 }
 
+#[path = "support/protected_review.rs"]
+mod protected_review;
+
 #[test]
 fn publication_and_review_retain_the_same_workspace_lock() {
     let f = Fixture::new();

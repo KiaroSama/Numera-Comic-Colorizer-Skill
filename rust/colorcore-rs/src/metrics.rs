@@ -45,11 +45,21 @@ impl CorrespondenceMetrics {
             && !self.screentone_drift_exceeded
     }
 }
+/// Count changes to locked pixels, zero-coverage pixels, or source alpha.
 pub fn count_protected_pixel_diffs(
     source: &CanonicalImage,
     output: &CanonicalImage,
     masks: &MaskBuffers,
 ) -> CoreResult<u64> {
+    Ok(protected_pixel_diffs(source, output, masks)?.count() as u64)
+}
+
+/// Validate native geometry once and yield the indices of changed protected samples.
+pub fn protected_pixel_diffs<'a>(
+    source: &'a CanonicalImage,
+    output: &'a CanonicalImage,
+    masks: &'a MaskBuffers,
+) -> CoreResult<impl Iterator<Item = usize> + 'a> {
     let n = masks.validate()?;
     if source.dimensions() != (masks.width, masks.height)
         || output.dimensions() != source.dimensions()
@@ -59,9 +69,27 @@ pub fn count_protected_pixel_diffs(
             "protected pixel comparison geometry or encoding",
         ));
     }
-    Ok((0..n)
-        .filter(|&i| masks.protected(i) && source.pixel_bytes(i) != output.pixel_bytes(i))
-        .count() as u64)
+    Ok((0..n).filter(move |&i| {
+        ((masks.protected(i) || masks.a[i] == 0) && source.pixel_bytes(i) != output.pixel_bytes(i))
+            || alpha_changed(source, output, i)
+    }))
+}
+
+fn alpha_changed(source: &CanonicalImage, output: &CanonicalImage, i: usize) -> bool {
+    let alpha = |img: &CanonicalImage| {
+        let pixel = img.pixel_bytes(i);
+        match img.bit_depth() {
+            BitDepth::Rgba8 => u16::from(pixel[3]) * 257,
+            BitDepth::Rgba16 => u16::from_le_bytes([pixel[6], pixel[7]]),
+        }
+    };
+    // Mixed-depth host proposals may round to the nearest 8-bit alpha sample.
+    let tolerance = if source.bit_depth() == output.bit_depth() {
+        0
+    } else {
+        128
+    };
+    alpha(source).abs_diff(alpha(output)) > tolerance
 }
 // The saved raster can only represent discrete sRGB samples. Predict that encoding
 // from the source and approved palette before comparing adjacent-pixel energy.
@@ -147,14 +175,18 @@ fn check_correspondence(
         let g = candidate.linear_rgb(i);
         let y = relative_luminance(s);
         let yg = relative_luminance(g);
-        if masks.protected(i) {
+        if masks.protected(i) || (rendered && masks.a[i] == 0) {
             let changed = if source.bit_depth() == candidate.bit_depth() {
                 source.pixel_bytes(i) != candidate.pixel_bytes(i)
             } else {
-                oklab_delta_e(linear_srgb_to_oklab(s), linear_srgb_to_oklab(g)) > 0.008
+                alpha_changed(source, candidate, i)
+                    || oklab_delta_e(linear_srgb_to_oklab(s), linear_srgb_to_oklab(g)) > 0.008
             };
             m.protected_changed_pixels += u64::from(changed);
             continue;
+        }
+        if rendered {
+            m.protected_changed_pixels += u64::from(alpha_changed(source, candidate, i));
         }
         if masks.a[i] == 0 {
             continue;

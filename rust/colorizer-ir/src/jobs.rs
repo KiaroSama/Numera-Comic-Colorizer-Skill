@@ -104,8 +104,8 @@ impl CoordinateTransform {
             || sx <= 0.0
             || sy <= 0.0
             || hi / lo > 1.01
-            || w < 1.0
-            || h < 1.0
+            || w + 0.001 < 1.0
+            || h + 0.001 < 1.0
             || w + f64::from(self.pad_left) > f64::from(self.dst_width) + 0.001
             || h + f64::from(self.pad_top) > f64::from(self.dst_height) + 0.001
             || self.kind == TransformKind::Identity

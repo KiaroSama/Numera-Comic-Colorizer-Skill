@@ -38,6 +38,16 @@ fn attempt_budget_blocks_unresolved_or_exhausted_jobs() {
 }
 
 #[test]
+fn reg_ir_one_pixel_scaled_transform_accepts_f32_rounding() {
+    let transform = CoordinateTransform::uniform_scale_pad(25, 25, 1, 1).unwrap();
+    assert!(transform.validate().is_ok());
+    let mut too_small = transform;
+    too_small.scale_x = 0.03;
+    too_small.scale_y = 0.03;
+    assert!(too_small.validate().is_err());
+}
+
+#[test]
 fn stale_worker_generation_and_review_writer_are_rejected() {
     let project = Project::new(
         "book",

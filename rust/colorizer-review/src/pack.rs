@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, fs, io::Cursor};
 
-use colorcore_rs::CanonicalImage;
+use colorcore_rs::{CanonicalImage, protected_pixel_diffs};
 use colorizer_ir::{
     ColorizerError, ColorizerResult, DefectFinding, Page, PageId, Project, QaReport,
     RelativeWorkPath, Sha256Digest, WorkRoot,
@@ -244,7 +244,7 @@ fn expected_pack(
         }
     }
     for (id, flag) in flags(qa)? {
-        add_crop(id, flag_bounds(flag, page, current), true)?;
+        add_crop(id, flag_bounds(flag, page, current)?, true)?;
     }
     Ok(ReviewPack {
         schema_version: 1,
@@ -257,7 +257,7 @@ fn expected_pack(
     })
 }
 
-fn flag_bounds(flag: &DefectFinding, page: &Page, current: &Current) -> [u32; 4] {
+fn flag_bounds(flag: &DefectFinding, page: &Page, current: &Current) -> ColorizerResult<[u32; 4]> {
     let selected = flag
         .region_id
         .as_ref()
@@ -273,19 +273,18 @@ fn flag_bounds(flag: &DefectFinding, page: &Page, current: &Current) -> [u32; 4]
         });
     if let Some(region) = selected {
         let [x, y, w, h] = region.bounds;
-        return around(x + w / 2, y + h / 2, page);
+        return Ok(around(x + w / 2, y + h / 2, page));
     }
     if flag.code == colorizer_ir::DefectCode::ProtectedPixelChanged
         && let Some(edit) = &current.edit
-        && let Some(i) = (0..edit.masks.r.len()).find(|&i| {
-            edit.masks.protected(i)
-                && current.source.pixel_bytes(i) != current.output.pixel_bytes(i)
-        })
+        && let Some(i) = protected_pixel_diffs(&current.source, &current.output, &edit.masks)
+            .map_err(|error| invalid(error.to_string()))?
+            .next()
     {
         let width = page.width as usize;
-        return around((i % width) as u32, (i / width) as u32, page);
+        return Ok(around((i % width) as u32, (i / width) as u32, page));
     }
-    around(page.width / 2, page.height / 2, page)
+    Ok(around(page.width / 2, page.height / 2, page))
 }
 
 fn around(x: u32, y: u32, page: &Page) -> [u32; 4] {

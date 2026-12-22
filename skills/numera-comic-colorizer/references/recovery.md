@@ -2,6 +2,8 @@
 
 Run `storage-report --project <book>` to inventory file lengths under `work/` without changing the chapter. The unique total excludes duplicate hard links and can be unknown. External deliveries are outside this inventory. Never use a size estimate as permission to discard originals or receipts.
 
+If an import or another writer holds the chapter lock, wait for it to finish before repeating `storage-report` or `estimate`. Both commands leave the chapter unchanged. Keep lock files in place.
+
 Run `estimate --project <book> --mode region-flat --budget-mib 512` for a page-by-page managed buffer estimate. Use `--mode smooth-field` for host proposals. This command spends no attempts. Treat an unknown stage or unverified device as requiring a check before composition.
 
 Run `status --project <path>` and `resume --project <path>` on the existing project. Read the journal and `work/logs/` to locate the last committed step. Preserve original files, accepted pages, and passing receipts whose evidence has not changed. Resume only missing or invalidated work.

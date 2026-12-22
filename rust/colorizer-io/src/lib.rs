@@ -9,7 +9,7 @@ mod order;
 mod output_directory;
 mod package;
 mod storage;
-pub use storage::{StorageReport, storage_report};
+pub use storage::{StorageReport, storage_report, with_read_snapshot};
 mod pdf;
 mod private_pdf;
 

@@ -94,6 +94,105 @@ mod scan_tests {
     use super::*;
 
     #[test]
+    fn reg_ir_invalid_mask_transactions_are_rejected_before_publication() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = WorkRoot::create(temp.path()).unwrap();
+        let lock = root.lock().unwrap();
+        let id = PageId::new("p1").unwrap();
+        for revisions in [
+            vec![(id.clone(), 0)],
+            vec![(id.clone(), 1), (id.clone(), 1)],
+        ] {
+            let mut invoked = false;
+            let result = with_mask_artifact_transaction(&root, &lock, &[], &revisions, || {
+                invoked = true;
+                Err::<(), _>(ColorizerError::Conflict("simulated failure".into()))
+            });
+            assert!(result.is_err());
+            assert!(!invoked);
+            assert!(!root.named(INTENT).unwrap().exists());
+        }
+    }
+
+    #[test]
+    fn reg_ir_recovery_removes_legacy_duplicate_namespace_files_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = WorkRoot::create(temp.path()).unwrap();
+        let lock = root.lock().unwrap();
+        let id = PageId::new("p1").unwrap();
+        let generated = root
+            .named(&format!(
+                "masks/p1-1-{}-p.png",
+                Sha256Digest::from_bytes(b"mask")
+            ))
+            .unwrap();
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _: ColorizerResult<()> =
+                with_mask_artifact_transaction(&root, &lock, &[], &[(id, 1)], || {
+                    fs::write(&generated, b"unfinished mask")?;
+                    panic!("simulated interruption");
+                });
+        }));
+        assert!(interrupted.is_err());
+        let path = root.named(INTENT).unwrap();
+        let mut intent: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let masks = intent["masks"].as_array_mut().unwrap();
+        masks.push(masks[0].clone());
+        fs::write(&path, serde_json::to_vec(&intent).unwrap()).unwrap();
+        recover(&root).unwrap();
+        assert!(!generated.exists());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn reg_ir_recovery_rejects_conflicting_legacy_namespace_snapshots() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = WorkRoot::create(temp.path()).unwrap();
+        let lock = root.lock().unwrap();
+        let id = PageId::new("p1").unwrap();
+        let mask = RelativeWorkPath::new(format!(
+            "masks/p1-1-{}-p.png",
+            Sha256Digest::from_bytes(b"mask")
+        ))
+        .unwrap();
+        let generated = root.resolve(&mask).unwrap();
+        fs::write(&generated, b"accepted mask").unwrap();
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _: ColorizerResult<()> =
+                with_mask_artifact_transaction(&root, &lock, &[], &[(id.clone(), 1)], || {
+                    fs::write(&generated, b"unfinished mask")?;
+                    panic!("simulated interruption");
+                });
+        }));
+        assert!(interrupted.is_err());
+        let path = root.named(INTENT).unwrap();
+        let mut intent: Intent = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let index = intent
+            .files
+            .iter()
+            .position(|row| row.path == mask)
+            .unwrap();
+        let backup = backup_path(&root, &intent, index).unwrap();
+        intent.masks.push(MaskRevision {
+            page_id: id,
+            revision: 1,
+            existing: BTreeSet::new(),
+        });
+        for duplicate in [true, false] {
+            if !duplicate {
+                intent.masks.remove(0);
+            }
+            let bytes = serde_json::to_vec(&intent).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            assert!(matches!(recover(&root), Err(ColorizerError::Validation(_))));
+            assert_eq!(fs::read(&generated).unwrap(), b"unfinished mask");
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            assert_eq!(fs::read(&backup).unwrap(), b"accepted mask");
+        }
+    }
+
+    #[test]
     fn reg_mask_scans_exact_namespaces() {
         let temp = tempfile::tempdir().unwrap();
         let root = WorkRoot::create(temp.path()).unwrap();
@@ -280,20 +379,39 @@ pub(crate) fn recover(root: &WorkRoot) -> ColorizerResult<()> {
             "transaction omits project journal".into(),
         ));
     }
-    let mut mask_cleanup = Vec::new();
+    let mut mask_cleanup = BTreeSet::new();
     let names = mask_names(root, &intent.masks)?;
+    let mut existing_masks = BTreeMap::new();
     for mask in &intent.masks {
         if mask.revision == 0 || mask.existing.iter().any(|name| !mask.owns(name)) {
             return Err(ColorizerError::Validation(
                 "invalid transaction mask namespace".into(),
             ));
         }
+        let prefix = mask.prefix();
+        if let Some(existing) = existing_masks.insert(prefix.clone(), &mask.existing) {
+            if existing != &mask.existing {
+                return Err(ColorizerError::Validation(
+                    "conflicting transaction mask namespace snapshots".into(),
+                ));
+            }
+            continue;
+        }
         mask_cleanup.extend(
-            names[&mask.prefix()]
+            names[&prefix]
                 .difference(&mask.existing)
                 .map(|name| RelativeWorkPath::new(format!("masks/{name}")))
                 .collect::<ColorizerResult<Vec<_>>>()?,
         );
+    }
+    if intent
+        .files
+        .iter()
+        .any(|snapshot| snapshot.sha256.is_some() && mask_cleanup.contains(&snapshot.path))
+    {
+        return Err(ColorizerError::Validation(
+            "transaction would discard a restored mask backup".into(),
+        ));
     }
     for (index, snapshot) in intent.files.iter().enumerate() {
         let destination = root.resolve(&snapshot.path)?;
@@ -412,6 +530,11 @@ fn transaction<T>(
         });
     }
     let names = mask_names(root, &intent.masks)?;
+    if names.len() != intent.masks.len() || intent.masks.iter().any(|mask| mask.revision == 0) {
+        return Err(ColorizerError::Validation(
+            "invalid or duplicate transaction mask namespace".into(),
+        ));
+    }
     for mask in &mut intent.masks {
         mask.existing = names[&mask.prefix()].clone();
         for name in &mask.existing {

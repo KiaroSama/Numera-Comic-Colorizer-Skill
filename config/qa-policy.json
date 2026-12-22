@@ -5,7 +5,7 @@
     "max_protected_changed_pixels": {
       "value": 0,
       "unit": "pixels",
-      "basis": "Compare canonical decoded samples pixel for pixel within P, U, and outside E. Any changed channel counts as one changed pixel. A fixture with one changed protected pixel must fail."
+      "basis": "Compare all canonical decoded channels within P, U, outside E, and where coverage A is zero. Compare source alpha everywhere. A pixel with any forbidden channel change counts once. A fixture with one changed protected pixel must fail."
     },
     "max_novel_chroma_edge_ratio": {
       "value": 0.01,
@@ -34,7 +34,7 @@
     }
   },
   "defects": {
-    "PROTECTED_PIXEL_CHANGED": {"severity":"hard_fail","unit":"pixels","description":"A canonical pixel in P, U, or outside E differs from the source."},
+    "PROTECTED_PIXEL_CHANGED": {"severity":"hard_fail","unit":"pixels","description":"A canonical pixel in P, U, outside E, or with zero coverage differs from the source, or source alpha changed."},
     "SOURCE_MUTATED": {"severity":"hard_fail","unit":"sha256_match","description":"The immutable source digest differs from the recorded digest."},
     "BUBBLE_MASK_INCOMPLETE": {"severity":"hard_fail","unit":"regions","description":"A speech or thought bubble, including its tail, lacks complete protection."},
     "TEXT_OR_SFX_TINTED": {"severity":"hard_fail","unit":"pixels","description":"Text or sound effects were tinted."},

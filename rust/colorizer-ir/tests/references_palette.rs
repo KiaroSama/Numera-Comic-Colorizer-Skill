@@ -217,6 +217,7 @@ fn reg_schema_values_require_utc_and_valid_swatch_keys() {
             .swatches
             .insert(bad.into(), swatch.clone());
         assert!(lock_palette(&project, &proposed, &bank).is_err());
+        assert!(validate_palette_evidence(&project, &proposed, &bank).is_err());
         proposed.characters[0].swatches.clear();
     }
     swatch.key = "coat.base".into();
@@ -224,6 +225,7 @@ fn reg_schema_values_require_utc_and_valid_swatch_keys() {
         .swatches
         .insert(swatch.key.clone(), swatch);
     assert!(lock_palette(&project, &proposed, &bank).is_ok());
+    assert!(validate_palette_evidence(&project, &proposed, &bank).is_ok());
 }
 
 fn state(character: &str, outfit: &str) -> CharacterState {

@@ -21,7 +21,7 @@ Numera Comic Colorizer Skill (`numera-comic-colorizer` / `numera-comic-colorizer
 | R06 | Bounded external anime and web reference ingestion with source provenance and conflict tracking | `colorizer-ir`, `references/reference-research.md` |
 | R07 | Character, state, outfit, material, palette, style, and scoped lighting continuity | `colorizer-ir`, `colorizer-review` |
 | R08 | Preserve source artwork so model RGB acts only as a bounded color proposal | `colorcore-rs`, `colorizer-vision`, `colorizer-review` |
-| R09 | Zero changed samples in protected (`P`), uncertain (`U`), and unauthorized (`!E`) canonical pixels | `colorizer-vision`, `colorcore-rs`, `colorizer-review` |
+| R09 | Preserve all channels in protected (`P`), uncertain (`U`), unauthorized (`!E`) and zero-coverage (`A=0`) pixels. Preserve source alpha everywhere | `colorizer-vision`, `colorcore-rs`, `colorizer-review` |
 | R10 | Zero required provider, server, model ID, API key, HTTP or TLS client, or MCP client in Rust core | `colorizer-host`, `deny.toml`, `xtask` |
 | R11 | Single provider-neutral local job, attempt, and result exchange contract for native, MCP, or fixture tools | `colorizer-host`, `schemas/`, `examples/host-exchange/` |
 | R12 | Safe PNG, JPEG, WebP, TIFF, CBZ, CBR, and PDF import. Verified lossless export by default, with optional JPEG encoding for delivery only | `colorizer-io`, CLI |

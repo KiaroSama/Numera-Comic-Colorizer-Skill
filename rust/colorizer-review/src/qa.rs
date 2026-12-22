@@ -448,7 +448,7 @@ fn measure(
                     &mut qa,
                     Code::ProtectedPixelChanged,
                     None,
-                    "protected, uncertain, or unauthorized pixels changed",
+                    "protected pixels, zero-coverage pixels, or source alpha changed",
                     Some((pixels, 0.0)),
                 );
             }

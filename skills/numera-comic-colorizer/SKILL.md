@@ -3,7 +3,7 @@ name: numera-comic-colorizer
 description: Use when coloring manga, manhwa, manhua, or comics. Preserve ink, text, and screentones. Start from page art or resume work. Check requests, review color proposals, and verify PNG, CBZ, or PDF exports. Use approved colors and character sheets if provided.
 license: GPL-3.0-or-later
 metadata:
-  version: "1.6.0"
+  version: "1.6.1"
 compatibility: Requires the portable numera-comic-colorizer binary on Windows or Linux (x64 or arm64). Local color proposals work offline. A compatible host image tool is optional.
 ---
 

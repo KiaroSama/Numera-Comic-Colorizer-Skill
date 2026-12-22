@@ -76,6 +76,15 @@ def rejects(action, label):
 
 
 if sys.argv[1:] == ["--self-test"]:
+    project = read_json(root / "examples/host-exchange/work/project.json")
+    project_validator = validators["project.schema.json"]
+    page = project["pages"][0]
+    page["rendered_rev"] = 0
+    rejects(lambda: project_validator.validate(project), "zero render revision")
+    page["rendered_rev"] = 1
+    project_validator.validate(project)
+    page.update(rendered_rev=None, review_rev=0)
+    project_validator.validate(project)
     result = read_json(root / "examples/host-exchange/result.json")
     validator = validators["render-result.schema.json"]
     missing = copy.deepcopy(result)

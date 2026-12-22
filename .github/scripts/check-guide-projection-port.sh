@@ -17,10 +17,10 @@ repo=$(git rev-parse --show-toplevel)
 scratch=$(mktemp -d)
 trap 'if ! rm -rf -- "$scratch"; then log WARNING "Could not remove the temporary verification directory."; fi' EXIT
 cd "$scratch"
-asset=rust-anything-v5.2.0-x86_64-unknown-linux-gnu.tar.gz
-log INFO "Downloading rust-anything 5.2.0 for projection verification."
-curl --fail --location --silent --show-error --retry 3 --output "$asset" "https://github.com/erkamyaman/rust-anything/releases/download/v5.2.0/$asset"
-printf '%s  %s\n' 6ed64b50643e2513e75cd9fe762ad191f9bc2da91bb5933b25e392d50c23e455 "$asset" | sha256sum --check --strict --status
+asset=rust-anything-v6.3.0-x86_64-unknown-linux-gnu.tar.gz
+log INFO "Downloading rust-anything 6.3.0 for projection verification."
+curl --fail --location --silent --show-error --retry 3 --output "$asset" "https://github.com/erkamyaman/rust-anything/releases/download/v6.3.0/$asset"
+printf '%s  %s\n' 5222c9e87721f2cbe0a1c60b402c1127ecfac03551133c30d3ed3f62a78b6b46 "$asset" | sha256sum --check --strict --status
 log DEBUG "The downloaded verifier matches the pinned SHA-256 checksum."
 tar -xzf "$asset"
 tool=$(find "$scratch" -type f -name rust-anything -print -quit)

@@ -41,6 +41,37 @@ fn reg_attempt_history_rejects_a_corrupted_closed_attempt() {
 }
 
 #[test]
+fn reg_successful_candidate_requires_previous_attempts_to_be_closed() {
+    let ex = Exchange::new();
+    ex.close(ResultOutcome::Failed);
+    let second = ex.begin().unwrap();
+    let mut result = ex.result.clone();
+    result.attempt_id = second.attempt_id;
+    let original = candidate(ex.ingest(&result));
+    let project = ex.project();
+    let path = ex
+        .root
+        .path()
+        .join(format!("jobs/{}.attempts.json", ex.job.render_job_id));
+    let valid = fs::read(&path).unwrap();
+    let mut history = ex.history();
+    history[0].state = JobState::Pending;
+    history[0].events.last_mut().unwrap().state = JobState::Pending;
+    fs::write(&path, serde_json::to_vec(&history).unwrap()).unwrap();
+
+    assert!(colorizer_host::jobs::read_validated_history(&ex.root, &ex.job).is_err());
+    assert!(load_eligible_candidate(&ex.root, &ex.job.render_job_id).is_err());
+    assert!(verify_render_ingestion(&ex.root, &project, &ex.job).is_err());
+
+    fs::write(path, valid).unwrap();
+    assert_eq!(ex.eligible(), Some(original.clone()));
+    assert_eq!(
+        verify_render_ingestion(&ex.root, &project, &ex.job).unwrap(),
+        original
+    );
+}
+
+#[test]
 fn reg_orphan_attempt_blocks_reusing_active_and_archived_receipts() {
     let ex = Exchange::new();
     candidate(ex.ingest(&ex.result));

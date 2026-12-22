@@ -71,6 +71,65 @@ fn reg_flat_input() {
 }
 
 #[test]
+fn reg_estimate_requires_a_stable_read_only_snapshot() {
+    let f = Flow::new(1);
+    f.lock_palette(1);
+    f.build_masks(1);
+    let args = [
+        "estimate",
+        "--project",
+        f.project_arg(),
+        "--budget-mib",
+        "8",
+    ];
+    let storage = ["storage-report", "--project", f.project_arg()];
+    let locks = [f.work.join(".import.lock"), f.work.join("project.lock")];
+    let files = [
+        f.work.join("project.json"),
+        f.work.join("logs/run.log"),
+        f.work.join("logs/run.jsonl"),
+    ];
+    let before = snapshots(&files);
+    let baseline = f.ok(args);
+    let storage_baseline = f.ok(storage);
+    assert_eq!(baseline["pages"][0]["cpu"]["fits"], true);
+    assert!(storage_baseline["logical_bytes"].as_u64().unwrap() > 0);
+
+    for lock in &locks {
+        let contents = fs::read(lock).unwrap();
+        let handle = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(lock)
+            .unwrap();
+        handle.lock().unwrap();
+        let blocked = run(f.temp.path(), args);
+        let report: Value = serde_json::from_slice(&blocked.stdout).unwrap();
+        assert!(!blocked.status.success(), "{report}");
+        assert_eq!(report["code"], "LOCK_HELD");
+        assert!(
+            report["message"]
+                .as_str()
+                .unwrap()
+                .contains(lock.file_name().unwrap().to_str().unwrap())
+        );
+        drop(handle);
+        assert_eq!(f.ok(args), baseline);
+        assert_eq!(f.ok(storage), storage_baseline);
+        assert_eq!(fs::read(lock).unwrap(), contents);
+    }
+
+    for lock in &locks {
+        fs::remove_file(lock).unwrap();
+    }
+    assert_eq!(f.ok(args), baseline);
+    let no_locks = f.ok(storage);
+    assert_eq!(f.ok(storage), no_locks);
+    assert!(locks.iter().all(|lock| !lock.exists()));
+    assert_unchanged(&files, &before);
+}
+
+#[test]
 fn reg_estimate_charges_committed_palette_dependencies() {
     let f = Flow::new(1);
     f.lock_palette(1);

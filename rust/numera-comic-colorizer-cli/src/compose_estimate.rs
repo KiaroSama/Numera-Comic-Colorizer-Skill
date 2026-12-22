@@ -17,26 +17,30 @@ pub(crate) fn run(project_path: &Path, budget_mib: u64, mode: Mode) -> Colorizer
         return Err(invalid("invalid compute memory budget"));
     }
     let root = open(project_path)?;
-    // Recovery and locking can write files. An estimate reads only a committed snapshot.
+    colorizer_io::with_read_snapshot(&root, || estimate(&root, budget_mib, mode))
+}
+
+fn estimate(root: &WorkRoot, budget_mib: u64, mode: Mode) -> ColorizerResult<Value> {
+    // Refuse pending writes instead of running recovery.
     for intent in ["project.intent.json", "artifacts.intent.json"] {
-        if path(&root, intent)?.try_exists()? {
+        if path(root, intent)?.try_exists()? {
             return Err(ColorizerError::Conflict(
                 "recover pending project writes before estimating".into(),
             ));
         }
     }
     let smooth = matches!(mode, Mode::SmoothField);
-    let available = page_buffer_limit(&root, budget_mib, smooth)?;
-    let project: Project = read(&path(&root, "project.json")?)?;
+    let available = page_buffer_limit(root, budget_mib, smooth)?;
+    let project: Project = read(&path(root, "project.json")?)?;
     project.validate()?;
     let shared = reserve_project_rows(available, project.pages.len())?;
     let dependencies: Vec<colorizer_ir::PaletteDependency> =
-        optional(&path(&root, crate::cmd_palette::DEPENDENCIES)?)?.unwrap_or_default();
+        optional(&path(root, crate::cmd_palette::DEPENDENCIES)?)?.unwrap_or_default();
     let shared = reserve_dependencies(shared, &dependencies)?;
     let pages = project.pages.iter().filter(|page| {
         page.classification != PageClassification::Colored
             && !(page.rendered_rev.is_some() && page.rendered_rev == page.review_rev)
-    }).map(|page| match estimate_page(&root, page, shared, smooth) {
+    }).map(|page| match estimate_page(root, page, shared, smooth) {
         Ok(value) => value,
         Err(error) => json!({"page_id": page.page_id, "cpu": null, "gpu": null, "limiting_stage": error.to_string()}),
     }).collect::<Vec<_>>();

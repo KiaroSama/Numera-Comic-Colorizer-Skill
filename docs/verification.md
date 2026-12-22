@@ -1,5 +1,17 @@
 # Verification
 
+## Patch 1.6.1
+
+1. Validate a project record with a zero render revision. The public schema and Rust validator must reject it. A page with no render may still record an original review at revision zero.
+2. Try zero and duplicate mask revisions. Both must fail before the transaction writes files. Recovery must still handle duplicate entries in an older journal.
+3. Scale a 25 × 25 sample to one pixel. Both validation and registration should accept the rounded scale. Keep rejecting out-of-bounds padding and nonuniform transforms.
+4. In an 8-bit and a 16-bit render, change the alpha channel of an editable pixel or change RGB at zero mask coverage. Either change must block approval. Confirm that unchanged pixels still pass.
+5. Hold each of the import and project locks exclusively. Both `estimate` and `storage-report` must refuse the busy workspace. Repeat after releasing the lock and confirm that the project and logs are unchanged.
+6. Reject a candidate whose earlier host attempt remains pending. After restoring the valid history, verify that the original candidate is eligible again.
+7. Check that a review ledger at the 16 MiB read limit round-trips. A larger replacement must leave the previous file intact.
+
+The lockfile updates pic-scale to 0.7.18 and rustix to 1.1.7. CI checks the pinned Semgrep image, the schema validator with typing-extensions 4.16.0, the Claude 2.1.355 registration fixture and the projection comparison before signing. The [Naga limitation](known-limitations.md) still applies.
+
 ## Checking a RAR update
 
 Keep `rars` at 0.13.1 until an upstream change removes the Windows dependency on `chrono` tracked in [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html). Releases through 0.13.5 still require it on Windows with defaults disabled.
@@ -84,7 +96,7 @@ The SARIF uploader is pinned to [CodeQL Action 4.39.7](https://github.com/github
 
 CI validates the four platform ZIPs and both plugin-only ZIPs. It checks the portable inventory and the isolated Antigravity root, then exercises installation, preview, update and removal. The [host guide](plugin-installation.md) separates the 15 project choices from user-selected directories. These checks cover file layouts and local adapters. A host's own marketplace may still require approval.
 
-The Linux x64 job runs both optional CPU timing entry points separately from the workspace suite. The dependency job checks the lockfile and reports available updates. The projection check verifies the upstream `rust-anything 5.2.0` archive digest before running its comparison and gate.
+The Linux x64 job runs both CPU timing entry points separately from the workspace suite. The dependency job checks the lockfile and reports available updates. The projection check verifies the [rust-anything 6.3.0 archive](https://github.com/erkamyaman/rust-anything/releases/tag/v6.3.0) against its pinned SHA-256 before comparing the reference and Rust implementations.
 
 Installer validation reads CommonMark link events using [pulldown-cmark](https://docs.rs/pulldown-cmark/0.13.6/pulldown_cmark/) with default features disabled. Keep positive controls for complete bundles and reject omissions for titled, bracketed, reference-style and percent-encoded paths. Code examples and external URLs do not add local files to the inventory.
 
@@ -325,9 +337,9 @@ The GPU parity fixture used an 8 KiB tile budget. CPU and GPU preserved protecte
 
 ## GitHub Actions CI and security workflows
 
-[The Semgrep workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/semgrep.yml) pins `semgrep/semgrep:1.189.0@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40`. The digest identifies the multi-architecture OCI manifest index published for that tag (verified against Docker Hub on 2026-12-14).
+[The Semgrep workflow](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/actions/workflows/semgrep.yml) pins `semgrep/semgrep:1.190.0@sha256:7addb2e70ff1a67e571b3b5ace219c6148b3cb0ba533008a6e1cf5d6ef164402`. The digest identifies the multi-architecture OCI manifest index published for that tag (verified against Docker Hub on 2026-12-22).
 
-To refresh the pin, query the [Docker Hub tag metadata](https://hub.docker.com/v2/repositories/semgrep/semgrep/tags/1.189.0) for the intended version. Use the top-level index digest, not an individual platform digest. Update the tag and digest together, then confirm that Semgrep CI, including SARIF upload, passes on the updated commit.
+To refresh the pin, query the [Docker Hub tag metadata](https://hub.docker.com/v2/repositories/semgrep/semgrep/tags/1.190.0) for the intended version. Use the top-level index digest, not an individual platform digest. Update the tag and digest together, then confirm that Semgrep CI, including SARIF upload, passes on the updated commit.
 
 Commit `3d17df1f3cd9172f877cdcd38e95e8f2a18a78b3` on `main` passed all 17 check runs on `2026-11-28` with zero open Code Scanning alerts:
 
@@ -397,6 +409,6 @@ The signed `bin/numera-comic-colorizer.exe` binary then ran end to end on a two-
 
 The lockfile moves [indexmap](https://docs.rs/indexmap/2.15.0/indexmap/) to 2.15.0 and [wide](https://docs.rs/wide/1.8.0/wide/) to 1.8.0. The resolved graph drops safe_arch. Check all four native dependency trees and rerun audit and deny whenever this graph changes.
 
-The projection check now pins the [5.2.0 Linux archive](https://github.com/erkamyaman/rust-anything/releases/tag/v5.2.0) and its SHA-256. Running `bash .github/scripts/check-guide-projection-port.sh` passed 608 exact cases, all 6 reference lines, 4 assertions and 42 fresh plus 50 perturbed inputs (seed 478929820). The number of fresh cases varies by seed.
+This earlier check used the [5.2.0 Linux archive](https://github.com/erkamyaman/rust-anything/releases/tag/v5.2.0) and its SHA-256. Running `bash .github/scripts/check-guide-projection-port.sh` passed 608 exact cases, all 6 reference lines, 4 assertions and 42 fresh plus 50 perturbed inputs (seed 478929820). The number of fresh cases varies by seed.
 
 Versions [5.3.0](https://github.com/erkamyaman/rust-anything/releases/tag/v5.3.0), [5.3.1](https://github.com/erkamyaman/rust-anything/releases/tag/v5.3.1) and [6.0.0](https://github.com/erkamyaman/rust-anything/releases/tag/v6.0.0) matched the recorded outputs but failed the size gate. They counted 11 files in the local colorcore-rs dependency alongside the bridge, totaling 1,486 Rust lines for a 6-line reference. Keep the full gate intact and repeat the complete check before changing the pin.

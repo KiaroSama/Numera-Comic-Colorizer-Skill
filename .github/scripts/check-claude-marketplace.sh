@@ -16,9 +16,9 @@ log INFO "Checking Claude plugin $version and its marketplace in a temporary pro
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 export HOME="$work"
-archive=claude-code-linux-x64-2.1.347.tgz
+archive=claude-code-linux-x64-2.1.355.tgz
 curl -fsSL --retry 3 "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/$archive" -o "$work/$archive"
-expected=d77652855330a16b626d8bd3fa0977c040d38b0905a35b1562d5d158d2a2ae0c6482dc5adbdf0ad32711d8bdb4d2acb7486429698babe3e0fb57616a00a7e649
+expected=092ad78a603d990af70309687201ead99d25220131db7212aa5e37e115f2adb54255285c839516289734c218caf6be6baeab274c78cd57c9543c63a6eaefad8d
 printf '%s  %s\n' "$expected" "$work/$archive" | sha512sum --check --strict
 tar -xzf "$work/$archive" -C "$work" --strip-components=1 package/claude
 chmod +x "$work/claude"

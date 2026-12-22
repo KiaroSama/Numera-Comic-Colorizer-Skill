@@ -46,8 +46,8 @@ pub fn validate_and_register_candidate(
         || candidate.dimensions() != (dst_w, dst_h)
         || !scale_x.is_finite()
         || !scale_y.is_finite()
-        || w < 1.0
-        || h < 1.0
+        || w + 0.001 < 1.0
+        || h + 0.001 < 1.0
         || scale_x.max(scale_y) / scale_x.min(scale_y) > 1.01
         || w + f64::from(pad_left) > f64::from(dst_w) + 0.001
         || h + f64::from(pad_top) > f64::from(dst_h) + 0.001

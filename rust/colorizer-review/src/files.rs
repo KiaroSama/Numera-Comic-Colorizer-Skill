@@ -64,14 +64,10 @@ pub(crate) fn json<T: DeserializeOwned>(path: &Path) -> ColorizerResult<T> {
     Ok(serde_json::from_slice(&read(path, METADATA_LIMIT)?)?)
 }
 
-pub(crate) fn atomic_json(path: &Path, value: &impl Serialize) -> ColorizerResult<()> {
-    atomic_write(path, &serde_json::to_vec_pretty(value)?)
-}
-
 /// Keep review artifacts readable by both the CLI and the review loader. Pretty
 /// encoding is preferred, but a page with many small regions can exhaust the
 /// metadata budget on indentation alone.
-pub(crate) fn write_bounded_json(path: &Path, value: &impl Serialize) -> ColorizerResult<()> {
+pub(crate) fn atomic_json(path: &Path, value: &impl Serialize) -> ColorizerResult<()> {
     atomic_write(path, &bounded_json_bytes(value)?)
 }
 
@@ -201,6 +197,27 @@ pub(crate) fn timestamp(value: &str) -> ColorizerResult<time::OffsetDateTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reg_review_metadata_writer_roundtrips_at_limit_and_preserves_previous_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ledger.json");
+        let mut value = vec!["x".to_owned(), "x".repeat(METADATA_LIMIT as usize - 8)];
+        assert_eq!(
+            serde_json::to_vec(&value).unwrap().len() as u64,
+            METADATA_LIMIT
+        );
+        atomic_json(&file, &value).unwrap();
+        assert_eq!(json::<Vec<String>>(&file).unwrap(), value);
+        let saved = fs::read(&file).unwrap();
+
+        value[1].push('x');
+        assert!(matches!(
+            atomic_json(&file, &value),
+            Err(ColorizerError::BudgetExhausted(_))
+        ));
+        assert_eq!(fs::read(&file).unwrap(), saved);
+    }
 
     #[test]
     fn review_checks_the_bytes_it_decodes_and_rejects_animation() {

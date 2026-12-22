@@ -307,7 +307,7 @@ pub fn load_eligible_image_with_budget(
     {
         return Ok(None);
     }
-    validate_successful_attempt(root, &job, attempt)?;
+    validate_successful_attempt(root, &job, &history, attempt)?;
     let archive_path = attempt_candidate_path(root, render_job_id, &candidate.attempt_id)?;
     let archived: Option<ValidatedCandidate> = optional_json(&archive_path)?;
     if archived.as_ref().is_some_and(|saved| saved != &candidate)
@@ -338,7 +338,7 @@ pub fn verify_render_ingestion(
     let attempt = history
         .last()
         .ok_or_else(|| ColorizerError::MissingArtifact("host attempt".into()))?;
-    validate_successful_attempt(root, job, attempt)?;
+    validate_successful_attempt(root, job, &history, attempt)?;
     let active: Option<ValidatedCandidate> = optional_json(&candidate_path(root, job_id)?)?;
     let archived: Option<ValidatedCandidate> =
         optional_json(&attempt_candidate_path(root, job_id, &attempt.attempt_id)?)?;
@@ -375,9 +375,10 @@ pub fn verify_render_ingestion(
 fn validate_successful_attempt(
     root: &WorkRoot,
     job: &RenderJobRequest,
+    history: &[RenderAttempt],
     attempt: &RenderAttempt,
 ) -> ColorizerResult<()> {
-    validate_intent(attempt)?;
+    validate_history_events(job, history)?;
     if !matches!(
         attempt.state,
         JobState::Validated | JobState::Composed | JobState::ReviewRequired | JobState::Accepted

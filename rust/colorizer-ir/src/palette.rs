@@ -83,13 +83,6 @@ pub fn lock_palette(
             actual: proposed.revision,
         });
     }
-    for key in proposed
-        .characters
-        .iter()
-        .flat_map(|state| state.swatches.keys())
-    {
-        crate::digest::validate_id(key)?;
-    }
     validate_palette_evidence(project, proposed, bank)?;
     let revision = proposed
         .revision
@@ -135,6 +128,7 @@ pub fn validate_palette_evidence(
             ));
         }
         for (key, swatch) in &state.swatches {
+            crate::digest::validate_id(key)?;
             if key != &swatch.key
                 || swatch.version == 0
                 || swatch.status != ReviewStatus::Approved

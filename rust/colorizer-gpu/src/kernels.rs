@@ -214,12 +214,22 @@ impl ComputeKernel for GpuComputeKernel {
                 .zip(output.chunks_mut(tile))
                 .try_for_each(|((s, f), o)| scoped(&self.device, || self.tile(buffers, s, f, o)))
         })();
-        if result.is_err() {
-            *readback = None;
-            output.fill([0.0; 4]);
-        }
-        result
+        finish_dispatch(result, &self.lost, &mut readback, output)
     }
+}
+
+fn finish_dispatch(
+    result: CoreResult<()>,
+    lost: &AtomicBool,
+    readback: &mut Option<Readback>,
+    output: &mut [[f32; 4]],
+) -> CoreResult<()> {
+    let result = ensure_device(lost).and(result);
+    if result.is_err() {
+        *readback = None;
+        output.fill([0.0; 4]);
+    }
+    result
 }
 
 fn scoped<T>(device: &wgpu::Device, operation: impl FnOnce() -> CoreResult<T>) -> CoreResult<T> {
@@ -275,6 +285,40 @@ mod tests {
             checked_submission(None::<u32>, &lost),
             Err(CoreError::DeviceLost(_))
         ));
+    }
+
+    #[test]
+    fn dispatch_completion_preserves_device_loss_and_distinguishes_other_errors() {
+        let mut readback = None;
+        let mut output = [[1.0; 4]];
+        let lost = AtomicBool::new(false);
+        assert!(finish_dispatch(Ok(()), &lost, &mut readback, &mut output).is_ok());
+        assert_eq!(output, [[1.0; 4]]);
+        let result = finish_dispatch(
+            Err(CoreError::Backend("map failed".into())),
+            &lost,
+            &mut readback,
+            &mut output,
+        );
+        assert!(matches!(result, Err(CoreError::Backend(_))));
+        assert_eq!(output, [[0.0; 4]]);
+
+        output.fill([1.0; 4]);
+        lost.store(true, Ordering::Release);
+        let result = finish_dispatch(
+            Err(CoreError::Backend("map failed".into())),
+            &lost,
+            &mut readback,
+            &mut output,
+        );
+        assert!(matches!(result, Err(CoreError::DeviceLost(_))));
+        assert_eq!(output, [[0.0; 4]]);
+        output.fill([1.0; 4]);
+        assert!(matches!(
+            finish_dispatch(Ok(()), &lost, &mut readback, &mut output),
+            Err(CoreError::DeviceLost(_))
+        ));
+        assert_eq!(output, [[0.0; 4]]);
     }
 
     #[test]
