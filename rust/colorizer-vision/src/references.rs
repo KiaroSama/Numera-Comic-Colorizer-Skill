@@ -11,11 +11,8 @@ pub struct RobustSwatch {
     pub sample_count: u64,
 }
 
-pub fn extract_reference_crop(
-    img: &DynamicImage,
-    rect: Rect,
-    out_path: impl AsRef<Path>,
-) -> ColorizerResult<Sha256Digest> {
+/// Encode a checked reference crop without publishing an artifact.
+pub fn encode_reference_crop(img: &DynamicImage, rect: Rect) -> ColorizerResult<Vec<u8>> {
     let [x, y, w, h] = checked(rect, [img.width(), img.height()])?;
     let mut bytes = Cursor::new(Vec::new());
     img.crop_imm(x, y, w, h)
@@ -25,6 +22,15 @@ pub fn extract_reference_crop(
     if payload.len() as u64 > colorizer_ir::Page::MAX_INPUT_BYTES {
         return Err(ColorizerError::BudgetExhausted("reference PNG size".into()));
     }
+    Ok(payload)
+}
+
+pub fn extract_reference_crop(
+    img: &DynamicImage,
+    rect: Rect,
+    out_path: impl AsRef<Path>,
+) -> ColorizerResult<Sha256Digest> {
+    let payload = encode_reference_crop(img, rect)?;
     colorizer_ir::journal::atomic_write(out_path.as_ref(), &payload)?;
     Ok(Sha256Digest::from_bytes(&payload))
 }
