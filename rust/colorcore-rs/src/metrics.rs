@@ -251,7 +251,15 @@ fn check_correspondence(
             }
             let collapse =
                 ds.abs() > t.flat_luminance && dg.abs() < visible_contrast(ds.abs(), de.abs());
-            if (dg - de).abs() > t.structure_gradient || collapse {
+            // Energy and tonal range are unsigned: a swapped light/dark
+            // edge can keep both while reversing the original structure.
+            // Do not flag a direction already reversed by the approved
+            // palette and coverage baseline.
+            let reversed = ds.abs() > t.flat_luminance
+                && de.abs() > t.flat_luminance
+                && ds * de > 0.0
+                && ds * dg < 0.0;
+            if (dg - de).abs() > t.structure_gradient || collapse || reversed {
                 m.structure_edge_mismatches += 1;
             }
             if collapse {
