@@ -187,16 +187,31 @@ fn propose_swatch(
         }
     }
     materials.sort_by(|a, b| a.ref_id.cmp(&b.ref_id));
-    let mut seen = BTreeSet::new();
+    // Correspondence can reuse identical pixels at distinct source crops.
+    // Keep every source-bound sample and target anchor, but weigh the pixels once.
+    let mut unique_colors = BTreeMap::new();
     for sample in &materials {
-        if update == ProfileUpdate::Manual && !seen.insert(&sample.patch_sha256) {
-            return Err(invalid("duplicate patch for one character part"));
+        if let Some(previous) = unique_colors.insert(&sample.patch_sha256, sample.srgb) {
+            if update == ProfileUpdate::Manual {
+                return Err(invalid("duplicate patch for one character part"));
+            }
+            if previous != sample.srgb {
+                return Err(invalid("identical patches have inconsistent colors"));
+            }
         }
     }
-    let colors: Vec<_> = materials
-        .iter()
-        .map(|m| m.srgb.map(colorcore_rs::srgb_u8_to_linear))
-        .collect();
+    let colors: Vec<_> = if update == ProfileUpdate::Manual {
+        materials
+            .iter()
+            .map(|sample| sample.srgb.map(colorcore_rs::srgb_u8_to_linear))
+            .collect()
+    } else {
+        // The digest order makes accumulation independent of new reference IDs.
+        unique_colors
+            .into_values()
+            .map(|srgb| srgb.map(colorcore_rs::srgb_u8_to_linear))
+            .collect()
+    };
     let labs: Vec<_> = colors
         .iter()
         .copied()

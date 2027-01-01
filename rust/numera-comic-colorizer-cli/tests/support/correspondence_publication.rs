@@ -144,6 +144,48 @@ fn batches_extend_only_provisional_profiles_and_keep_each_targets_crop() {
 }
 
 #[test]
+fn distinct_correspondence_crops_with_identical_pixels_do_not_bias_the_palette() {
+    let f = setup();
+    revise_labels(&f, |x, _| 1 + (x / 8) as u16);
+    let mut sheet = RgbaImage::from_pixel(4, 4, Rgba([22, 70, 130, 255]));
+    sheet.put_pixel(1, 0, Rgba([65, 70, 130, 255]));
+    let path = f.work.join("references/coat.png");
+    sheet.save(&path).unwrap();
+    let catalog = f.temp.path().join("catalog.json");
+    let mut sources: Value = support::read(&catalog);
+    sources["sources"][0]["sha256"] = json!(Sha256Digest::from_file(path).unwrap());
+    write(catalog, &sources);
+    let a = [0, 0, 1, 1];
+    let b = [1, 0, 1, 1];
+    let repeated = [2, 0, 1, 1];
+    success(batch(&f, 1, "coat", a));
+    let second = success(batch(&f, 2, "coat", b));
+    let profile = &second["proposal"]["characters"][0]["swatches"]["coat"];
+    assert_eq!(profile["srgb"], json!([49, 70, 130]));
+    let third = success(batch(&f, 3, "coat", repeated));
+    let state = &third["proposal"]["characters"][0];
+    let extended = &state["swatches"]["coat"];
+    for key in ["srgb", "linear_rgb", "oklab"] {
+        assert_eq!(extended[key], profile[key]);
+    }
+    let materials = extended["materials"].as_array().unwrap();
+    assert_eq!(materials.len(), 3);
+    assert_eq!(extended["evidence_ids"].as_array().unwrap().len(), 3);
+    let find = |crop| {
+        materials
+            .iter()
+            .find(|m| m["source_crop"] == json!(crop))
+            .unwrap()
+    };
+    assert_eq!(find(a)["patch_sha256"], find(repeated)["patch_sha256"]);
+    assert_ne!(find(a)["ref_id"], find(repeated)["ref_id"]);
+    assert_eq!(state["anchors"][0]["reference_crop"], json!(a));
+    assert_eq!(state["anchors"][1]["reference_crop"], json!(b));
+    assert_eq!(state["anchors"][2]["reference_crop"], json!(repeated));
+    assert_eq!(state["anchors"][2]["reference_id"], find(repeated)["ref_id"]);
+}
+
+#[test]
 fn mixed_active_support_requires_refinement_without_changing_masks() {
     let f = setup();
     revise_labels(&f, |x, _| if x < 16 { 1 } else { 2 });
