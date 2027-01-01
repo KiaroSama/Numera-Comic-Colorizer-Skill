@@ -162,6 +162,7 @@ pub fn compose_page_with_budget(
                         let ink = neighbors(i, width, n)
                             .into_iter()
                             .flatten()
+                            .filter(|&k| !source.alpha_is_zero(k))
                             .map(|k| {
                                 // Read across strip boundaries without allocating halo rows.
                                 let rgb = if (start..end).contains(&k) {

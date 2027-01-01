@@ -80,6 +80,11 @@ pub(super) fn evaluate(
             {
                 inspected_edges += 1;
             }
+            // Hidden RGB cannot define a visible source ink-to-neighbor edge.
+            // Keep the other edge and protected-pixel measurements unchanged.
+            if source.alpha_is_zero(i) || source.alpha_is_zero(j) {
+                continue;
+            }
             let input_j = source.linear_rgb(j);
             let source_j = relative_luminance(input_j);
             let high = source_j.max(luminance);

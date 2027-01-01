@@ -28,3 +28,56 @@ fn reg_review_protected_crop_locates_editable_alpha_change() {
         .unwrap();
     assert_eq!(crop.bounds, [96, 0, 96, 8]);
 }
+
+pub(super) fn check_transparent_ink() {
+    // The same dark material beside an invisible neighbor is legitimate.
+    // With nonzero source alpha, the very same render loses actual ink
+    // contrast and must still fail, even when alpha is one native sample.
+    for max in [255u16, 65535] {
+        let gray = 128 * (max / 255);
+        let target = (linear_to_srgb_f32(srgb_u8_to_linear(128) * srgb_u8_to_linear(30))
+            * f32::from(max))
+        .round() as u16;
+        for edge in [0, 11] {
+            for (hidden_gray, alpha) in [(0, 0), (max, 0), (0, 1), (0, max)] {
+                let mut f = Fixture::new();
+                let make_image = |tone: u16| {
+                    if max == 255 {
+                        image::DynamicImage::ImageRgba8(RgbaImage::from_fn(12, 8, |x, _| {
+                            if x == edge {
+                                Rgba([
+                                    hidden_gray as u8,
+                                    hidden_gray as u8,
+                                    hidden_gray as u8,
+                                    alpha as u8,
+                                ])
+                            } else {
+                                Rgba([tone as u8, tone as u8, tone as u8, 255])
+                            }
+                        }))
+                    } else {
+                        image::DynamicImage::ImageRgba16(ImageBuffer::from_fn(12, 8, |x, _| {
+                            if x == edge {
+                                Rgba([hidden_gray, hidden_gray, hidden_gray, alpha])
+                            } else {
+                                Rgba([tone, tone, tone, max])
+                            }
+                        }))
+                    }
+                };
+                f.set_source(&make_image(gray));
+                f.write_scene_inputs(false, Some(edge), [30; 3], &[]);
+                make_image(target).save(f.rendered()).unwrap();
+                f.refresh_author();
+                let qa = f.qa();
+                assert_eq!(qa.protected_changed_pixels, 0);
+                assert_eq!(
+                    codes(&qa).contains(&DefectCode::InkDetailLost),
+                    alpha != 0,
+                    "depth max {max}, edge {edge}, alpha {alpha}, findings {:?}",
+                    qa.hard_gate_failures
+                );
+            }
+        }
+    }
+}

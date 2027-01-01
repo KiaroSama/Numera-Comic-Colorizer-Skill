@@ -59,6 +59,14 @@ impl CanonicalImage {
         let s = self.depth.bytes_per_pixel();
         &self.bytes[i * s..][..s]
     }
+    /// Transparent means an exactly zero native alpha sample, not rounded opacity.
+    pub fn alpha_is_zero(&self, i: usize) -> bool {
+        let p = self.pixel_bytes(i);
+        match self.depth {
+            BitDepth::Rgba8 => p[3] == 0,
+            BitDepth::Rgba16 => p[6] == 0 && p[7] == 0,
+        }
+    }
     pub fn linear_rgb(&self, i: usize) -> [f32; 3] {
         let p = self.pixel_bytes(i);
         std::array::from_fn(|c| {
