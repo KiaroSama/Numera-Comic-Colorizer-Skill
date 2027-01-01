@@ -75,21 +75,22 @@ pub fn protected_pixel_diffs<'a>(
     }))
 }
 
+fn alpha_sample(img: &CanonicalImage, i: usize) -> u16 {
+    let pixel = img.pixel_bytes(i);
+    match img.bit_depth() {
+        BitDepth::Rgba8 => u16::from(pixel[3]) * 257,
+        BitDepth::Rgba16 => u16::from_le_bytes([pixel[6], pixel[7]]),
+    }
+}
+
 fn alpha_changed(source: &CanonicalImage, output: &CanonicalImage, i: usize) -> bool {
-    let alpha = |img: &CanonicalImage| {
-        let pixel = img.pixel_bytes(i);
-        match img.bit_depth() {
-            BitDepth::Rgba8 => u16::from(pixel[3]) * 257,
-            BitDepth::Rgba16 => u16::from_le_bytes([pixel[6], pixel[7]]),
-        }
-    };
     // Mixed-depth host proposals may round to the nearest 8-bit alpha sample.
     let tolerance = if source.bit_depth() == output.bit_depth() {
         0
     } else {
         128
     };
-    alpha(source).abs_diff(alpha(output)) > tolerance
+    alpha_sample(source, i).abs_diff(alpha_sample(output, i)) > tolerance
 }
 // The saved raster can only represent discrete sRGB samples. Predict that encoding
 // from the source and approved palette before comparing adjacent-pixel energy.
@@ -195,21 +196,36 @@ fn check_correspondence(
             m.ink_detail_losses += 1;
         }
         let factor = colors.get(&masks.r[i]);
-        if let Some(&factor) = factor
-            && y > 0.10
-        {
-            let expected = if rendered {
-                let rgb = encoded_baseline_rgb(s, y, factor, masks.a[i], candidate.bit_depth());
-                std::array::from_fn(|c| (rgb[c] / s[c].max(0.015)).min(1.0))
+        if let Some(&factor) = factor {
+            // The compositor only attenuates source RGB. The clipped palette
+            // ratio alone cannot distinguish an unchanged channel from gain.
+            // Compare rendered visible samples with the unattenuated bound at
+            // the candidate bit depth, not with unquantized source floats.
+            let rendered_gain = rendered
+                && alpha_sample(source, i) != 0
+                && g.into_iter().zip(s).any(|(actual, input)| actual > input)
+                && {
+                    let maximum =
+                        encoded_baseline_rgb(s, y, [1.0; 3], masks.a[i], candidate.bit_depth());
+                    g.into_iter()
+                        .zip(maximum)
+                        .any(|(actual, bound)| actual > bound + f32::EPSILON)
+                };
+            let palette_outlier = if y > 0.10 {
+                let expected = if rendered {
+                    let rgb =
+                        encoded_baseline_rgb(s, y, factor, masks.a[i], candidate.bit_depth());
+                    std::array::from_fn(|c| (rgb[c] / s[c].max(0.015)).min(1.0))
+                } else {
+                    factor
+                };
+                let ratio = std::array::from_fn(|c| (g[c] / s[c].max(0.015)).min(1.0));
+                oklab_delta_e(linear_srgb_to_oklab(ratio), linear_srgb_to_oklab(expected))
+                    > t.region_delta_e
             } else {
-                factor
+                false
             };
-            let ratio = std::array::from_fn(|c| (g[c] / s[c].max(0.015)).min(1.0));
-            if oklab_delta_e(linear_srgb_to_oklab(ratio), linear_srgb_to_oklab(expected))
-                > t.region_delta_e
-            {
-                m.region_color_outliers += 1;
-            }
+            m.region_color_outliers += u64::from(rendered_gain || palette_outlier);
         }
         let factor = factor.copied().unwrap_or([1.0; 3]);
         let expected = baseline_luminance(s, y, factor, masks.a[i]);
