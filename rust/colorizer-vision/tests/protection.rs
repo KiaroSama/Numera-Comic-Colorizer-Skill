@@ -48,6 +48,89 @@ fn large_empty_balloon_is_uncertain_and_outer_panel_is_not() {
 }
 
 #[test]
+fn protection_ignores_only_fully_transparent_hidden_pixels() {
+    use image::{ImageBuffer, LumaA, Rgba};
+
+    macro_rules! fixture {
+        ($variant:ident, $paper:expr, $mark:expr) => {{
+            let mut image = ImageBuffer::from_pixel(64, 64, $paper);
+            for y in 30..32 {
+                for x in 30..32 {
+                    image.put_pixel(x, y, $mark);
+                }
+            }
+            DynamicImage::$variant(image)
+        }};
+    }
+    let rgba8 = |v, a| fixture!(ImageRgba8, Rgba([255; 4]), Rgba([v, v, v, a]));
+    let rgba16 = |v, a| fixture!(ImageRgba16, Rgba([65535; 4]), Rgba([v, v, v, a]));
+    let la8 = |v, a| fixture!(ImageLumaA8, LumaA([255; 2]), LumaA([v, a]));
+    let la16 = |v, a| fixture!(ImageLumaA16, LumaA([65535; 2]), LumaA([v, a]));
+    let rgba32f = |v, a| fixture!(ImageRgba32F, Rgba([1.0; 4]), Rgba([v, v, v, a]));
+    for (hidden_black, hidden_white, partial_black, opaque_black, opaque_white) in [
+        (
+            rgba8(0, 0),
+            rgba8(255, 0),
+            rgba8(0, 1),
+            rgba8(0, 255),
+            rgba8(255, 255),
+        ),
+        (
+            rgba16(0, 0),
+            rgba16(65535, 0),
+            rgba16(0, 1),
+            rgba16(0, 65535),
+            rgba16(65535, 65535),
+        ),
+        (
+            la8(0, 0),
+            la8(255, 0),
+            la8(0, 1),
+            la8(0, 255),
+            la8(255, 255),
+        ),
+        (
+            la16(0, 0),
+            la16(65535, 0),
+            la16(0, 1),
+            la16(0, 65535),
+            la16(65535, 65535),
+        ),
+        (
+            rgba32f(0.0, 0.0),
+            rgba32f(1.0, 0.0),
+            rgba32f(0.0, 0.001),
+            rgba32f(0.0, 1.0),
+            rgba32f(1.0, 1.0),
+        ),
+    ] {
+        let source = hidden_black.as_bytes().to_vec();
+        let hidden_black_detection = detect_protection(&hidden_black, 2).unwrap();
+        let hidden_white_detection = detect_protection(&hidden_white, 2).unwrap();
+        let opaque_white_detection = detect_protection(&opaque_white, 2).unwrap();
+        let partial_detection = detect_protection(&partial_black, 2).unwrap();
+        let opaque_detection = detect_protection(&opaque_black, 2).unwrap();
+        assert_eq!(hidden_black.as_bytes(), source.as_slice());
+        for d in [&hidden_black_detection, &hidden_white_detection] {
+            assert_eq!(d.shapes, opaque_white_detection.shapes);
+            assert_eq!(d.protected, opaque_white_detection.protected);
+            assert_eq!(d.uncertain, opaque_white_detection.uncertain);
+            assert_eq!(d.protected[29 * 64 + 29], 0);
+        }
+        assert!(
+            opaque_detection
+                .shapes
+                .iter()
+                .any(|s| s.kind == ProtectionKind::TextOrMark)
+        );
+        assert_eq!(opaque_detection.protected[29 * 64 + 29], 255);
+        assert_eq!(partial_detection.shapes, opaque_detection.shapes);
+        assert_eq!(partial_detection.protected, opaque_detection.protected);
+        assert_eq!(partial_detection.uncertain, opaque_detection.uncertain);
+    }
+}
+
+#[test]
 fn crop_samples_only_requested_pixels() {
     let mut image = RgbImage::from_pixel(12, 12, Rgb([0, 0, 255]));
     for y in 4..8 {

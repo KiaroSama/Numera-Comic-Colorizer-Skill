@@ -154,6 +154,15 @@ fn marks(
     }
 }
 
+fn whiten_clear_pixels<T: Default + PartialEq>(luma: &mut GrayImage, raw: &[T], channels: usize) {
+    let zero = T::default();
+    for (gray, pixel) in luma.pixels_mut().zip(raw.chunks_exact(channels)) {
+        if pixel[channels - 1] == zero {
+            gray.0[0] = 255;
+        }
+    }
+}
+
 pub fn detect_protection(img: &DynamicImage, halo: u32) -> ColorizerResult<Detection> {
     let size = [img.width(), img.height()];
     let pixels = u64::from(size[0]) * u64::from(size[1]);
@@ -162,7 +171,19 @@ pub fn detect_protection(img: &DynamicImage, halo: u32) -> ColorizerResult<Detec
             "invalid protection geometry or halo".into(),
         ));
     }
-    let luma = img.to_luma8();
+    let mut luma = img.to_luma8();
+    // Fully transparent RGB has no visible meaning. Use paper white in the
+    // detector only, preserving source pixels and every nonzero native alpha.
+    // Inspect the existing buffers directly (including 16-bit/float alpha)
+    // instead of allocating another full-page image or rounding alpha to u8.
+    match img {
+        DynamicImage::ImageLumaA8(pixels) => whiten_clear_pixels(&mut luma, pixels.as_raw(), 2),
+        DynamicImage::ImageLumaA16(pixels) => whiten_clear_pixels(&mut luma, pixels.as_raw(), 2),
+        DynamicImage::ImageRgba8(pixels) => whiten_clear_pixels(&mut luma, pixels.as_raw(), 4),
+        DynamicImage::ImageRgba16(pixels) => whiten_clear_pixels(&mut luma, pixels.as_raw(), 4),
+        DynamicImage::ImageRgba32F(pixels) => whiten_clear_pixels(&mut luma, pixels.as_raw(), 4),
+        _ => {}
+    }
     let threshold = imageproc::contrast::otsu_level(&luma).clamp(20, 235);
     let mut protected = vec![0; pixels as usize];
     let mut uncertain = vec![0; pixels as usize];
