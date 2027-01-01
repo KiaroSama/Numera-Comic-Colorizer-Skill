@@ -1,6 +1,6 @@
 use colorizer_ir::*;
 use colorizer_vision::*;
-use image::{DynamicImage, Rgb, RgbImage};
+use image::{DynamicImage, Rgb, RgbImage, Rgba, RgbaImage};
 
 #[test]
 fn spot_color_does_not_classify_as_cover() {
@@ -19,6 +19,67 @@ fn spot_color_does_not_classify_as_cover() {
     assert_eq!(evidence.colored_mask.get_pixel(12, 12).0[0], 255);
     let cover = DynamicImage::ImageRgb8(RgbImage::from_pixel(80, 60, Rgb([40, 130, 190])));
     assert_eq!(classify_page_image(&cover).0, PageClassification::Colored);
+
+    // Binary manga panels have no intermediate gray pixels to count as
+    // neutral art. Keep them editable without treating ordinary gutters,
+    // sparse ink, codec noise or invisible samples as such panels.
+    for (case, expected, neutral, visible, colored) in [
+        ("binary", PageClassification::Mixed, 2048, 4096, 2048),
+        ("gray", PageClassification::Mixed, 2048, 4096, 2048),
+        ("binary_gray", PageClassification::Mixed, 2048, 4096, 2048),
+        ("white", PageClassification::Colored, 0, 4096, 2048),
+        ("black", PageClassification::Colored, 0, 4096, 2048),
+        ("border", PageClassification::Colored, 0, 4096, 2048),
+        ("text", PageClassification::Colored, 0, 4096, 2048),
+        ("noise", PageClassification::Colored, 0, 4096, 2048),
+        ("chromatic_tile", PageClassification::Colored, 0, 4096, 2056),
+        ("transparent", PageClassification::Colored, 0, 2048, 2048),
+        ("partial", PageClassification::Colored, 0, 4096, 2048),
+        ("binary_only", PageClassification::Monochrome, 4096, 4096, 0),
+        ("color_only", PageClassification::Colored, 0, 4096, 4096),
+    ] {
+        let pixels = RgbaImage::from_fn(64, 64, |x, y| {
+            if case == "color_only" || (case != "binary_only" && x < 32) {
+                return Rgba([210, 40, 60, 255]);
+            }
+            let binary = if (x / 4 + y / 4).is_multiple_of(2) {
+                0
+            } else {
+                255
+            };
+            let gray = |v| Rgba([v, v, v, 255]);
+            match case {
+                "gray" => gray(127),
+                "binary_gray" if x >= 48 => gray(127),
+                "white" => gray(255),
+                "black" => gray(0),
+                "border" => gray(if x % 16 < 2 || y % 16 < 2 { 0 } else { 255 }),
+                "text" => gray(if x % 8 == 2 && y % 8 < 5 { 0 } else { 255 }),
+                "noise" => Rgba([binary, if binary == 0 { 1 } else { 254 }, binary, 255]),
+                "chromatic_tile" if x.is_multiple_of(16) && y.is_multiple_of(16) => {
+                    Rgba([210, 40, 60, 255])
+                }
+                "transparent" => Rgba([binary, binary, binary, 0]),
+                "partial" => Rgba([binary, binary, binary, 128]),
+                _ => gray(binary),
+            }
+        });
+        let (kind, evidence) = classify_page_image(&DynamicImage::ImageRgba8(pixels.clone()));
+        assert_eq!(kind, expected, "{case}");
+        assert_eq!(evidence.monochrome_art_pixels, neutral, "{case}");
+        assert_eq!(evidence.visible_pixels, visible, "{case}");
+        assert_eq!(evidence.colored_pixels, colored, "{case}");
+        assert_eq!(
+            evidence.color_pixel_ratio,
+            colored as f32 / visible as f32,
+            "{case}"
+        );
+        for (pixel, mask) in pixels.pixels().zip(evidence.colored_mask.pixels()) {
+            let [r, g, b, a] = pixel.0;
+            let protected = a != 0 && r.max(g).max(b) != r.min(g).min(b);
+            assert_eq!(mask.0[0], if protected { 255 } else { 0 }, "{case}");
+        }
+    }
 }
 
 #[test]
