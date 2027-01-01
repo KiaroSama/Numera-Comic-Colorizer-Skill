@@ -456,3 +456,68 @@ fn copilot_upgrades_legacy_skills_and_protects_the_command_set() {
     apply_uninstall(&plan(InstallMode::Uninstall).unwrap()).unwrap();
     assert!(commands.iter().all(|path| !f.target.join(path).exists()));
 }
+
+#[test]
+fn editorial_bundle_is_complete_and_cannot_remove_owned_skills() {
+    if !super::isolated::isolated_test(
+        "bundles::editorial_bundle_is_complete_and_cannot_remove_owned_skills",
+    ) {
+        return;
+    }
+    let f = Fixture::new();
+    let plan = |mode| {
+        plan_install(&f.source, &f.target, PluginFormat::SkillsOnly, mode, None, false)
+    };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let marker = "install/writing-skill-files.txt";
+    let asset_list = include_str!("../../../../install/writing-skill-files.txt");
+    let original = [COLOR, SHEETS].join("\n");
+    for name in [COLOR, SHEETS] {
+        write_document(&f.source, name, b"native");
+    }
+    write(&f.source, LIST, original.as_bytes());
+    apply_install(&plan(InstallMode::Install).unwrap()).unwrap();
+    let prior = fs::read(f.target.join(OWNERSHIP_MANIFEST)).unwrap();
+    for name in asset_list.lines() {
+        write(&f.source, name, &fs::read(root.join(name)).unwrap());
+    }
+    write(&f.source, marker, asset_list.as_bytes());
+    let complete = [COLOR, SHEETS, marker]
+        .into_iter()
+        .chain(asset_list.lines())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for missing in [marker, "skills/persian/FULL-GUIDE.md", "skills/ux-writing/LICENSE"] {
+        let partial = complete
+            .lines()
+            .filter(|name| *name != missing)
+            .collect::<Vec<_>>()
+            .join("\n");
+        write(&f.source, LIST, partial.as_bytes());
+        assert!(plan(InstallMode::Update).is_err(), "{missing}");
+        assert_eq!(fs::read(f.target.join(OWNERSHIP_MANIFEST)).unwrap(), prior);
+    }
+    write(&f.source, LIST, complete.as_bytes());
+    let guide = "skills/persian/FULL-GUIDE.md";
+    fs::remove_file(f.source.join(guide)).unwrap();
+    assert!(plan(InstallMode::Update).is_err());
+    assert_eq!(fs::read(f.target.join(OWNERSHIP_MANIFEST)).unwrap(), prior);
+    write(&f.source, guide, &fs::read(root.join(guide)).unwrap());
+    apply_update(&plan(InstallMode::Update).unwrap()).unwrap();
+    for name in asset_list.lines() {
+        assert_eq!(
+            fs::read(f.target.join(name)).unwrap(),
+            fs::read(root.join(name)).unwrap()
+        );
+    }
+    let installed = fs::read(f.target.join(OWNERSHIP_MANIFEST)).unwrap();
+    // The new signed-source descriptor must not be accepted as a historical
+    // source when the editorial marker and every editorial asset disappear.
+    write(&f.source, "plugin.json", &fs::read(root.join("plugin.json")).unwrap());
+    write(&f.source, LIST, original.as_bytes());
+    for name in asset_list.lines().chain(std::iter::once(marker)) {
+        fs::remove_file(f.source.join(name)).unwrap();
+    }
+    assert!(plan(InstallMode::Update).is_err());
+    assert_eq!(fs::read(f.target.join(OWNERSHIP_MANIFEST)).unwrap(), installed);
+}

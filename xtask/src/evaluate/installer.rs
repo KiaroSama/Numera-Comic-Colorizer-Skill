@@ -31,7 +31,7 @@ pub(super) fn verify_in_isolation(root: &Path) -> Result<String> {
     }
     temp.close()?;
     Ok(
-        "Installed both skills through every host layout in Unicode paths and verified unrelated plugin bytes."
+        "Installed all skills through every host layout in Unicode paths and verified unrelated plugin bytes."
             .into(),
     )
 }

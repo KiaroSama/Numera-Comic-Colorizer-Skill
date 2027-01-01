@@ -1,4 +1,4 @@
-"""Expose Numera's two local skills to Hermes Agent."""
+"""Expose Numera's local colorization and editorial skills to Hermes Agent."""
 
 from pathlib import Path
 from typing import Protocol
@@ -23,10 +23,13 @@ def _entry(root: Path, name: str) -> tuple[str, Path, str]:
 
 
 def register(ctx: Registry) -> None:
-    """Validate the pair before registering either skill."""
+    """Validate the whole bundle before registering any skill."""
     folder = Path(__file__).resolve().parent
     root = folder.parent if folder.name == ".hermes-plugin" else folder
-    names = ("numera-comic-colorizer", "numera-comic-colorizer-character-sheets")
+    names = (
+        "numera-comic-colorizer", "numera-comic-colorizer-character-sheets",
+        "persian", "persian-writing", "avoid-ai-writing", "ux-writing",
+    )
     entries = [_entry(root, name) for name in names]
     for name, path, description in entries:
         ctx.register_skill(name, path, description=description)

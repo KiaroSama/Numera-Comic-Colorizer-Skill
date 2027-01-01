@@ -36,9 +36,13 @@ const HOST_GUIDES: [&str; 4] = [
 ];
 pub(crate) const INVENTORY: &str = "install/skill-files.txt";
 pub(crate) const LICENSE: &str = "GPL-3.0-or-later";
-pub(crate) const SKILL_FILES: [&str; 2] = [
+pub(crate) const SKILL_FILES: [&str; 6] = [
     "skills/numera-comic-colorizer/SKILL.md",
     "skills/numera-comic-colorizer-character-sheets/SKILL.md",
+    "skills/persian/SKILL.md",
+    "skills/persian-writing/SKILL.md",
+    "skills/avoid-ai-writing/SKILL.md",
+    "skills/ux-writing/SKILL.md",
 ];
 const SCHEMAS: [&str; 13] = [
     "project",
@@ -89,6 +93,7 @@ pub(crate) fn inventory(root: &Path) -> Result<Vec<String>> {
             MUSE_MARKET,
             OPEN_CODE_CONFIG,
             "install/PLUGIN.md",
+            "install/writing-skill-files.txt",
             ".hermes-plugin/__init__.py",
             ".opencode/v1.js",
             "index.js",
@@ -108,6 +113,19 @@ pub(crate) fn inventory(root: &Path) -> Result<Vec<String>> {
     }
     if let Some(path) = SKILL_FILES.iter().find(|&&path| !expected.contains(path)) {
         return Err(format!("missing required skill: {path}").into());
+    }
+    let editorial: Vec<_> = expected
+        .iter()
+        .filter(|path| {
+            SKILL_FILES[2..]
+                .iter()
+                .any(|skill| path.starts_with(skill.trim_end_matches("SKILL.md")))
+        })
+        .map(String::as_str)
+        .collect();
+    let writing = fs::read_to_string(local(root, "install/writing-skill-files.txt")?)?;
+    if writing.lines().collect::<Vec<_>>() != editorial {
+        return Err("editorial skill inventory does not match the local reference closure".into());
     }
     if entries.iter().cloned().collect::<BTreeSet<_>>() != expected {
         return Err("inventory does not match manifests, commands, and skills".into());
@@ -182,7 +200,8 @@ pub(crate) fn plugins(root: &Path) -> Result<()> {
         .as_str()
         .ok_or("missing workspace version")?;
     let release = format!("  version: \"{version}\"");
-    for skill in SKILL_FILES {
+    // The native pair shares the executable release; vendored skills retain their source versions.
+    for skill in SKILL_FILES.into_iter().take(2) {
         let source = fs::read_to_string(local(root, skill)?)?;
         let mut header = source.lines();
         if header.next() != Some("---")
@@ -207,7 +226,7 @@ pub(crate) fn plugins(root: &Path) -> Result<()> {
         {
             return Err(format!("plugin identity, version, or license mismatch: {file}").into());
         }
-        let finds_both_skills = match file {
+        let finds_all_skills = match file {
             "plugin.json" => doc["extensions"]["com.openai"]["skills"] == "./skills/",
             ".claude-plugin/plugin.json" => {
                 let expected =
@@ -249,7 +268,7 @@ pub(crate) fn plugins(root: &Path) -> Result<()> {
             }
             _ => false,
         };
-        if !finds_both_skills {
+        if !finds_all_skills {
             return Err(format!("plugin skill discovery mismatch: {file}").into());
         }
         if let Some(paths) = doc.get("commands") {
@@ -309,7 +328,7 @@ pub(crate) fn plugins(root: &Path) -> Result<()> {
             .iter()
             .all(|p| text.contains(p.split('/').nth(1).unwrap()))
         {
-            return Err(format!("host instructions must identify both skills: {guide}").into());
+            return Err(format!("host instructions must identify all skills: {guide}").into());
         }
     }
     for name in inventory(root)? {

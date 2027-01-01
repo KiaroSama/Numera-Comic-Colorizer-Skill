@@ -1,4 +1,4 @@
-# Install both skills
+# Install the native and editorial skills
 
 Use one installation method per host. The main skill runs the chapter workflow. The character-sheets skill prepares references for approval. Both use the same [signed CLI](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/releases/latest). Verify the archive, extract it and make its `bin` directory available to your host. The plugin never downloads a runtime or submits artwork on startup. For an offline version check, compare `metadata.version` in both `SKILL.md` files with `numera-comic-colorizer --version`. All three should match.
 
@@ -8,9 +8,9 @@ Use one installation method per host. The main skill runs the chapter workflow. 
 | --- | --- |
 | `windows-x64`, `windows-arm64`, `linux-x64`, `linux-arm64` | Run the CLI from `bin/`. The same package contains the full plugin source. |
 | `plugin-portable` | Use the directory with `plugin.json` for native import or as `--source` with the matching platform CLI. Keep hidden directories when copying the package. |
-| `plugin-antigravity` | Run `agy plugin install .` at its root. This archive contains the dedicated manifest, both skills, their guides, the license, a readme and provenance. It has no other loaders. |
+| `plugin-antigravity` | Run `agy plugin install .` at its root. This archive contains the dedicated manifest, all six skills, their guides, the license, a readme and provenance. It has no other loaders. |
 
-The CLI never picks a user profile for you. To put just the two skills in a specific project, skip to [standalone skills](#clients-that-read-skillmd). To avoid duplicate discovery, use a single route for each workspace. Different hosts may share the same directory.
+The CLI never picks a user profile for you. To put just the six skills in a specific project, skip to [standalone skills](#clients-that-read-skillmd). To avoid duplicate discovery, use a single route for each workspace. Different hosts may share the same directory.
 
 ## GitHub Copilot CLI
 
@@ -20,7 +20,7 @@ copilot plugin install numera-comic-colorizer@numera-comic-colorizer-skill
 copilot plugin list
 ```
 
-The repository includes a Copilot manifest and a compatible marketplace index. For a direct install, `--format copilot` places the Copilot manifest at the installed root as `plugin.json`. Check that directory with `copilot --plugin-dir /absolute/path/to/numera-copilot plugin list`. Look for the enabled plugin and two installed skills. For a local copy, point `copilot plugin marketplace add` at the extracted archive directory. VS Code users can also use the skills directory below.
+The repository includes a Copilot manifest and a compatible marketplace index. For a direct install, `--format copilot` places the Copilot manifest at the installed root as `plugin.json`. Check that directory with `copilot --plugin-dir /absolute/path/to/numera-copilot plugin list`. Look for the enabled plugin and six installed skills. For a local copy, point `copilot plugin marketplace add` at the extracted archive directory. VS Code users can also use the skills directory below.
 
 Find `colorize.md`, `qa.md`, `references.md`, `repair.md`, and `resume.md` under `com.github.copilot/commands/` in both the portable archives and the installed Copilot layout. In a Copilot session, ask it to read the prompt file and supply the paths or options requested there.
 
@@ -34,7 +34,7 @@ target="$HOME/.hermes/plugins/numera-comic-colorizer"
 hermes plugins enable numera-comic-colorizer
 ```
 
-Restart the session. The installer puts `plugin.yaml` and `__init__.py` next to `skills/`. The entry point checks both skill files before registering either one. It runs no session hooks. To use the portable Agent Plugins adapter instead, follow the [repository install](../README.md#install). Disable the plugin before removing the installation.
+Restart the session. The installer puts `plugin.yaml` and `__init__.py` next to `skills/`. The entry point checks all six skill files before registering any one. It runs no session hooks. To use the portable Agent Plugins adapter instead, follow the [repository install](../README.md#install). Disable the plugin before removing the installation.
 
 ## Codex
 
@@ -47,7 +47,7 @@ codex plugin add numera-comic-colorizer@numera-comic-colorizer-skill
 codex plugin list --marketplace numera-comic-colorizer-skill --json
 ```
 
-Check that the plugin is installed and enabled. Start a new session and look for both skills. The portable `--format codex` target is a plugin directory for an existing catalog, so use the extracted archive or repository root for `marketplace add`. For an offline installation, use the [skills directory](#clients-that-read-skillmd) instead.
+Check that the plugin is installed and enabled. Start a new session and look for all six skills. The portable `--format codex` target is a plugin directory for an existing catalog, so use the extracted archive or repository root for `marketplace add`. For an offline installation, use the [skills directory](#clients-that-read-skillmd) instead.
 
 ## Native loaders
 
@@ -72,7 +72,7 @@ Run the commands from the extracted archive or a clean checkout when a command u
 
 ### Cline, Mistral Vibe and Nanobot
 
-Choose **one** of these commands for your host. Run it from the extracted platform package. Each installs the same `plugin.json` and both skills. Add `--preview --json` first to inspect the file list. To upgrade later, replace `install` with `update` and keep the target path.
+Choose **one** of these commands for your host. Run it from the extracted platform package. Each installs the same `plugin.json` and all six skills. Add `--preview --json` first to inspect the file list. To upgrade later, replace `install` with `update` and keep the target path.
 
 ```sh
 cli=./bin/numera-comic-colorizer
@@ -120,7 +120,7 @@ For V2 (2.0.4 or later), use the directory containing `index.js`.
 }
 ```
 
-V1 adds the skills folder once and preserves existing search paths. V2 registers the two skill records with their descriptions, paths and content. Neither adapter adds instructions to unrelated sessions.
+V1 adds the skills folder once and preserves existing search paths. V2 registers the six skill records with their descriptions, paths and content. Neither adapter adds instructions to unrelated sessions.
 
 ## Portable installer
 
@@ -136,7 +136,7 @@ target="$HOME/.local/share/numera-copilot"
 # ./bin/numera-comic-colorizer uninstall --target "$target"
 ```
 
-Use a separate target outside the source for each plugin. For current bundles, the CLI checks both skills, required entry points and linked documents before it replaces any files. An older versionless Claude layout can be compatible with the historical single loader. Its install receipt alone does not establish that both skills are available. In Claude, verify the loaded `numera-comic-colorizer` and `numera-comic-colorizer-character-sheets` entries and upgrade using the current signed bundle and the same target if either is missing.
+Use a separate target outside the source for each plugin. For current bundles, the CLI checks the native skills and any editorial bundle, required entry points and linked documents before it replaces any files. An older versionless Claude layout can be compatible with the historical single loader. Its install receipt alone does not establish that both skills are available. In Claude, verify the loaded `numera-comic-colorizer` and `numera-comic-colorizer-character-sheets` entries and upgrade using the current signed bundle and the same target if either is missing.
 
 | `--format` | Installed layout |
 | --- | --- |
@@ -150,7 +150,7 @@ Use a separate target outside the source for each plugin. For current bundles, t
 | `gemini`, `qwen` | Extension manifest and skills. `qwen-code` selects `qwen`. |
 | `pi`, `opencode` | Package and entry point. OpenCode also gets the V1 adapter. |
 | `opencode-config` | V2 workspace settings and skills |
-| `skills-only` | Both skill folders under `<target>/skills/` |
+| `skills-only` | All six skill folders under `<target>/skills/` |
 
 Use `portable-binary` only with a platform source and its own target. It installs the CLI under `bin/`.
 On Unix, the source must have the owner execute bit set. A byte-identical installed binary must also be owner-executable; restore that permission before updating. The installer never changes permissions on an existing file to repair its mode.
@@ -172,7 +172,7 @@ Older installers moved staged files into place. A legacy update can restore a ma
 
 ### Clients that read SKILL.md
 
-Use `--project` and `--client` together, or give the exact discovery directory with `--skills-dir`. These commands copy the two skill folders and their references directly into that directory. They omit commands and loaders. Keep using the same destination for updates and removal. If you previously used `--format skills-only`, keep using its original `--target` so the ownership record stays in the right place.
+Use `--project` and `--client` together, or give the exact discovery directory with `--skills-dir`. These commands copy the six skill folders and their references directly into that directory. They omit commands and loaders. Keep using the same destination for updates and removal. If you previously used `--format skills-only`, keep using its original `--target` so the ownership record stays in the right place.
 
 ```sh
 cli=./bin/numera-comic-colorizer
@@ -214,3 +214,7 @@ For clients with a user-selected directory, check the active profile first. Thes
 ```
 
 Reload the host. Check that it lists `numera-comic-colorizer` and `numera-comic-colorizer-character-sheets`. Run `numera-comic-colorizer doctor --json` in the same environment to check the CLI and device. Skill discovery alone cannot verify a live image tool or a physical GPU.
+
+## Bundled writing guides
+
+The four bundled writing skills are `persian`, `persian-writing`, `avoid-ai-writing` and `ux-writing`. Load every one and its complete local guide at each authorized editorial translation or review handoff; color-only work keeps existing lettering unchanged. Their licenses/notices and upstream versions are separate from the two native colorization skills' CLI version. The published older two-skill packages and their installation receipts remain usable for color-only work; the new complete bundle is required for writing handoffs.

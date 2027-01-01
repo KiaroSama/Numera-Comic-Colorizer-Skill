@@ -22,14 +22,15 @@ check() {
           (.names | split(",") | map(gsub("^\\s+|\\s+$"; ""))) as $skills |
           ($skills | length) == $count and ($skills | unique | length) == $count and
           ($skills | index($name)) != null and
-          ($skills | index("numera-comic-colorizer-character-sheets")) != null))
+          ($skills | index("numera-comic-colorizer-character-sheets")) != null and
+          (["persian", "persian-writing", "avoid-ai-writing", "ux-writing"] | all(. as $required | ($skills | index($required)) != null))))
     ' <<< "$details" >/dev/null
 }
 
 if [[ ${1:-} == --self-test ]]; then
     version=1.5.1
     installed='[{"id":"numera-comic-colorizer@numera-comic-colorizer-skill","enabled":true,"version":"1.5.1"}]'
-    details=$'Numera Comic Colorizer (numera-comic-colorizer) 1.5.1\n  Source: numera-comic-colorizer@numera-comic-colorizer-skill\n  Skills (7)  colorize, numera-comic-colorizer, numera-comic-colorizer-character-sheets, qa, references, repair, resume'
+    details=$'Numera Comic Colorizer (numera-comic-colorizer) 1.5.1\n  Source: numera-comic-colorizer@numera-comic-colorizer-skill\n  Skills (11)  colorize, numera-comic-colorizer, numera-comic-colorizer-character-sheets, persian, persian-writing, avoid-ai-writing, ux-writing, qa, references, repair, resume'
     check "$installed" "$details" "$version"
     reject() {
         if check "$1" "$2" "$version"; then
@@ -37,7 +38,9 @@ if [[ ${1:-} == --self-test ]]; then
             exit 1
         fi
     }
-    reject "$installed" "${details/Skills (7)  colorize, numera-comic-colorizer, numera-comic-colorizer-character-sheets, qa, references, repair, resume/Skills (1)  numera-comic-colorizer-character-sheets}"
+    reject "$installed" "${details/Skills (11)  colorize, numera-comic-colorizer, numera-comic-colorizer-character-sheets, persian, persian-writing, avoid-ai-writing, ux-writing, qa, references, repair, resume/Skills (1)  numera-comic-colorizer-character-sheets}"
+    reject "$installed" "${details/Skills (11)/Skills (10)}"
+    reject "$installed" "${details/persian-writing/unauthorized-placeholder}"
     reject "$(jq -c '.[0].enabled = false | . + [{"id":"another","enabled":true}]' <<< "$installed")" "$details"
     reject "$(jq -c '. + .' <<< "$installed")" "$details"
     reject "$installed" "${details/qa, references/qa, qa}"
