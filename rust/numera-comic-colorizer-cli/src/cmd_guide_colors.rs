@@ -303,6 +303,30 @@ fn rgb_distance(left: [u8; 3], right: [u8; 3]) -> u32 {
         .sum()
 }
 
+/// Do not assign uncertain pixels to a different material based on sample order.
+fn unique_nearest(
+    candidates: impl IntoIterator<Item = (u32, usize)>,
+) -> ColorizerResult<Option<usize>> {
+    let mut best: Option<(u32, usize)> = None;
+    let mut tied = false;
+    for (distance, number) in candidates {
+        match best {
+            Some((d, _)) if distance == d => tied = true,
+            Some((d, _)) if distance > d => (),
+            _ => {
+                best = Some((distance, number));
+                tied = false;
+            }
+        }
+    }
+    if tied {
+        return Err(invalid(
+            "ambiguous guide color: equally close samples; narrow reviewed distance limits or revise samples",
+        ));
+    }
+    Ok(best.map(|(_, number)| number))
+}
+
 fn label_regions(
     input: &Manifest,
     guide: &Guide,
@@ -354,16 +378,12 @@ fn label_regions(
         let Some(color) = guide.material(masks, index) else {
             continue;
         };
-        let closest = samples
-            .iter()
-            .copied()
-            .filter_map(|number| {
-                let distance = rgb_distance(color, selections[number].matching_srgb);
-                (distance <= u32::from(input.samples[number].max_rgb_distance).pow(2))
-                    .then_some((distance, number))
-            })
-            .min();
-        if let Some((_, number)) = closest {
+        let closest = unique_nearest(samples.iter().copied().filter_map(|number| {
+            let distance = rgb_distance(color, selections[number].matching_srgb);
+            (distance <= u32::from(input.samples[number].max_rgb_distance).pow(2))
+                .then_some((distance, number))
+        }))?;
+        if let Some(number) = closest {
             let selection = &mut selections[number];
             masks.r[index] = selection.label;
             selection.pixel_count += 1;
@@ -533,4 +553,28 @@ pub(crate) fn run(
             json!({"masks":next,"regions":evidence,"receipt_relpath":receipt_path,"receipt":receipt}),
         )
     })
+}
+
+#[cfg(test)]
+mod guide_color_ties {
+    use super::*;
+
+    #[test]
+    fn rejects_equal_nearest_eligible_samples() {
+        assert!(unique_nearest([(100, 0), (100, 1)]).is_err());
+        assert!(unique_nearest([(100, 1), (100, 0)]).is_err());
+    }
+
+    #[test]
+    fn accepts_unique_minimum_even_after_farther_tie() {
+        assert_eq!(
+            unique_nearest([(100, 0), (100, 1), (25, 2)]).unwrap(),
+            Some(2)
+        );
+        assert_eq!(
+            unique_nearest([(25, 2), (100, 0), (100, 1)]).unwrap(),
+            Some(2)
+        );
+        assert_eq!(unique_nearest([]).unwrap(), None);
+    }
 }
