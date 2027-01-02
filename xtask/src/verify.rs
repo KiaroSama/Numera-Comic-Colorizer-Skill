@@ -194,7 +194,7 @@ fn cursor_keeps_catalog_versions_out_of_plugin_entries() {
     assert!(!catalog_version_matches(CURSOR_MARKET, &catalog, version));
 }
 
-fn read_manifest(path: &Path) -> Result<Value> {
+pub(crate) fn read_manifest(path: &Path) -> Result<Value> {
     if path.extension().is_some_and(|ext| ext == "yaml") {
         let text = fs::read_to_string(path)?;
         let mut map = serde_json::Map::new();

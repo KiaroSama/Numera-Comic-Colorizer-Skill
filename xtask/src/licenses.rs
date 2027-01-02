@@ -1,5 +1,5 @@
 use crate::{
-    Result, emit, read_json,
+    Result, emit,
     verify::{LICENSE, MANIFESTS},
 };
 use serde::{Deserialize, Serialize};
@@ -252,7 +252,7 @@ fn license_details(root: &Path) -> Result<LicenseDetails> {
     }
     crates.sort();
     for path in MANIFESTS {
-        let doc: Value = read_json(&root.join(path))?;
+        let doc: Value = crate::verify::read_manifest(&root.join(path))?;
         if doc["license"] != LICENSE {
             return Err(format!("plugin license mismatch: {path}").into());
         }
@@ -324,6 +324,7 @@ fn combined_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::read_json;
 
     #[test]
     fn reg_ban_lists_rejects_omissions_extras_and_duplicates() {
