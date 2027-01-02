@@ -226,6 +226,8 @@ fn white_colors_while_ink_and_gray_edges_never_lighten() {
         assert_eq!(output.pixel_bytes(i), source.pixel_bytes(i));
     }
     assert!(output.pixel_bytes(2)[..3].iter().all(|&v| v <= 110));
+
+    transparent_ink::check_composition();
 }
 
 #[test]
@@ -776,3 +778,6 @@ fn a_moderately_darker_host_sample_cannot_consume_a_one_pixel_highlight() {
     .unwrap();
     assert_eq!(output.bytes(), baseline.image.bytes());
 }
+
+#[path = "support/transparent_ink.rs"]
+mod transparent_ink;

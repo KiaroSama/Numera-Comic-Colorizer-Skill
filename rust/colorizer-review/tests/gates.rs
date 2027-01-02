@@ -37,6 +37,8 @@ fn mirrored_ink_uses_permitted_colored_contrast() {
         failures.push(finding);
     }
     assert_eq!(failures[0], failures[1]);
+
+    protected_review::check_transparent_ink();
 }
 
 #[test]
