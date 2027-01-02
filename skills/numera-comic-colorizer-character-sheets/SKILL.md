@@ -3,7 +3,7 @@ name: numera-comic-colorizer-character-sheets
 description: Use when a comic chapter needs six-view character sheets, colors for a specific era or costume, matching to supplied character images, or human approval of cast references before coloring.
 license: GPL-3.0-or-later
 metadata:
-  version: "1.6.1"
+  version: "1.7.0"
 compatibility: Requires the portable numera-comic-colorizer binary on Windows or Linux (x64 or arm64). An artist, supplied artwork, or a host image tool can provide the views.
 ---
 
@@ -14,6 +14,8 @@ Prepare one physical color PNG for each appearance in the chapter. Show the comp
 Use the approved character and state IDs for a named region even when someone entered its color by hand. Check its swatch and RGB against the locked palette. Leave an anonymous direct color unassigned. The host marker `manual-rgb` cannot establish a character, a sheet or a reference crop.
 
 After approval, return the registered sheet IDs and the accepted packet digest to [the chapter skill](../numera-comic-colorizer/SKILL.md). If the host adds a plugin prefix, use its registered name for `numera-comic-colorizer`. Compare `metadata.version` in both loaded `SKILL.md` files with `numera-comic-colorizer --version`. If the host still shows an older copy after an update, start a new session and check again. Hand off the chapter once all three versions match and the approved packet still covers the selected pages.
+
+For any explicitly authorized translation, localization, review report, or user-facing cast notes, load all four native bundled writing skills (`persian`, `persian-writing`, `avoid-ai-writing`, and `ux-writing`) from this repository with zero external dependency. See [editorial handoff](../numera-comic-colorizer/references/editorial-handoff.md).
 
 ## Identify the cast and sources
 

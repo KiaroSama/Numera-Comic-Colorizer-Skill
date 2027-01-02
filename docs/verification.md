@@ -1,5 +1,14 @@
 # Verification
 
+## Release 1.7.0
+
+Version 1.7.0 pins Rust `1.101.0`, updates `rars` to `0.13.7` (replacing Windows `chrono` with `time ^0.3.55` and closing `RUSTSEC-2026-0543`), bundles four native editorial writing skills (`persian`, `persian-writing`, `avoid-ai-writing`, and `ux-writing`) alongside the two colorizer workflow skills, merges PRs `#51` through `#66`, and adds pure-Rust and GPU tile-reuse optimizations documented in [performance](performance.md).
+
+1. `cargo tree -i chrono` confirmed zero `chrono` entries in the workspace dependency graph, `cargo deny --locked check` passed (`advisories ok, bans ok, licenses ok, sources ok`), and `colorizer-io --test cbr_rar` passed all 5 RAR4, RAR5, encrypted, and multi-volume fixtures.
+2. `check-host-plugins.sh` and `claude plugin validate .` verified all 6 bundled skills across all 18 host layouts, with `.hermes-plugin/plugin.yaml` formatted as standard YAML.
+3. Targeted tests across `colorcore-rs` (`--lib`, `compose_budget`, `preservation`, `rendered_gain`, `edge_polarity`), `colorizer-gpu` (`--lib`), `colorizer-vision` (`--lib`, `protection`, `flatting`), and `colorizer-review` (`gates`) all passed with bit-exact parity (`2.28–2.37×` faster 6-stage synthetic 1024×1536 pipeline, zero protected pixel diffs).
+4. `rust/colorizer-install/src/inventory.rs` retains the legacy `1.6.1` detection literals intentionally so older installs upgrade cleanly to the 6-skill layout.
+
 ## Patch 1.6.1
 
 1. Validate a project record with a zero render revision. The public schema and Rust validator must reject it. A page with no render may still record an original review at revision zero.
@@ -14,7 +23,7 @@ The lockfile updates pic-scale to 0.7.18 and rustix to 1.1.7. CI checks the pinn
 
 ## Checking a RAR update
 
-Keep `rars` at 0.13.1 until an upstream change removes the Windows dependency on `chrono` tracked in [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html). Releases through 0.13.5 still require it on Windows with defaults disabled.
+`rars 0.13.7` resolved [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html) by replacing the Windows `chrono` dependency with `time ^0.3.55`. Releases `0.13.2` through `0.13.5` remain excluded in `.github/dependabot.yml`. For any future `rars` update:
 
 1. Link the upstream change and inspect the candidate manifest and resolved lockfile. An unknown target graph keeps the pin in place.
 2. Check `cargo tree --locked --target TARGET --edges normal,build` for x86_64-pc-windows-msvc, aarch64-pc-windows-msvc, x86_64-unknown-linux-gnu and aarch64-unknown-linux-gnu. Reject a candidate that restores the Windows chain on either architecture.
@@ -122,7 +131,7 @@ Installer validation reads CommonMark link events using [pulldown-cmark](https:/
 
 The CI summary links every case to the run's complete JSON report. The gate rejects 14 inconsistent reports, including a flipped GPU claim with matching counts and a CPU fallback at just one depth. A live exchange and workstation certification each require separate evidence.
 
-The four native jobs run the metadata suite again through each extracted executable. Check the ZIP's Markdown links, then confirm that the official Claude CLI validates the plugin and marketplace, installs the pair in an isolated profile, lists the installed plugin, discovers both skills and uninstalls the plugin. After publication, the read-only release job repeats the installation from the signed `plugin-portable` download. It compares both Claude manifests with the tagged source first.
+The four native jobs run the metadata suite again through each extracted executable. Check the ZIP's Markdown links, then confirm that the official Claude CLI validates the plugin and marketplace, installs the bundle in an isolated profile, lists the installed plugin, discovers all six bundled skills and uninstalls the plugin. After publication, the read-only release job repeats the installation from the signed `plugin-portable` download. It compares both Claude manifests with the tagged source first.
 
 After publication, a fresh runner with read-only access downloads all 24 assets and verifies the signed checksums, publisher files and six ZIP signatures against the tagged source. Each ZIP must pass its integrity check and match both its embedded source revision and GitHub workflow attestation. The public provenance record must identify the same version, source commit, CI run and release run.
 
@@ -228,7 +237,7 @@ The integrated Linux audit run passed 180 tests with zero failures and the same 
 
 The primary CI matrix runs the tests without changed-path filters on Linux x64/arm64 and Windows x64/arm64. For the latest PR head, verify formatting, Clippy and Rustdoc with warnings denied, `xtask verify`, dependency and license reports, offline acceptance, test packaging, and the security and dependency workflows.
 
-The A35 probe installs both skills in a fresh target for each of the 18 formats. The developer evaluator runs the installer in-process with a private lock directory allocated alongside each fresh target. CI runs the staged evaluator with a regular file as the caller’s state path, then checks that the file still holds its original contents. Native target tests check that a writable profile stays empty. CI also checks every case ID and status against the summary counts.
+The A35 probe installs all six bundled skills in a fresh target for each of the 18 formats. The developer evaluator runs the installer in-process with a private lock directory allocated alongside each fresh target. CI runs the staged evaluator with a regular file as the caller’s state path, then checks that the file still holds its original contents. Native target tests check that a writable profile stays empty. CI also checks every case ID and status against the summary counts.
 
 The audit Linux runner's `doctor --json` reported CPU fallback because no hardware DX12/Vulkan GPU was available. Offline acceptance had 37 passing cases, one `pending_hardware` case (`A27`), and one `pending_live_host` case (`A22`). Hosted CPU CI and synthetic host fixtures do not verify physical GPU execution or a live host route. The Windows, GPU, and live-host results below are historical; the procedures in the next two sections do not record new runs.
 

@@ -83,7 +83,7 @@ cli=./bin/numera-comic-colorizer
 
 - **Cline** discovers the directory on hosts with Agent Plugins support. Start a new session. The separate `cline plugin install` command expects a JavaScript entry point. For a project that reads only skills, use `--client cline --project .` from the project with `--source` set to the extracted package.
 - **Mistral Vibe** lists each skill under the `numera-comic-colorizer:` namespace. The suggested prompt asks to see the cast sheets. You decide when to send it.
-- **Nanobot** reads the `plugins` folder of its active workspace. Adjust the example if you use a custom workspace. Review and enable the local package in the web interface. Check the two skills again after updating. A change to the package can require fresh approval.
+- **Nanobot** reads the `plugins` folder of its active workspace. Adjust the example if you use a custom workspace. Review and enable the local package in the web interface. Check all six bundled skills again after updating. A change to the package can require fresh approval.
 
 If your client lacks plugin discovery, use its [standalone skills directory](#clients-that-read-skillmd).
 
@@ -98,7 +98,7 @@ muse plugins marketplace add numera-comic-colorizer-skill "$target"
 muse plugins install numera-comic-colorizer@numera-comic-colorizer-skill
 ```
 
-For either route, inspect the plugin with `muse plugins inspect numera-comic-colorizer --json`. After reviewing its two skills, run `muse plugins approve numera-comic-colorizer` and inspect again. Both skills should appear under `effective_capabilities` in the JSON output. For a marketplace upgrade, run the installer with `update` and the same target. Then run `muse plugins marketplace update numera-comic-colorizer-skill` and `muse plugins update numera-comic-colorizer`. If another plugin owns the destination catalog, choose a fresh directory.
+For either route, inspect the plugin with `muse plugins inspect numera-comic-colorizer --json`. After reviewing its six bundled skills, run `muse plugins approve numera-comic-colorizer` and inspect again. All six skills should appear under `effective_capabilities` in the JSON output. For a marketplace upgrade, run the installer with `update` and the same target. Then run `muse plugins marketplace update numera-comic-colorizer-skill` and `muse plugins update numera-comic-colorizer`. If another plugin owns the destination catalog, choose a fresh directory.
 
 ### OpenCode
 
@@ -136,7 +136,7 @@ target="$HOME/.local/share/numera-copilot"
 # ./bin/numera-comic-colorizer uninstall --target "$target"
 ```
 
-Use a separate target outside the source for each plugin. For current bundles, the CLI checks the native skills and any editorial bundle, required entry points and linked documents before it replaces any files. An older versionless Claude layout can be compatible with the historical single loader. Its install receipt alone does not establish that both skills are available. In Claude, verify the loaded `numera-comic-colorizer` and `numera-comic-colorizer-character-sheets` entries and upgrade using the current signed bundle and the same target if either is missing.
+Use a separate target outside the source for each plugin. For current bundles, the CLI checks the native skills and any editorial bundle, required entry points and linked documents before it replaces any files. An older versionless Claude layout can be compatible with the historical single loader. Its install receipt alone does not establish that all six bundled skills are available. In Claude, verify the loaded `numera-comic-colorizer`, `numera-comic-colorizer-character-sheets`, `persian`, `persian-writing`, `avoid-ai-writing`, and `ux-writing` entries and upgrade using the current signed bundle and the same target if any is missing.
 
 | `--format` | Installed layout |
 | --- | --- |

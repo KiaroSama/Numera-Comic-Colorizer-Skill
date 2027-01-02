@@ -15,7 +15,7 @@ Numera Comic Colorizer Skill (`numera-comic-colorizer` / `numera-comic-colorizer
 | --- | --- | --- |
 | R01 | Keep Python, Node.js, OpenCV, local diffusion and C codecs out of the Rust CLI and installer. Hermes and OpenCode load their own registration modules | Workspace root, `xtask` |
 | R02 | Selective Revayat Rust module reuse with recorded provenance and retained attribution | `docs/upstream-provenance.md`, `LICENSE` |
-| R03 | Eighteen installation formats share the two skills, with separate project and direct directory options | Thirteen manifests, four marketplace indexes, `install/skill-files.txt` and the [host guide](plugin-installation.md) |
+| R03 | Eighteen installation formats share the six bundled skills (two colorizer workflows plus four native editorial writing guides), with separate project and direct directory options | Thirteen manifests, four marketplace indexes, `install/skill-files.txt` and the [host guide](plugin-installation.md) |
 | R04 | Six-stage, seven-role logical workflow (1, 2, 3, 4, 5a, 5b, 6) and default worker policy | `skills/numera-comic-colorizer/references/`, `colorizer-ir` |
 | R05 | Detect and prioritize user locks and local colored pages or covers before external search | `colorizer-io`, `colorizer-vision`, `colorizer-ir` |
 | R06 | Bounded external anime and web reference ingestion with source provenance and conflict tracking | `colorizer-ir`, `references/reference-research.md` |
