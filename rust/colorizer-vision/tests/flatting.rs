@@ -168,4 +168,54 @@ fn hints_avoid_ink_and_abstain_on_dark_flats_at_native_depth() {
     assert_eq!(points.len(), 1);
     assert_eq!(points[&1].xy, [1, 1]);
     assert_eq!(points[&1].active_pixels, 24);
+
+    // Manual mask revisions can retain positive coverage at invisible source samples.
+    let masks = editable(5, 5);
+    let spacing = NonZeroU32::new(1).unwrap();
+    for (depth, alpha_values) in [
+        (BitDepth::Rgba8, &[0u16, 1, 255][..]),
+        (BitDepth::Rgba16, &[0u16, 1, 256, u16::MAX][..]),
+    ] {
+        for &center_alpha in alpha_values {
+            let mut pixels = Vec::new();
+            for i in 0..25 {
+                let alpha = if i == 12 { center_alpha } else { u16::MAX };
+                match depth {
+                    BitDepth::Rgba8 => pixels.extend([255, 255, 255, alpha.min(255) as u8]),
+                    BitDepth::Rgba16 => pixels.extend(
+                        [u16::MAX, u16::MAX, u16::MAX, alpha]
+                            .into_iter()
+                            .flat_map(u16::to_le_bytes),
+                    ),
+                }
+            }
+            let page = CanonicalImage::new(5, 5, depth, pixels).unwrap();
+            let points = interior_points(&page, &masks).unwrap();
+            let spaced = spaced_interior_points(&page, &masks, spacing).unwrap();
+            let point = points[&7];
+            let region = &spaced[&7];
+            assert_eq!(region.primary, point);
+            if center_alpha == 0 {
+                assert_eq!(point.xy, [1, 1]);
+                assert_eq!(point.clearance, 2);
+                assert_eq!(point.active_pixels, 24);
+                assert!(region.additional.iter().all(|p| p.xy != [2, 2]));
+            } else {
+                assert_eq!(point.xy, [2, 2]);
+                assert_eq!(point.clearance, 3);
+                assert_eq!(point.active_pixels, 25);
+            }
+        }
+
+        let mut pixels = vec![255; 25 * depth.bytes_per_pixel()];
+        for pixel in pixels.chunks_exact_mut(depth.bytes_per_pixel()) {
+            match depth {
+                BitDepth::Rgba8 => pixel[3] = 0,
+                BitDepth::Rgba16 => pixel[6..8].fill(0),
+            }
+        }
+        let page = CanonicalImage::new(5, 5, depth, pixels).unwrap();
+        assert!(interior_points(&page, &masks).unwrap().is_empty());
+        assert!(spaced_interior_points(&page, &masks, spacing).unwrap().is_empty());
+    }
 }
