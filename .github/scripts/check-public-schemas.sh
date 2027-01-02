@@ -4,10 +4,12 @@ cd "$(dirname "$0")/../.."
 "${PYTHON:-python3}" - "$@" <<'PY'
 import copy
 import json
+import re
+from datetime import date
 from pathlib import Path
 import sys
 
-from jsonschema import Draft202012Validator, ValidationError
+from jsonschema import Draft202012Validator, FormatChecker, ValidationError
 from referencing import Registry
 
 root = Path.cwd()
@@ -62,7 +64,28 @@ for name, schema in schemas.items():
 
 pairs = read_json(root / ".github/scripts/public-schema-pairs.json")
 check_mapping(pairs, schemas)
-validators = {name: Draft202012Validator(schema, registry=Registry()) for name, schema in schemas.items()}
+# jsonschema's pinned base installation does not include its optional RFC 3339
+# checker. All public date-time definitions require UTC with a trailing Z.
+formats = FormatChecker(formats=[])
+
+
+@formats.checks("date-time", raises=ValueError)
+def utc_datetime(value):
+    if not isinstance(value, str):
+        return True
+    match = re.fullmatch(r"([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt]([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]+)?Z", value)
+    if not match:
+        return False
+    year, month, day, hour, minute, second = map(int, match.groups())
+    date(year, month, day)
+    leap_second = hour == 23 and minute == 59 and (month, day) in ((6, 30), (12, 31))
+    return hour <= 23 and minute <= 59 and (second <= 59 or second == 60 and leap_second)
+
+
+validators = {
+    name: Draft202012Validator(schema, registry=Registry(), format_checker=formats)
+    for name, schema in schemas.items()
+}
 for example, name in pairs.items():
     validators[name].validate(read_json(root / example))
 
@@ -85,6 +108,12 @@ if sys.argv[1:] == ["--self-test"]:
     project_validator.validate(project)
     page.update(rendered_rev=None, review_rev=0)
     project_validator.validate(project)
+    host = read_json(root / "examples/host-exchange/work/host-capabilities.json")
+    host_validator = validators["host-capabilities.schema.json"]
+    for malformed in ("garbageZ", "2026-02-30T00:00:00Z", "2026-01-01T24:00:00Z"):
+        rejects(lambda: host_validator.validate(dict(host, observed_utc=malformed)),
+                f"invalid observation time {malformed}")
+    host_validator.validate(dict(host, observed_utc="2024-02-29T23:59:59.123456789Z"))
     result = read_json(root / "examples/host-exchange/result.json")
     validator = validators["render-result.schema.json"]
     missing = copy.deepcopy(result)
