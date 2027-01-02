@@ -69,12 +69,16 @@ jobs:
             printf 'Release tag %s does not match Cargo workspace version %s.\n' "$TAG" "$WORKSPACE_VERSION" >&2
             exit 1
           fi
-          for manifest in plugin.json .*-plugin/plugin.json .hermes-plugin/plugin.yaml gemini-extension.json qwen-extension.json package.json .agents/plugins/marketplace.json; do
+          for manifest in plugin.json .*-plugin/plugin.json gemini-extension.json qwen-extension.json package.json .agents/plugins/marketplace.json; do
             if ! jq -e --arg version "$VERSION" '.version == $version' "$manifest" >/dev/null; then
               printf 'Release version %s does not match %s.\n' "$VERSION" "$manifest" >&2
               exit 1
             fi
           done
+          if ! grep -Fxq "version: \"$VERSION\"" .hermes-plugin/plugin.yaml; then
+            printf 'Release version %s does not match .hermes-plugin/plugin.yaml.\n' "$VERSION" >&2
+            exit 1
+          fi
           if ! jq -e --arg version "$VERSION" --slurpfile host .cursor-plugin/plugin.json \
             -f .github/scripts/check-cursor.jq .cursor-plugin/marketplace.json >/dev/null; then
             printf 'Invalid Cursor catalog or plugin for release %s.\n' "$VERSION" >&2

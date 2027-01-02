@@ -13,7 +13,7 @@ grep -Fxq -- "description: $description" skills/numera-comic-colorizer/SKILL.md
 for name in numera-comic-colorizer numera-comic-colorizer-character-sheets; do
     grep -Fxq "  version: \"$version\"" "skills/$name/SKILL.md"
 done
-for file in plugin.json .*-plugin/plugin.json .hermes-plugin/plugin.yaml gemini-extension.json qwen-extension.json package.json; do
+for file in plugin.json .*-plugin/plugin.json gemini-extension.json qwen-extension.json package.json; do
     jq -e --slurpfile base plugin.json '
         [.name,.version,.license,.description] == ($base[0] | [.name,.version,.license,.description])
     ' "$file" >/dev/null
@@ -63,8 +63,17 @@ with tempfile.TemporaryDirectory() as temporary:
     root = Path(temporary) / "host café"
     shutil.copytree(".hermes-plugin", root)
     shutil.copytree("skills", root / "skills")
+    base = json.loads(Path("plugin.json").read_text(encoding="utf-8"))
     for folder in (Path(".hermes-plugin"), root):
-        assert json.loads((folder / "plugin.yaml").read_text(encoding="utf-8"))["name"] == names[0]
+        manifest = {}
+        for raw in (folder / "plugin.yaml").read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            key, sep, val = line.partition(": ")
+            assert sep and key and key not in manifest, f"Invalid YAML line: {raw!r}"
+            manifest[key] = json.loads(val.strip())
+        assert [manifest.get(k) for k in ("name", "version", "license", "description")] == [base[k] for k in ("name", "version", "license", "description")]
         register = runpy.run_path(str(folder / "__init__.py"))["register"]
         registry = Registry()
         register(registry)

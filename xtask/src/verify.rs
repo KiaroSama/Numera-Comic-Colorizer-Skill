@@ -176,6 +176,34 @@ fn cursor_keeps_catalog_versions_out_of_plugin_entries() {
     assert!(!catalog_version_matches(CURSOR_MARKET, &catalog, version));
 }
 
+fn read_manifest(path: &Path) -> Result<Value> {
+    if path.extension().is_some_and(|ext| ext == "yaml") {
+        let text = fs::read_to_string(path)?;
+        let mut map = serde_json::Map::new();
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (key, val) = line
+                .split_once(": ")
+                .ok_or_else(|| format!("malformed YAML manifest line in {}", path.display()))?;
+            let key = key.trim();
+            if key.is_empty() || map.contains_key(key) {
+                return Err(format!(
+                    "invalid or duplicate YAML key '{key}' in {}",
+                    path.display()
+                )
+                .into());
+            }
+            let parsed: Value = serde_json::from_str(val.trim())?;
+            map.insert(key.to_owned(), parsed);
+        }
+        return Ok(Value::Object(map));
+    }
+    read_json(path)
+}
+
 pub(crate) fn plugins(root: &Path) -> Result<()> {
     let workspace: toml::Value = toml::from_str(&fs::read_to_string(root.join("Cargo.toml"))?)?;
     let version = workspace["workspace"]["package"]["version"]
@@ -199,7 +227,7 @@ pub(crate) fn plugins(root: &Path) -> Result<()> {
         .filter(|s| !s.trim().is_empty())
         .ok_or("missing portable plugin description")?;
     for file in MANIFESTS {
-        let doc: Value = read_json(&root.join(file))?;
+        let doc: Value = read_manifest(&root.join(file))?;
         if doc["name"] != "numera-comic-colorizer"
             || doc["version"] != version
             || doc["license"] != LICENSE
