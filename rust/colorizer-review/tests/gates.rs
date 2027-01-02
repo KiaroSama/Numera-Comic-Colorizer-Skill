@@ -623,6 +623,7 @@ fn detects_a_same_luminance_chromatic_edge() {
     output.save(f.rendered()).unwrap();
     f.refresh_author();
     assert!(codes(&f.qa()).contains(&DefectCode::NewChromaContour));
+    protected_review::check_style_alpha();
 }
 
 #[test]

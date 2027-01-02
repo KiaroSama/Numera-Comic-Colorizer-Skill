@@ -55,7 +55,12 @@ pub(super) fn evaluate(
         let input = source.linear_rgb(i);
         let pixel = output.linear_rgb(i);
         let luminance = relative_luminance(input);
-        if masks.a[i] != 0 && plan.regions.contains_key(&label) && luminance > 0.10 {
+        // Hidden RGB is not a visible color sample for style QA.
+        if masks.a[i] != 0
+            && !source.alpha_is_zero(i)
+            && plan.regions.contains_key(&label)
+            && luminance > 0.10
+        {
             let max = pixel.into_iter().fold(0.0, f32::max);
             let min = pixel.into_iter().fold(1.0, f32::min);
             let saturation = if max == 0.0 { 0.0 } else { (max - min) / max };
