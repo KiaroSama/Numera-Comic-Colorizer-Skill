@@ -19,6 +19,7 @@
 **/.ignoreme
 
 /.opencode/plugins/numera-hook-maker-bridge/
+/.opencode/plugins/numera-hook-maker-bridge.lock
 
 # Rust
 /target/

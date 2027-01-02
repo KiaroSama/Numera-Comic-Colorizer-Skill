@@ -306,9 +306,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for f in plugin.json .*-plugin/plugin.json .*-plugin/marketplace.json .hermes-plugin/plugin.yaml gemini-extension.json qwen-extension.json .opencode/opencode.json package.json .agents/plugins/marketplace.json config/qa-policy.json docs/signing/publisher.json tests/fixtures/manifest.json schemas/*.schema.json; do
+          for f in plugin.json .*-plugin/plugin.json .*-plugin/marketplace.json gemini-extension.json qwen-extension.json .opencode/opencode.json package.json .agents/plugins/marketplace.json config/qa-policy.json docs/signing/publisher.json tests/fixtures/manifest.json schemas/*.schema.json; do
             jq empty "$f"
           done
+          python3 -c 'import json; from pathlib import Path; base=json.loads(Path("plugin.json").read_text("utf-8")); m={}; [m.__setitem__(k,json.loads(v.strip())) for l in Path(".hermes-plugin/plugin.yaml").read_text("utf-8").splitlines() if l.strip() and not l.strip().startswith("#") for k,v in [l.strip().split(": ",1)]]; assert [m.get(k) for k in ("name","version","license","description")]==[base[k] for k in ("name","version","license","description")]'
           jq -e '(.defects | length) == 15 and (.thresholds.max_protected_changed_pixels.value == 0)' config/qa-policy.json >/dev/null
           jq -e '(.cases | length) == 39' tests/fixtures/manifest.json >/dev/null
           WORK="$(mktemp -d)"
