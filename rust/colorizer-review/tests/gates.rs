@@ -553,6 +553,8 @@ fn ledger(entries: Vec<colorizer_ir::ReviewEntry>) -> ReviewLedger {
     }
 }
 
+#[path = "support/mandatory_artwork.rs"]
+mod mandatory_artwork;
 #[path = "support/protected_review.rs"]
 mod protected_review;
 

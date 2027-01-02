@@ -49,7 +49,9 @@ pub(super) fn evaluate(
     for (i, &label) in masks.r.iter().enumerate() {
         let protected = masks.protected(i);
         if !protected && masks.a[i] != 0 && label != 0 {
-            visible.insert(label);
+            if !source.alpha_is_zero(i) {
+                visible.insert(label);
+            }
             unknown_regions |= !declared.contains_key(&label);
         }
         let input = source.linear_rgb(i);
