@@ -94,7 +94,8 @@ pub fn extract_smooth_field(
         .iter()
         .enumerate()
         .map(|(i, &a)| {
-            if a == 0 {
+            // Invisible RGB is not evidence of a material color ratio.
+            if a == 0 || source.alpha_is_zero(i) || candidate.alpha_is_zero(i) {
                 return None;
             }
             let s = source.linear_rgb(i);
