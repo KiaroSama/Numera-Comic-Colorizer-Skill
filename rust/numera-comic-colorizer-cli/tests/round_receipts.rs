@@ -27,7 +27,9 @@ fn reference_manifest(f: &Flow, id: &str, tone: u8, source_type: ReferenceSource
             "source_type": source_type,
             "priority": source_type.priority(),
             "retrieved_utc": "2026-11-29T00:00:00Z",
+            "attribution": "fixture official release",
             "crop_rect": [0, 0, 8, 8],
+            "series_edition": "fixture-edition-1",
             "character_id": "character-1",
             "state_id": "default",
             "status": "approved"

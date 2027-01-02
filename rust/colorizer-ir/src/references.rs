@@ -65,9 +65,38 @@ pub struct ReferenceRecord {
 }
 
 impl ReferenceRecord {
-    /// An unscoped reference may serve several appearances. Explicit restrictions must match.
+    /// Local/user-locked evidence may be unscoped. External evidence must identify
+    /// its character, appearance, edition and provenance before authorizing a swatch.
     pub fn approves_binding(&self, character: &str, state: &str, part: &str) -> bool {
+        let external = matches!(
+            self.source_type,
+            ReferenceSourceType::OfficialMaterial
+                | ReferenceSourceType::AnimeReference
+                | ReferenceSourceType::VerifiedWeb
+        );
+        let has_provenance = if self.source_type == ReferenceSourceType::VerifiedWeb {
+            self.source_page_url.is_some() && self.image_url_sanitized.is_some()
+        } else {
+            self.source_page_url.is_some()
+                || self
+                    .attribution
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+        };
+        let scoped_external = self.character_id.as_deref() == Some(character)
+            && self.state_id.as_deref() == Some(state)
+            && self
+                .series_edition
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            && has_provenance
+            && self
+                .source_page_url
+                .iter()
+                .chain(&self.image_url_sanitized)
+                .all(|url| safe_url(url) && !is_search_thumbnail_url(url));
         self.status == ReviewStatus::Approved
+            && (!external || scoped_external)
             && self
                 .character_id
                 .as_deref()

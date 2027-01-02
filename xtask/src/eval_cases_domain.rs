@@ -48,9 +48,17 @@ fn reference(
         source_page_url: None,
         image_url_sanitized: None,
         retrieved_utc: "2026-01-01T00:00:00Z".into(),
-        attribution: None,
+        attribution: matches!(
+            kind,
+            ReferenceSourceType::OfficialMaterial | ReferenceSourceType::AnimeReference
+        )
+        .then(|| "fixture official release".into()),
         crop_rect: None,
-        series_edition: None,
+        series_edition: matches!(
+            kind,
+            ReferenceSourceType::OfficialMaterial | ReferenceSourceType::AnimeReference
+        )
+        .then(|| "fixture-edition-1".into()),
         character_id: Some("character".into()),
         state_id: Some(state.into()),
         lighting_note: None,

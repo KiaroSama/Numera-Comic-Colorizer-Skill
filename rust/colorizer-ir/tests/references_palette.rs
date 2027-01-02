@@ -348,6 +348,47 @@ fn palette_revision_invalidates_only_named_character_and_outfit() {
 }
 
 #[test]
+fn external_reference_cannot_authorize_an_unidentified_character_or_appearance() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = WorkRoot::create(tmp.path()).unwrap();
+    let local = reference_fixture(&root);
+    assert!(local.approves_binding("mira", "winter", "coat"));
+    for source in [
+        ReferenceSourceType::OfficialMaterial,
+        ReferenceSourceType::AnimeReference,
+        ReferenceSourceType::VerifiedWeb,
+    ] {
+        let mut record = local.clone();
+        record.source_type = source;
+        record.priority = source.priority();
+        assert!(!record.approves_binding("mira", "winter", "coat"));
+        record.character_id = Some("mira".into());
+        record.state_id = Some("winter".into());
+        record.part = Some("coat".into());
+        assert!(!record.approves_binding("mira", "winter", "coat"));
+        record.series_edition = Some(" ".into());
+        record.source_page_url = Some("https://example.test/series/character".into());
+        record.image_url_sanitized = Some("https://example.test/art/mira.png".into());
+        assert!(!record.approves_binding("mira", "winter", "coat"));
+        record.series_edition = Some("Fixture edition".into());
+        assert!(record.approves_binding("mira", "winter", "coat"));
+        assert!(!record.approves_binding("other", "winter", "coat"));
+        assert!(!record.approves_binding("mira", "summer", "coat"));
+        assert!(!record.approves_binding("mira", "winter", "hair"));
+        record.source_page_url = Some("https://example.test/thumbnail/mira".into());
+        assert!(!record.approves_binding("mira", "winter", "coat"));
+    }
+    let mut print = local;
+    print.source_type = ReferenceSourceType::OfficialMaterial;
+    print.priority = print.source_type.priority();
+    print.character_id = Some("mira".into());
+    print.state_id = Some("winter".into());
+    print.series_edition = Some("Fixture print edition".into());
+    print.attribution = Some("Publisher, vol. 1 color plate".into());
+    assert!(print.approves_binding("mira", "winter", "coat"));
+}
+
+#[test]
 fn verified_web_requires_original_provenance_and_provisional_cannot_be_approved() {
     let tmp = tempfile::tempdir().unwrap();
     let root = WorkRoot::create(tmp.path()).unwrap();
