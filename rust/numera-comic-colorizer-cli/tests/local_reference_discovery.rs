@@ -52,7 +52,11 @@ fn local_discovery_keeps_first_attribution_for_repeated_colored_pages() {
     let bank_path = work.join("references/bank.json");
     let bank: ReferenceBankFile = read(&bank_path);
     assert_eq!(bank.records.len(), 2);
-    for (record, page) in bank.records.iter().zip([&project.pages[0], &project.pages[2]]) {
+    for (record, page) in bank
+        .records
+        .iter()
+        .zip([&project.pages[0], &project.pages[2]])
+    {
         assert_eq!(record.ref_id, format!("local-{}", page.page_id));
         assert_eq!(record.attribution.as_ref(), Some(&page.display_name));
         assert_eq!(record.crop_rect, Some([0, 0, 16, 16]));
