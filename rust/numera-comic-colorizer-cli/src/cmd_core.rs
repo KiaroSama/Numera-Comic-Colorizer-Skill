@@ -8,7 +8,7 @@ use colorizer_ir::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -210,6 +210,7 @@ fn discover(
     let mut briefs = Vec::new();
     let rounds: Vec<SearchRound> = optional(&path(root, SEARCH_ROUNDS)?)?.unwrap_or_default();
     let mut records = Vec::new();
+    let mut seen = BTreeSet::new();
     for (page, id, relative) in pages {
         let img = source(root, page)?;
         let (_, evidence) = colorizer_vision::classify_page_image(&img);
@@ -225,7 +226,14 @@ fn discover(
             continue;
         };
         let rect = [x, y, right - x + 1, bottom - y + 1];
-        let hash = colorizer_vision::extract_reference_crop(&img, rect, root.resolve(&relative)?)?;
+        let payload = colorizer_vision::encode_reference_crop(&img, rect)?;
+        let hash = Sha256Digest::from_bytes(&payload);
+        // Repeated local artwork is one source of color evidence. Keep the
+        // first project page's provenance and do not publish redundant crops.
+        if !seen.insert(hash.clone()) {
+            continue;
+        }
+        colorizer_ir::journal::atomic_write(&root.resolve(&relative)?, &payload)?;
         records.push(ReferenceRecord {
             part: None,
             ref_id: id,
