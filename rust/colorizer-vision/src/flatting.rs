@@ -1,6 +1,6 @@
 //! Deterministic geometry in source coordinates. Zero is always the background label.
 use crate::MaskBuffers;
-use colorcore_rs::{CanonicalImage, ComposeOptions, relative_luminance};
+use colorcore_rs::{BitDepth, CanonicalImage, ComposeOptions, relative_luminance};
 use colorizer_ir::{ColorizerError, ColorizerResult};
 use image::{DynamicImage, GenericImageView};
 use serde::Serialize;
@@ -91,7 +91,12 @@ fn hint_clearance(source: &CanonicalImage, masks: &MaskBuffers) -> ColorizerResu
     }
     let ink_floor = ComposeOptions::default().preserve_black_ink_threshold;
     Ok(clearance(masks, |i| {
-        masks.a[i] != 0 && relative_luminance(source.linear_rgb(i)) > ink_floor
+        let pixel = source.pixel_bytes(i);
+        let visible = match source.bit_depth() {
+            BitDepth::Rgba8 => pixel[3] != 0,
+            BitDepth::Rgba16 => pixel[6] != 0 || pixel[7] != 0,
+        };
+        masks.a[i] != 0 && visible && relative_luminance(source.linear_rgb(i)) > ink_floor
     }))
 }
 
@@ -116,7 +121,7 @@ fn primary_points(masks: &MaskBuffers, distances: &[u16]) -> BTreeMap<u16, Inter
     points
 }
 
-/// Selects positive-coverage points above the native compositor's ink floor,
+/// Selects visible positive-coverage points above the native compositor's ink floor,
 /// breaking equal-distance ties by (y, x).
 pub fn interior_points(
     source: &CanonicalImage,
