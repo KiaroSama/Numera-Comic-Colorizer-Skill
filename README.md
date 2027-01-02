@@ -35,7 +35,7 @@ Version 1.6.1 checks the source alpha channel on every rendered pixel. Where the
 
 ## Install
 
-Download the signed ZIP for your platform from the [latest GitHub release](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/releases/latest). The platform packages include both skills, their guides and one executable.
+Download the signed ZIP for your platform from the [latest GitHub release](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill/releases/latest). The platform packages include the native colorization pair and one executable; new complete packages also include the four writing guides described below.
 
 | Platform | Archive suffix | Executable |
 | --- | --- | --- |
@@ -69,7 +69,7 @@ Already have the matching CLI? The release also includes two signed plugin downl
 
 The [host installation guide](docs/plugin-installation.md) lists 22 clients. It covers native loaders, project directories and direct installation into an existing skills directory.
 
-All skill layouts include both `numera-comic-colorizer` and `numera-comic-colorizer-character-sheets`. Claude Code reads [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json). The [Agent Plugins marketplace](.agents/plugins/marketplace.json) points to the same repository.
+All skill layouts include both `numera-comic-colorizer` and `numera-comic-colorizer-character-sheets`. New complete bundles also include [persian](skills/persian/SKILL.md), [persian-writing](skills/persian-writing/SKILL.md), [avoid-ai-writing](skills/avoid-ai-writing/SKILL.md), and [ux-writing](skills/ux-writing/SKILL.md) with local MIT notices and inert guide data. Every authorized editorial translation or review loads all four before drafting and review; the colorizer itself only applies color and preserves existing lettering. Claude Code reads [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json). The [Agent Plugins marketplace](.agents/plugins/marketplace.json) points to the same repository.
 
 Hermes Agent reads the root `plugin.json` using its [Agent Plugins v1 adapter](https://hermes-agent.nousresearch.com/docs/developer-guide/plugins#portable-agent-plugins-v1-packages). Install and enable the skills, then use the signed CLI from the platform ZIP above.
 
@@ -88,7 +88,7 @@ claude plugin install numera-comic-colorizer@numera-comic-colorizer-skill
 claude plugin details numera-comic-colorizer
 ```
 
-The current marketplace packages install both skills. Download the signed platform ZIP separately for the CLI. For an older versionless Claude installation, [check both skill entries and upgrade](docs/plugin-installation.md). To check a project installation before writing files, run this command from the extracted platform directory on Linux.
+The new complete marketplace packages install all six skills; historical packages contain the native pair. Download the signed platform ZIP separately for the CLI. For an older versionless Claude installation, [check both skill entries and upgrade](docs/plugin-installation.md). To check a project installation before writing files, run this command from the extracted platform directory on Linux.
 
 ```sh
 ./bin/numera-comic-colorizer install --source . --client codex --project /path/to/project --preview --json

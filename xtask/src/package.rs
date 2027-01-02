@@ -406,19 +406,18 @@ mod tests {
             let names: BTreeSet<String> =
                 zip.file_names().map(|n| n.unwrap().into_owned()).collect();
             assert_eq!(names.len(), zip.len(), "duplicate archive member");
-            for required in [
-                "LICENSE",
-                "README.md",
-                "PROVENANCE.txt",
-                "plugin.json",
-                verify::SKILL_FILES[0],
-                verify::SKILL_FILES[1],
-            ] {
+            for required in ["LICENSE", "README.md", "PROVENANCE.txt", "plugin.json"]
+                .into_iter()
+                .chain(verify::SKILL_FILES)
+            {
                 assert!(names.contains(required), "{target} lacks {required}");
             }
             assert!(names.iter().all(|n| !n.starts_with("bin/")
                 && !n.starts_with("examples/")
                 && !n.starts_with(".ai/")));
+            for file in include_str!("../../install/writing-skill-files.txt").lines() {
+                assert!(names.contains(file), "{target} lacks {file}");
+            }
             let strict = target == "plugin-antigravity";
             if strict {
                 assert!(names.iter().all(|n| n.starts_with("skills/")

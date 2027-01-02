@@ -65,3 +65,5 @@ Repair only the failure [exact defect code] on [page ID, region ID, rectangle, a
 ```text
 Use [source, rendered pages, required crop pairs, mask overlays, QA findings and current digests]. As Stage 5a, open every full rendered page and every required crop. Compare them to source art and check ink, lettering, tone detail, bleed, region identity, palette, and scene lighting. Record each required item with its current receipt and Pass/Fail verdict; treat missing evidence as unfinished. Do not edit art, masks, or palettes. As Stage 6, use those fresh receipts, check continuity across adjacent pages and state changes, then require passing package readback before calling delivery verified. Do not waive any failure.
 ```
+
+For a user-authorized editorial translation or text review, use the [editorial handoff](editorial-handoff.md) before drafting and before independent review. Each editorial agent loads all four writing skills and their complete guides; ordinary color-only agents continue to protect existing lettering.

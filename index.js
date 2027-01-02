@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const skills = fileURLToPath(new URL("./skills", import.meta.url));
 const name = "numera-comic-colorizer";
-const names = [name, name + "-character-sheets"];
+const names = [name, name + "-character-sheets", "persian", "persian-writing", "avoid-ai-writing", "ux-writing"];
 
 /** @param {string} id */
 function loadSkill(id) {

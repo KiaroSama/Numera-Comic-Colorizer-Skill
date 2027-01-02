@@ -14,9 +14,18 @@ use crate::{
 };
 
 const INVENTORY: &str = "install/skill-files.txt";
-pub(crate) const SKILL_FILES: [&str; 2] = [
+const EDITORIAL_INVENTORY: &str = "install/writing-skill-files.txt";
+const EDITORIAL_ASSETS: &str = include_str!("../../../install/writing-skill-files.txt");
+const EDITORIAL_MARKER: &str = "Includes four native editorial writing guides";
+const LEGACY_161_DESCRIPTION: &str = "Use when coloring manga, manhwa, manhua, or comics. Preserve ink, text, and screentones. Start from page art or resume work. Check requests, review color proposals, and verify PNG, CBZ, or PDF exports. Use approved colors and character sheets if provided.";
+const LEGACY_161_INVENTORY: &str = include_str!("legacy-v1.6.1-inventory.txt");
+pub(crate) const SKILL_FILES: [&str; 6] = [
     "skills/numera-comic-colorizer/SKILL.md",
     "skills/numera-comic-colorizer-character-sheets/SKILL.md",
+    "skills/persian/SKILL.md",
+    "skills/persian-writing/SKILL.md",
+    "skills/avoid-ai-writing/SKILL.md",
+    "skills/ux-writing/SKILL.md",
 ];
 const REQUIRED_COMMANDS: [&str; 5] = [
     "commands/colorize.md",
@@ -402,6 +411,8 @@ fn validate_bundle(
     let has = |name: &str| paths.iter().any(|p| p == name);
     let entries = format.entry_points();
     let mut loader = None;
+    let mut requires_editorial = false;
+    let mut published_legacy_161 = false;
     let mut single_skill = false;
     let mut predates_cursor_index = false;
     let mut legacy_layout = false;
@@ -412,6 +423,15 @@ fn validate_bundle(
             .ok_or_else(|| InstallError::MissingAsset(primary.to_owned()))?;
         let bytes = read_metadata(&path)?;
         let doc: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&bytes)?;
+        published_legacy_161 = doc.get("name").and_then(|value| value.as_str())
+            == Some(OWNERSHIP_MARKER)
+            && doc.get("version").and_then(|value| value.as_str()) == Some("1.6.1")
+            && doc.get("description").and_then(|value| value.as_str())
+                == Some(LEGACY_161_DESCRIPTION);
+        requires_editorial = doc
+            .get("description")
+            .and_then(|value| value.as_str())
+            .is_some_and(|value| value.contains(EDITORIAL_MARKER));
         loader = Some((primary, digest(&bytes)));
         if format.includes_commands()
             && doc.get("name").and_then(|v| v.as_str()) == Some(OWNERSHIP_MARKER)
@@ -473,6 +493,72 @@ fn validate_bundle(
                 return Err(InstallError::MissingAsset(name.to_owned()));
             }
         }
+    }
+    // Genuine historical bundles may contain the native pair only. New
+    // descriptors, the explicit signed inventory, or any editorial asset
+    // identify a bundle that must have the full reviewed guide/data closure.
+    // Updates cannot remove an already-owned required skill (apply::inspect).
+    let editorial = &SKILL_FILES[2..];
+    let is_editorial_asset = |path: &str| {
+        editorial
+            .iter()
+            .any(|skill| path.starts_with(skill.trim_end_matches("SKILL.md")))
+    };
+    for name in std::iter::once("plugin.json").chain(entries.first().copied()) {
+        if let Some(path) = checked(root, name, false)? {
+            let bytes = read_metadata(&path)?;
+            requires_editorial |=
+                std::str::from_utf8(&bytes).is_ok_and(|text| text.contains(EDITORIAL_MARKER));
+            if let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                published_legacy_161 |= doc["name"].as_str() == Some(OWNERSHIP_MARKER)
+                    && doc["version"].as_str() == Some("1.6.1")
+                    && doc["description"].as_str() == Some(LEGACY_161_DESCRIPTION);
+            }
+        }
+    }
+    let marker = checked(root, EDITORIAL_INVENTORY, false)?;
+    requires_editorial |= marker.is_some()
+        || has(EDITORIAL_INVENTORY)
+        || paths.iter().any(|path| is_editorial_asset(path));
+    for name in editorial {
+        requires_editorial |= checked(root, name, false)?.is_some();
+    }
+    if requires_editorial {
+        if !has(EDITORIAL_INVENTORY) {
+            return Err(InstallError::MissingAsset(EDITORIAL_INVENTORY.to_owned()));
+        }
+        let marker =
+            marker.ok_or_else(|| InstallError::MissingAsset(EDITORIAL_INVENTORY.to_owned()))?;
+        let bytes = read_metadata(&marker)?;
+        let declared = std::str::from_utf8(&bytes)
+            .map_err(|_| InstallError::Invalid("editorial inventory must be UTF-8"))?;
+        let expected: BTreeSet<_> = EDITORIAL_ASSETS.lines().collect();
+        if declared.lines().collect::<Vec<_>>() != EDITORIAL_ASSETS.lines().collect::<Vec<_>>()
+            || paths
+                .iter()
+                .map(String::as_str)
+                .filter(|path| is_editorial_asset(path))
+                .collect::<BTreeSet<_>>()
+                != expected
+        {
+            return Err(InstallError::Invalid(
+                "incomplete or unexpected editorial skill inventory",
+            ));
+        }
+        for name in expected {
+            if checked(root, name, false)?.is_none() {
+                return Err(InstallError::MissingAsset(name.to_owned()));
+            }
+        }
+    } else if published_legacy_161
+        && paths.iter().map(String::as_str).collect::<BTreeSet<_>>()
+            != LEGACY_161_INVENTORY.lines().collect::<BTreeSet<_>>()
+    {
+        // Two releases share the executable version during development.
+        // Accept the published two-skill archive only with its exact inventory.
+        return Err(InstallError::Invalid(
+            "incomplete historical skill inventory",
+        ));
     }
     Ok(loader)
 }

@@ -88,7 +88,12 @@ fn project_clients_keep_references_in_the_chosen_skills_directory() {
             )
         };
         command("install");
-        for asset in [SKILL, SHEETS, GUIDE] {
+        let inventory =
+            fs::read_to_string(Path::new(&source).join("install/skill-files.txt")).unwrap();
+        for asset in inventory
+            .lines()
+            .filter_map(|path| path.strip_prefix("skills/"))
+        {
             assert_eq!(
                 fs::read(target.join(asset)).unwrap(),
                 fs::read(Path::new(&source).join("skills").join(asset)).unwrap(),
@@ -110,6 +115,12 @@ fn project_clients_keep_references_in_the_chosen_skills_directory() {
         ok(dir, ["uninstall", "--project", name, "--client", client]);
         assert_eq!(fs::read(target.join("personal.txt")).unwrap(), b"mine");
         assert!(!target.join(SKILL).exists() && !target.join(OWNERSHIP_MANIFEST).exists());
+        for asset in inventory
+            .lines()
+            .filter_map(|path| path.strip_prefix("skills/"))
+        {
+            assert!(!target.join(asset).exists(), "{client}: {asset}");
+        }
     }
 }
 

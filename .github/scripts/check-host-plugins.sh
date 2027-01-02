@@ -6,7 +6,7 @@ log() {
     printf '%s [%s] %s\n' "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" "$1" "$2" >&2
 }
 trap 'status=$?; log ERROR "Plugin checks failed at line $LINENO (exit $status)."; exit "$status"' ERR
-log INFO "Checking the local host descriptors and both skill paths."
+log INFO "Checking the local host descriptors and six skill paths."
 version=$(jq -er '.version' plugin.json)
 description=$(jq -er '.description' plugin.json)
 grep -Fxq -- "description: $description" skills/numera-comic-colorizer/SKILL.md
@@ -36,6 +36,10 @@ done
 for file in .hermes-plugin/INSTALL.md .pi/extensions/INSTALL.md .opencode/INSTALL.md dev.kiro/INSTRUCTIONS.md; do
     grep -Fq '`numera-comic-colorizer`' "$file"
     grep -Fq '`numera-comic-colorizer-character-sheets`' "$file"
+    for name in persian persian-writing avoid-ai-writing ux-writing; do
+        grep -Fq "\`$name\`" "$file"
+        grep -Fxq "skills/$name/SKILL.md" install/skill-files.txt
+    done
 done
 log DEBUG "Exercising Hermes registration and the OpenCode entry points."
 
@@ -46,7 +50,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-names = ("numera-comic-colorizer", "numera-comic-colorizer-character-sheets")
+names = ("numera-comic-colorizer", "numera-comic-colorizer-character-sheets", "persian", "persian-writing", "avoid-ai-writing", "ux-writing")
 class Registry:
     def __init__(self):
         self.seen = {}
@@ -78,14 +82,19 @@ with tempfile.TemporaryDirectory() as temporary:
         registry = Registry()
         register(registry)
         assert set(registry.seen) == set(names)
-    (root / "skills" / names[1] / "SKILL.md").unlink()
-    empty = Registry()
-    try:
-        register(empty)
-    except FileNotFoundError:
-        assert not empty.seen
-    else:
-        raise AssertionError("Hermes accepted an incomplete skill pair")
+    for name in names:
+        path = root / "skills" / name / "SKILL.md"
+        original = path.read_bytes()
+        path.unlink()
+        empty = Registry()
+        try:
+            register(empty)
+        except FileNotFoundError:
+            assert not empty.seen
+        else:
+            raise AssertionError("Hermes accepted an incomplete skill bundle")
+        finally:
+            path.write_bytes(original)
 PY
 
 node --input-type=module <<'JS'
@@ -131,7 +140,7 @@ await v1.config(config);
 assert.deepEqual(config.skills.paths, ["/other", resolve("skills")]);
 const seen = [];
 await plugin.setup({ skill: { transform: apply => apply({ add: entry => seen.push(entry) }) } });
-assert.deepEqual(seen.map(s => s.id), [pkg.name, pkg.name + "-character-sheets"]);
+assert.deepEqual(seen.map(s => s.id), [pkg.name, pkg.name + "-character-sheets", "persian", "persian-writing", "avoid-ai-writing", "ux-writing"]);
 for (const record of seen) {
   assert.equal(record.id, record.name);
   assert.equal(record.path, resolve("skills", record.name, "SKILL.md"));

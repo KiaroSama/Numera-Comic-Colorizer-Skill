@@ -44,7 +44,7 @@ grep -Fq 'Using the extracted portable executable for all chapter operations.' m
 grep -Fq 'test result: ok. 1 passed' metadata-replay.log
 log INFO "The portable CLI rejected invalid sidecars and an altered delivery. Corrected files passed."
 fixture=./portable/examples/character-correspondence
-log INFO "Installing and removing both skills through every host format."
+log INFO "Installing and removing all six skills through every host format."
 for host in agent-plugins agent-bundle claude-code codex cursor antigravity copilot devin hermes kimi kiro muse gemini qwen pi opencode opencode-config skills-only; do
     dest="hosts/$host"
     mkdir -p "$dest/skills/other"
@@ -95,8 +95,9 @@ log DEBUG "Checking standalone skills in a workspace with an unrelated skill."
 mkdir -p "Project café/.agents/skills/other"
 printf 'untouched' > "Project café/.agents/skills/other/SKILL.md"
 "$cli" --json install --source portable --project "Project café" --client codex >/dev/null
-diff -r portable/skills/numera-comic-colorizer "Project café/.agents/skills/numera-comic-colorizer"
-diff -r portable/skills/numera-comic-colorizer-character-sheets "Project café/.agents/skills/numera-comic-colorizer-character-sheets"
+for skill in numera-comic-colorizer numera-comic-colorizer-character-sheets persian persian-writing avoid-ai-writing ux-writing; do
+    diff -r "portable/skills/$skill" "Project café/.agents/skills/$skill"
+done
 "$cli" --json update --source portable --skills-dir "Project café/.agents/skills" --preview | jq -e '.write == [] and .remove == []' >/dev/null
 "$cli" --json uninstall --client codex --project "Project café" >/dev/null
 test "$(cat "Project café/.agents/skills/other/SKILL.md")" = untouched

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "numera-comic-colorizer",
   "version": "1.6.1",
-  "description": "Use when coloring manga, manhwa, manhua, or comics. Preserve ink, text, and screentones. Start from page art or resume work. Check requests, review color proposals, and verify PNG, CBZ, or PDF exports. Use approved colors and character sheets if provided.",
+  "description": "Use when coloring manga, manhwa, manhua, or comics. Preserve ink, text, and screentones. Start from page art or resume work. Check requests, review color proposals, and verify PNG, CBZ, or PDF exports. Use approved colors and character sheets if provided. Includes four native editorial writing guides for authorized translation and review.",
   "license": "GPL-3.0-or-later",
   "displayName": "Numera Comic Colorizer",
   "compat": {
@@ -18,6 +18,22 @@
       {
         "id": "numera-comic-colorizer-character-sheets",
         "path": "skills/numera-comic-colorizer-character-sheets/SKILL.md"
+      },
+      {
+        "id": "persian",
+        "path": "skills/persian/SKILL.md"
+      },
+      {
+        "id": "persian-writing",
+        "path": "skills/persian-writing/SKILL.md"
+      },
+      {
+        "id": "avoid-ai-writing",
+        "path": "skills/avoid-ai-writing/SKILL.md"
+      },
+      {
+        "id": "ux-writing",
+        "path": "skills/ux-writing/SKILL.md"
       }
     ],
     "commands": [],

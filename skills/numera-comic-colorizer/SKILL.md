@@ -1,6 +1,6 @@
 ---
 name: numera-comic-colorizer
-description: Use when coloring manga, manhwa, manhua, or comics. Preserve ink, text, and screentones. Start from page art or resume work. Check requests, review color proposals, and verify PNG, CBZ, or PDF exports. Use approved colors and character sheets if provided.
+description: Use when coloring manga, manhwa, manhua, or comics. Preserve ink, text, and screentones. Start from page art or resume work. Check requests, review color proposals, and verify PNG, CBZ, or PDF exports. Use approved colors and character sheets if provided. Includes four native editorial writing guides for authorized translation and review.
 license: GPL-3.0-or-later
 metadata:
   version: "1.6.1"
@@ -49,6 +49,8 @@ You can import a chapter from the page art alone. For a new chapter with a cast-
 Bind each named region to the exact accepted character and state, including when the swatch uses manual RGB. Use the roster's `non_cast_props` entry with its own `character_id` and `state_id` for a named prop. A prop's character ID must be disjoint from the cast appearances. If the diagnostic names a missing appearance, amend the roster, register its sheet, and obtain acceptance for the current packet.
 
 ## Color a translated edition
+
+For every explicitly authorized editorial translation or text-review handoff, before drafting **and** before reviewing the translated text, open all four native writing skills and their complete local guides: [persian](../persian/SKILL.md), [persian-writing](../persian-writing/SKILL.md), [avoid-ai-writing](../avoid-ai-writing/SKILL.md), and [ux-writing](../ux-writing/SKILL.md). Follow [the editorial handoff](references/editorial-handoff.md). Apply only rules relevant to the target language and text role. If any skill is missing, stop that editorial handoff and restore the complete bundle. A color-only request does not require the writing guides and never changes lettering.
 
 Import each language from its own source. Preserve its page order, spreads, lettering, marks and any color inserts. Use the approved cast packet for that edition. When transferring a host-colored guide between scans, use `guide project` with that page’s source, editorial exclusions and panel geometry. Inspect an unlettered destination area where the donor has text. Ink, lettering and watermark samples must stay in the destination coordinates.
 
