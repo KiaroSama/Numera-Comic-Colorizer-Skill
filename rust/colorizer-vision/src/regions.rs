@@ -33,18 +33,26 @@ pub(crate) fn assign_regions(
         imageproc::region_labelling::Connectivity::Four,
         image::Luma([0]),
     );
-    let mut ids = BTreeMap::new();
-    for (target, label) in buffers.r.iter_mut().zip(labels.pixels()) {
-        let raw = label.0[0];
+    let mut map = Vec::<u16>::new();
+    let mut next_id = 0usize;
+    for (target, &raw) in buffers.r.iter_mut().zip(labels.as_raw()) {
         *target = if raw == 0 {
             0
         } else {
-            let next = u16::try_from(ids.len() + 1);
-            match ids.entry(raw) {
-                std::collections::btree_map::Entry::Occupied(e) => *e.get(),
-                std::collections::btree_map::Entry::Vacant(e) => *e.insert(next.map_err(|_| {
+            let idx = raw as usize;
+            if idx >= map.len() {
+                map.resize(idx + 1, 0);
+            }
+            let mapped = map[idx];
+            if mapped != 0 {
+                mapped
+            } else {
+                next_id += 1;
+                let id = u16::try_from(next_id).map_err(|_| {
                     ColorizerError::BudgetExhausted("editable component count".into())
-                })?),
+                })?;
+                map[idx] = id;
+                id
             }
         };
     }
@@ -62,27 +70,46 @@ pub(crate) fn region_map(page_id: PageId, buffers: &MaskBuffers) -> ColorizerRes
 }
 
 pub(crate) fn census(buffers: &MaskBuffers) -> ColorizerResult<Vec<ArtRegion>> {
-    let mut regions = BTreeMap::<u16, ArtRegion>::new();
+    let mut regions = Vec::<ArtRegion>::new();
     let width = buffers.width as usize;
-    for (i, &id) in buffers.r.iter().enumerate() {
-        if (id == 0) != (buffers.e[i] == 0) {
-            return Err(ColorizerError::Validation(
-                "region ID lies outside the editable class".into(),
-            ));
+    let height = buffers.height as usize;
+    for y in 0..height {
+        let base = y * width;
+        let yu = y as u32;
+        for x in 0..width {
+            let i = base + x;
+            let id = buffers.r[i];
+            if (id == 0) != (buffers.e[i] == 0) {
+                return Err(ColorizerError::Validation(
+                    "region ID lies outside the editable class".into(),
+                ));
+            }
+            if id == 0 {
+                continue;
+            }
+            let idx = usize::from(id);
+            if idx >= regions.len() {
+                regions.resize(
+                    idx + 1,
+                    ArtRegion {
+                        id: 0,
+                        bounds: [0, 0, 0, 0],
+                        pixel_count: 0,
+                    },
+                );
+            }
+            let bounds = [x as u32, yu, 1, 1];
+            let row = &mut regions[idx];
+            if row.pixel_count == 0 {
+                row.id = id;
+                row.bounds = bounds;
+            } else {
+                row.bounds = union(row.bounds, bounds);
+            }
+            row.pixel_count += 1;
         }
-        if id == 0 {
-            continue;
-        }
-        let bounds = [(i % width) as u32, (i / width) as u32, 1, 1];
-        let row = regions.entry(id).or_insert(ArtRegion {
-            id,
-            bounds,
-            pixel_count: 0,
-        });
-        row.bounds = union(row.bounds, bounds);
-        row.pixel_count += 1;
     }
-    Ok(regions.into_values().collect())
+    Ok(regions.into_iter().filter(|r| r.pixel_count > 0).collect())
 }
 
 /// Compute the exact bounds and first member of each nonzero native label.
@@ -93,24 +120,27 @@ pub fn region_targets(
 ) -> ColorizerResult<BTreeMap<u16, RegionTarget>> {
     crate::flatting::validate_labels(buffers)?;
     let width = buffers.width as usize;
+    let height = buffers.height as usize;
     let mut targets = BTreeMap::<u16, RegionTarget>::new();
-    for (index, &label) in buffers
-        .r
-        .iter()
-        .enumerate()
-        .filter(|(_, label)| **label != 0)
-    {
-        let x = (index % width) as u32;
-        let y = (index / width) as u32;
-        let pixel = [x, y, 1, 1];
-        let target = targets.entry(label).or_insert_with(|| RegionTarget {
-            label,
-            bounds: pixel,
-            interior: [x, y],
-            labels_relpath: labels_path.clone(),
-            labels_sha256: labels_sha256.clone(),
-        });
-        target.bounds = union(target.bounds, pixel);
+    for y in 0..height {
+        let base = y * width;
+        let yu = y as u32;
+        for x in 0..width {
+            let label = buffers.r[base + x];
+            if label == 0 {
+                continue;
+            }
+            let xu = x as u32;
+            let pixel = [xu, yu, 1, 1];
+            let target = targets.entry(label).or_insert_with(|| RegionTarget {
+                label,
+                bounds: pixel,
+                interior: [xu, yu],
+                labels_relpath: labels_path.clone(),
+                labels_sha256: labels_sha256.clone(),
+            });
+            target.bounds = union(target.bounds, pixel);
+        }
     }
     Ok(targets)
 }

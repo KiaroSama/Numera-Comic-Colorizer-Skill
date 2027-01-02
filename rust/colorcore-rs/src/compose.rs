@@ -1,4 +1,3 @@
-use crate::field::neighbors;
 use crate::*;
 
 pub trait ComputeKernel {
@@ -131,61 +130,104 @@ pub fn compose_page_with_budget(
     let depth = source.bit_depth();
     let plan = plan_compose_strips(masks.width, masks.height, depth, budget.max_working_bytes)?;
     let width = masks.width as usize;
+    let height = masks.height as usize;
     let strip_pixels = width * plan.rows_per_strip;
     let stride = depth.bytes_per_pixel();
+    let ink_thresh = options.preserve_black_ink_threshold;
     let mut bytes = source.bytes().to_vec();
     let mut rgb = vec![[0.0; 4]; strip_pixels];
     let mut field = vec![[0.0; 4]; strip_pixels];
     let mut out = vec![[0.0; 4]; strip_pixels];
     let mut render = |kernel: &dyn ComputeKernel| -> CoreResult<u64> {
         let mut changed = 0;
+        let mut start_row = 0usize;
         for start in (0..n).step_by(strip_pixels) {
             let end = (start + strip_pixels).min(n);
             let count = end - start;
+            let rows = count / width;
             let (rgb, field, out) = (&mut rgb[..count], &mut field[..count], &mut out[..count]);
-            for (j, s) in rgb.iter_mut().enumerate() {
+            let mut has_ink = false;
+            // Temporarily cache strip luminance in out[j][0] to keep strip scratch strictly 48 B/px.
+            for (j, (s, o)) in rgb.iter_mut().zip(out.iter_mut()).enumerate() {
                 let [r, g, b] = source.linear_rgb(start + j);
                 *s = [r, g, b, 1.0];
-            }
-            for (j, factor) in field.iter_mut().enumerate() {
-                let i = start + j;
-                let [r, g, b] = layer.field_linear_rgb[i];
-                let [sr, sg, sb, _] = rgb[j];
-                let lum = relative_luminance([sr, sg, sb]);
-                let mut a = f32::from(layer.alpha[i]) / 255.0;
-                if lum <= options.preserve_black_ink_threshold {
-                    a = 0.0;
+                let lum = relative_luminance([r, g, b]);
+                o[0] = lum;
+                if lum <= ink_thresh && !source.alpha_is_zero(start + j) {
+                    has_ink = true;
                 }
-                if a > 0.0 {
-                    let target = relative_luminance([sr * r, sg * g, sb * b]);
-                    if target < lum {
-                        let ink = neighbors(i, width, n)
-                            .into_iter()
-                            .flatten()
-                            .filter(|&k| !source.alpha_is_zero(k))
-                            .map(|k| {
-                                // Read across strip boundaries without allocating halo rows.
-                                let rgb = if (start..end).contains(&k) {
-                                    let [r, g, b, _] = rgb[k - start];
-                                    [r, g, b]
-                                } else {
-                                    source.linear_rgb(k)
-                                };
-                                relative_luminance(rgb)
-                            })
-                            .filter(|&v| v <= options.preserve_black_ink_threshold)
-                            .reduce(f32::max);
-                        if let Some(ink) = ink {
-                            let floor = ((ink + 0.05) * options.min_ink_visibility_contrast - 0.05)
-                                .clamp(0.0, lum);
-                            a = a.min((lum - floor) / (lum - target));
+            }
+            if !has_ink && start_row > 0 {
+                let halo_start = (start_row - 1) * width;
+                has_ink = (halo_start..halo_start + width).any(|k| {
+                    !source.alpha_is_zero(k)
+                        && relative_luminance(source.linear_rgb(k)) <= ink_thresh
+                });
+            }
+            if !has_ink && start_row + rows < height {
+                let halo_start = (start_row + rows) * width;
+                has_ink = (halo_start..halo_start + width).any(|k| {
+                    !source.alpha_is_zero(k)
+                        && relative_luminance(source.linear_rgb(k)) <= ink_thresh
+                });
+            }
+            for row in 0..rows {
+                let row_off = row * width;
+                let global_row = start_row + row;
+                for col in 0..width {
+                    let j = row_off + col;
+                    let i = start + j;
+                    let [r, g, b] = layer.field_linear_rgb[i];
+                    let [sr, sg, sb, _] = rgb[j];
+                    let lum = out[j][0];
+                    let mut a = f32::from(layer.alpha[i]) / 255.0;
+                    if lum <= ink_thresh {
+                        a = 0.0;
+                    }
+                    if a > 0.0 {
+                        let target = relative_luminance([sr * r, sg * g, sb * b]);
+                        if has_ink && target < lum {
+                            let mut ink: Option<f32> = None;
+                            let mut check_lum = |k: usize, nl: f32| {
+                                if nl <= ink_thresh && !source.alpha_is_zero(k) {
+                                    ink = Some(ink.map_or(nl, |cur| cur.max(nl)));
+                                }
+                            };
+                            if col > 0 {
+                                check_lum(i - 1, out[j - 1][0]);
+                            }
+                            if col + 1 < width {
+                                check_lum(i + 1, out[j + 1][0]);
+                            }
+                            if row > 0 {
+                                check_lum(i - width, out[j - width][0]);
+                            } else if global_row > 0 {
+                                let k = i - width;
+                                if !source.alpha_is_zero(k) {
+                                    check_lum(k, relative_luminance(source.linear_rgb(k)));
+                                }
+                            }
+                            if row + 1 < rows {
+                                check_lum(i + width, out[j + width][0]);
+                            } else if global_row + 1 < height {
+                                let k = i + width;
+                                if !source.alpha_is_zero(k) {
+                                    check_lum(k, relative_luminance(source.linear_rgb(k)));
+                                }
+                            }
+                            if let Some(ink) = ink {
+                                let floor = ((ink + 0.05) * options.min_ink_visibility_contrast
+                                    - 0.05)
+                                    .clamp(0.0, lum);
+                                a = a.min((lum - floor) / (lum - target));
+                            }
+                        }
+                        if options.strict_luminance_diagnostic && lum - target > 0.04 {
+                            a = a.min(0.04 / (lum - target));
                         }
                     }
-                    if options.strict_luminance_diagnostic && lum - target > 0.04 {
-                        a = a.min(0.04 / (lum - target));
-                    }
+                    field[j] = [r, g, b, a];
                 }
-                *factor = [r, g, b, a];
             }
             out.fill([0.0; 4]);
             kernel.compose_linear_buffer(rgb, field, out)?;
@@ -209,6 +251,7 @@ pub fn compose_page_with_budget(
                 }
                 changed += u64::from(p != source.pixel_bytes(start + j));
             }
+            start_row += rows;
         }
         Ok(changed)
     };
@@ -225,7 +268,8 @@ pub fn compose_page_with_budget(
         result => (result?, backend.backend_name().to_owned(), None),
     };
     let image = CanonicalImage::new(source.width(), source.height(), source.bit_depth(), bytes)?;
-    let protected_changed_pixels = count_protected_pixel_diffs(source, &image, masks)?;
+    let protected_changed_pixels =
+        crate::metrics::count_protected_pixel_diffs_validated(source, &image, masks, n);
     Ok(ComposedPage {
         image,
         protected_changed_pixels,

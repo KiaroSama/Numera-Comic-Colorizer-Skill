@@ -54,6 +54,26 @@ pub fn count_protected_pixel_diffs(
     Ok(protected_pixel_diffs(source, output, masks)?.count() as u64)
 }
 
+pub(crate) fn count_protected_pixel_diffs_validated(
+    source: &CanonicalImage,
+    output: &CanonicalImage,
+    masks: &MaskBuffers,
+    n: usize,
+) -> u64 {
+    let same_depth = source.bit_depth() == output.bit_depth();
+    (0..n)
+        .filter(|&i| {
+            ((masks.protected(i) || masks.a[i] == 0)
+                && source.pixel_bytes(i) != output.pixel_bytes(i))
+                || if same_depth {
+                    alpha_sample(source, i) != alpha_sample(output, i)
+                } else {
+                    alpha_changed(source, output, i)
+                }
+        })
+        .count() as u64
+}
+
 /// Validate native geometry once and yield the indices of changed protected samples.
 pub fn protected_pixel_diffs<'a>(
     source: &'a CanonicalImage,
@@ -106,15 +126,20 @@ fn encoded_baseline_rgb(
     } else {
         f32::from(alpha) / 255.0
     };
-    let levels = match depth {
-        BitDepth::Rgba8 => f32::from(u8::MAX),
-        BitDepth::Rgba16 => f32::from(u16::MAX),
-    };
-    std::array::from_fn(|c| {
-        let sample = rgb[c] * (1.0 - blend * (1.0 - factor[c]));
-        let encoded = (linear_to_srgb_f32(sample) * levels).round();
-        srgb_to_linear(encoded / levels)
-    })
+    match depth {
+        BitDepth::Rgba8 => std::array::from_fn(|c| {
+            let sample = rgb[c] * (1.0 - blend * (1.0 - factor[c]));
+            srgb_u8_to_linear(linear_to_srgb_u8(sample))
+        }),
+        BitDepth::Rgba16 => {
+            let levels = f32::from(u16::MAX);
+            std::array::from_fn(|c| {
+                let sample = rgb[c] * (1.0 - blend * (1.0 - factor[c]));
+                let encoded = (linear_to_srgb_f32(sample) * levels).round();
+                srgb_to_linear(encoded / levels)
+            })
+        }
+    }
 }
 
 pub fn check_spatial_correspondence(
@@ -136,6 +161,20 @@ pub fn check_proposal_spatial_correspondence(
     t: &CorrespondenceThresholds,
 ) -> CoreResult<CorrespondenceMetrics> {
     check_correspondence(source, candidate, masks, plan, t, false)
+}
+
+#[derive(Clone, Copy, Default)]
+struct QaCell {
+    active: bool,
+    region: u16,
+    y: f32,
+    yg: f32,
+    expected: f32,
+    a: f32,
+    b: f32,
+    ea: f32,
+    eb: f32,
+    encoded_lum: f32,
 }
 
 fn check_correspondence(
@@ -166,131 +205,197 @@ fn check_correspondence(
         return Err(CoreError::Invalid("correspondence thresholds"));
     }
     let colors = material_factors(plan)?;
+    let width = masks.width as usize;
+    let height = masks.height as usize;
+    let same_depth = source.bit_depth() == candidate.bit_depth();
+    let cand_depth = candidate.bit_depth();
     let mut m = CorrespondenceMetrics::default();
     let mut tone_ranges = BTreeMap::<u16, ToneRange>::new();
     let mut lost_contrast = false;
     let mut original_energy = 0.0f64;
     let mut proposal_energy = 0.0f64;
-    for i in 0..n {
-        let s = source.linear_rgb(i);
-        let g = candidate.linear_rgb(i);
-        let y = relative_luminance(s);
-        let yg = relative_luminance(g);
-        if masks.protected(i) || (rendered && masks.a[i] == 0) {
-            let changed = if source.bit_depth() == candidate.bit_depth() {
-                source.pixel_bytes(i) != candidate.pixel_bytes(i)
-            } else {
-                alpha_changed(source, candidate, i)
-                    || oklab_delta_e(linear_srgb_to_oklab(s), linear_srgb_to_oklab(g)) > 0.008
-            };
-            m.protected_changed_pixels += u64::from(changed);
-            continue;
-        }
-        if rendered {
-            m.protected_changed_pixels += u64::from(alpha_changed(source, candidate, i));
-        }
-        if masks.a[i] == 0 {
-            continue;
-        }
-        if y <= t.ink_luminance && yg > y + t.ink_luminance {
-            m.ink_detail_losses += 1;
-        }
-        let factor = colors.get(&masks.r[i]);
-        if let Some(&factor) = factor {
-            // The compositor only attenuates source RGB. The clipped palette
-            // ratio alone cannot distinguish an unchanged channel from gain.
-            // Compare rendered visible samples with the unattenuated bound at
-            // the candidate bit depth, not with unquantized source floats.
-            let rendered_gain = rendered
-                && alpha_sample(source, i) != 0
-                && g.into_iter().zip(s).any(|(actual, input)| actual > input)
-                && {
-                    let maximum =
-                        encoded_baseline_rgb(s, y, [1.0; 3], masks.a[i], candidate.bit_depth());
-                    g.into_iter()
-                        .zip(maximum)
-                        .any(|(actual, bound)| actual > bound + f32::EPSILON)
-                };
-            let palette_outlier = if y > 0.10 {
-                let expected = if rendered {
-                    let rgb = encoded_baseline_rgb(s, y, factor, masks.a[i], candidate.bit_depth());
-                    std::array::from_fn(|c| (rgb[c] / s[c].max(0.015)).min(1.0))
+    let mut src_lum = vec![0.0f32; n];
+    let mut base_lum = vec![0.0f32; n];
+    let mut cand_lum = vec![0.0f32; n];
+    let mut cur_row = vec![QaCell::default(); width];
+    let mut next_row = vec![QaCell::default(); width];
+    let mut last_color: Option<(u16, Option<[f32; 3]>)> = None;
+
+    let mut prep_row = |row_idx: usize,
+                        out: &mut [QaCell],
+                        m: &mut CorrespondenceMetrics,
+                        tone_ranges: &mut BTreeMap<u16, ToneRange>| {
+        let base = row_idx * width;
+        for (col, cell) in out.iter_mut().enumerate().take(width) {
+            let i = base + col;
+            if masks.protected(i) || (rendered && masks.a[i] == 0) {
+                let changed = if same_depth {
+                    source.pixel_bytes(i) != candidate.pixel_bytes(i)
                 } else {
-                    factor
+                    let s = source.linear_rgb(i);
+                    let g = candidate.linear_rgb(i);
+                    alpha_changed(source, candidate, i)
+                        || oklab_delta_e(linear_srgb_to_oklab(s), linear_srgb_to_oklab(g)) > 0.008
                 };
-                let ratio = std::array::from_fn(|c| (g[c] / s[c].max(0.015)).min(1.0));
-                oklab_delta_e(linear_srgb_to_oklab(ratio), linear_srgb_to_oklab(expected))
-                    > t.region_delta_e
-            } else {
-                false
-            };
-            m.region_color_outliers += u64::from(rendered_gain || palette_outlier);
-        }
-        let factor = factor.copied().unwrap_or([1.0; 3]);
-        let expected = baseline_luminance(s, y, factor, masks.a[i]);
-        tone_ranges
-            .entry(masks.r[i])
-            .or_default()
-            .add([y, expected, yg]);
-        let [_, a, b] = linear_srgb_to_oklab(g);
-        let expected_rgb = encoded_baseline_rgb(s, y, factor, masks.a[i], candidate.bit_depth());
-        let [_, ea, eb] = linear_srgb_to_oklab(expected_rgb);
-        let mut encoded_expected = None;
-        for j in crate::field::neighbors(i, masks.width as usize, n)
-            .into_iter()
-            .flatten()
-            .filter(|&j| j > i)
-        {
-            if masks.protected(j) || masks.r[i] != masks.r[j] || masks.a[j] == 0 {
+                m.protected_changed_pixels += u64::from(changed);
+                cell.active = false;
                 continue;
             }
-            let sj = source.linear_rgb(j);
-            let gj = candidate.linear_rgb(j);
-            let yj = relative_luminance(sj);
-            let ds = y - yj;
-            let dg = yg - relative_luminance(gj);
-            let de = expected - baseline_luminance(sj, yj, factor, masks.a[j]);
-            let [_, aj, bj] = linear_srgb_to_oklab(gj);
-            let expected_neighbor =
-                encoded_baseline_rgb(sj, yj, factor, masks.a[j], candidate.bit_depth());
-            let [_, eaj, ebj] = linear_srgb_to_oklab(expected_neighbor);
-            let expected_edge = if rendered {
-                [ea - eaj, eb - ebj]
-            } else {
-                [0.0; 2]
-            };
-            if ds.abs() <= t.flat_luminance
-                && (a - aj - expected_edge[0]).hypot(b - bj - expected_edge[1]) > t.chromatic_edge
-            {
-                m.novel_chromatic_edges += 1;
+            if rendered {
+                m.protected_changed_pixels += u64::from(alpha_changed(source, candidate, i));
             }
-            let collapse =
-                ds.abs() > t.flat_luminance && dg.abs() < visible_contrast(ds.abs(), de.abs());
-            // Energy and tonal range are unsigned: a swapped light/dark
-            // edge can keep both while reversing the original structure.
-            // Do not flag a direction already reversed by the approved
-            // palette and coverage baseline.
-            let reversed = ds.abs() > t.flat_luminance
-                && de.abs() > t.flat_luminance
-                && ds * de > 0.0
-                && ds * dg < 0.0;
-            if (dg - de).abs() > t.structure_gradient || collapse || reversed {
-                m.structure_edge_mismatches += 1;
+            if masks.a[i] == 0 {
+                cell.active = false;
+                continue;
             }
-            if collapse {
+            let s = source.linear_rgb(i);
+            let g = candidate.linear_rgb(i);
+            let y = relative_luminance(s);
+            let yg = relative_luminance(g);
+            if y <= t.ink_luminance && yg > y + t.ink_luminance {
                 m.ink_detail_losses += 1;
-                lost_contrast = true;
             }
-            if ds.abs() > t.flat_luminance {
-                let center =
-                    *encoded_expected.get_or_insert_with(|| relative_luminance(expected_rgb));
-                let neighbor = relative_luminance(expected_neighbor);
-                let expected_contrast = (center - neighbor)
-                    .abs()
-                    .max(MIN_VISIBLE_RETENTION * ds.abs());
-                original_energy += f64::from(expected_contrast).powi(2);
-                proposal_energy += f64::from(dg).powi(2);
+            let region = masks.r[i];
+            let factor_opt = match last_color {
+                Some((prev, val)) if prev == region => val,
+                _ => {
+                    let val = colors.get(&region).copied();
+                    last_color = Some((region, val));
+                    val
+                }
+            };
+            if let Some(factor) = factor_opt {
+                let rendered_gain = rendered
+                    && alpha_sample(source, i) != 0
+                    && g.into_iter().zip(s).any(|(actual, input)| actual > input)
+                    && {
+                        let maximum = encoded_baseline_rgb(s, y, [1.0; 3], masks.a[i], cand_depth);
+                        g.into_iter()
+                            .zip(maximum)
+                            .any(|(actual, bound)| actual > bound + f32::EPSILON)
+                    };
+                let palette_outlier = if y > 0.10 {
+                    let expected = if rendered {
+                        let rgb = encoded_baseline_rgb(s, y, factor, masks.a[i], cand_depth);
+                        std::array::from_fn(|c| (rgb[c] / s[c].max(0.015)).min(1.0))
+                    } else {
+                        factor
+                    };
+                    let ratio = std::array::from_fn(|c| (g[c] / s[c].max(0.015)).min(1.0));
+                    oklab_delta_e(linear_srgb_to_oklab(ratio), linear_srgb_to_oklab(expected))
+                        > t.region_delta_e
+                } else {
+                    false
+                };
+                m.region_color_outliers += u64::from(rendered_gain || palette_outlier);
             }
+            let factor = factor_opt.unwrap_or([1.0; 3]);
+            let expected = baseline_luminance(s, y, factor, masks.a[i]);
+            src_lum[i] = y;
+            base_lum[i] = expected;
+            cand_lum[i] = yg;
+            tone_ranges
+                .entry(region)
+                .or_default()
+                .add([y, expected, yg]);
+            let [_, a, b] = linear_srgb_to_oklab(g);
+            let expected_rgb = encoded_baseline_rgb(s, y, factor, masks.a[i], cand_depth);
+            let [_, ea, eb] = linear_srgb_to_oklab(expected_rgb);
+            *cell = QaCell {
+                active: true,
+                region,
+                y,
+                yg,
+                expected,
+                a,
+                b,
+                ea,
+                eb,
+                encoded_lum: relative_luminance(expected_rgb),
+            };
+        }
+    };
+
+    if height > 0 {
+        prep_row(0, &mut cur_row, &mut m, &mut tone_ranges);
+    }
+    let compare_pair = |c: &QaCell,
+                        nj: &QaCell,
+                        m: &mut CorrespondenceMetrics,
+                        lost_contrast: &mut bool,
+                        original_energy: &mut f64,
+                        proposal_energy: &mut f64| {
+        if !nj.active || c.region != nj.region {
+            return;
+        }
+        let ds = c.y - nj.y;
+        let dg = c.yg - nj.yg;
+        let de = c.expected - nj.expected;
+        let expected_edge = if rendered {
+            [c.ea - nj.ea, c.eb - nj.eb]
+        } else {
+            [0.0; 2]
+        };
+        if ds.abs() <= t.flat_luminance
+            && (c.a - nj.a - expected_edge[0]).hypot(c.b - nj.b - expected_edge[1])
+                > t.chromatic_edge
+        {
+            m.novel_chromatic_edges += 1;
+        }
+        let collapse =
+            ds.abs() > t.flat_luminance && dg.abs() < visible_contrast(ds.abs(), de.abs());
+        let reversed = ds.abs() > t.flat_luminance
+            && de.abs() > t.flat_luminance
+            && ds * de > 0.0
+            && ds * dg < 0.0;
+        if (dg - de).abs() > t.structure_gradient || collapse || reversed {
+            m.structure_edge_mismatches += 1;
+        }
+        if collapse {
+            m.ink_detail_losses += 1;
+            *lost_contrast = true;
+        }
+        if ds.abs() > t.flat_luminance {
+            let expected_contrast = (c.encoded_lum - nj.encoded_lum)
+                .abs()
+                .max(MIN_VISIBLE_RETENTION * ds.abs());
+            *original_energy += f64::from(expected_contrast).powi(2);
+            *proposal_energy += f64::from(dg).powi(2);
+        }
+    };
+    for row in 0..height {
+        let has_next = row + 1 < height;
+        if has_next {
+            prep_row(row + 1, &mut next_row, &mut m, &mut tone_ranges);
+        }
+        for col in 0..width {
+            let c = &cur_row[col];
+            if !c.active {
+                continue;
+            }
+            if col + 1 < width {
+                compare_pair(
+                    c,
+                    &cur_row[col + 1],
+                    &mut m,
+                    &mut lost_contrast,
+                    &mut original_energy,
+                    &mut proposal_energy,
+                );
+            }
+            if has_next {
+                compare_pair(
+                    c,
+                    &next_row[col],
+                    &mut m,
+                    &mut lost_contrast,
+                    &mut original_energy,
+                    &mut proposal_energy,
+                );
+            }
+        }
+        if has_next {
+            std::mem::swap(&mut cur_row, &mut next_row);
         }
     }
     let collapsed_regions = tone_ranges
@@ -301,16 +406,9 @@ fn check_correspondence(
     m.ink_detail_losses += collapsed_regions;
     lost_contrast |= collapsed_regions != 0;
     visit_local_regions(masks, |_, pixels| {
-        let factor = colors.get(&masks.r[pixels[0]]).copied().unwrap_or([1.0; 3]);
         let mut range = ToneRange::default();
         for &i in pixels {
-            let s = source.linear_rgb(i);
-            let y = relative_luminance(s);
-            range.add([
-                y,
-                baseline_luminance(s, y, factor, masks.a[i]),
-                relative_luminance(candidate.linear_rgb(i)),
-            ]);
+            range.add([src_lum[i], base_lum[i], cand_lum[i]]);
         }
         m.structure_edge_mismatches += u64::from(range.lost(0.25));
     });

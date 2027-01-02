@@ -29,9 +29,19 @@ fn region_flat_field(
 ) -> ColorLayer {
     let mut alpha = masks.a.clone();
     let mut field_linear_rgb = vec![[0.0; 3]; n];
+    let mut last: Option<(u16, Option<[f32; 3]>)> = None;
     for (i, a) in alpha.iter_mut().enumerate() {
         if *a != 0 {
-            if let Some(&c) = colors.get(&masks.r[i]) {
+            let id = masks.r[i];
+            let color = match last {
+                Some((prev, c)) if prev == id => c,
+                _ => {
+                    let c = colors.get(&id).copied();
+                    last = Some((id, c));
+                    c
+                }
+            };
+            if let Some(c) = color {
                 field_linear_rgb[i] = c;
             } else {
                 *a = 0;
@@ -106,45 +116,65 @@ pub fn extract_smooth_field(
         })
         .collect();
     reject_unsupported_edge_ratios(masks, &layer.field_linear_rgb, &mut raw, config);
-    for (i, field) in layer.field_linear_rgb.iter_mut().enumerate() {
-        let Some(center) = raw[i] else {
-            continue;
-        };
-        let lum = relative_luminance(source.linear_rgb(i));
-        let mut sum = center.map(|v| 2.0 * v);
-        let mut weight = 2.0;
-        let mut invalid = false;
-        for j in neighbors(i, masks.width as usize, raw.len())
-            .into_iter()
-            .flatten()
-        {
-            if masks.r[i] != masks.r[j] {
-                continue;
-            }
-            let Some(other) = raw[j] else {
+    let w = masks.width as usize;
+    let h = masks.height as usize;
+    let mut src_lum = vec![0.0f32; n];
+    for (i, &item) in raw.iter().enumerate() {
+        if item.is_some() {
+            src_lum[i] = relative_luminance(source.linear_rgb(i));
+        }
+    }
+    for row in 0..h {
+        let base = row * w;
+        for col in 0..w {
+            let i = base + col;
+            let Some(center) = raw[i] else {
                 continue;
             };
-            if center
-                .into_iter()
-                .zip(other)
-                .any(|(a, b)| (a - b).abs() > config.max_ratio_jump)
-            {
-                invalid |= (lum - relative_luminance(source.linear_rgb(j))).abs()
-                    <= config.source_edge_threshold;
-                continue;
+            let lum = src_lum[i];
+            let region = masks.r[i];
+            let mut sum = center.map(|v| 2.0 * v);
+            let mut weight = 2.0;
+            let mut invalid = false;
+            let mut visit = |j: usize| {
+                if masks.r[j] != region {
+                    return;
+                }
+                let Some(other) = raw[j] else {
+                    return;
+                };
+                if (center[0] - other[0]).abs() > config.max_ratio_jump
+                    || (center[1] - other[1]).abs() > config.max_ratio_jump
+                    || (center[2] - other[2]).abs() > config.max_ratio_jump
+                {
+                    invalid |= (lum - src_lum[j]).abs() <= config.source_edge_threshold;
+                    return;
+                }
+                for c in 0..3 {
+                    sum[c] += other[c];
+                }
+                weight += 1.0;
+            };
+            if col > 0 {
+                visit(i - 1);
             }
-            for c in 0..3 {
-                sum[c] += other[c];
+            if col + 1 < w {
+                visit(i + 1);
             }
-            weight += 1.0;
-        }
-        if !invalid {
-            *field = sum.map(|x| x / weight);
+            if row > 0 {
+                visit(i - w);
+            }
+            if row + 1 < h {
+                visit(i + w);
+            }
+            if !invalid {
+                layer.field_linear_rgb[i] = sum.map(|x| x / weight);
+            }
         }
     }
     drop(raw);
-    retain_source_shading(source, masks, &mut layer, config.epsilon);
-    restore_local_shading(source, masks, &mut layer, &colors);
+    retain_source_shading(source, masks, &mut layer, config.epsilon, &src_lum);
+    restore_local_shading(source, masks, &mut layer, &colors, &mut src_lum);
     Ok(layer)
 }
 
@@ -159,6 +189,7 @@ fn reject_unsupported_edge_ratios(
 ) {
     const BAND: u8 = 3;
     let w = masks.width as usize;
+    let h = masks.height as usize;
     let n = raw.len();
     if !(0..n).any(|i| masks.protected(i)) {
         return;
@@ -166,34 +197,47 @@ fn reject_unsupported_edge_ratios(
 
     // Two sweeps give the capped four-connected distance to protection.
     let mut depth = vec![BAND + 1; n];
-    for i in 0..n {
-        if masks.protected(i) {
-            depth[i] = 0;
-            continue;
-        }
-        if i >= w {
-            depth[i] = depth[i].min(depth[i - w] + 1);
-        }
-        if !i.is_multiple_of(w) {
-            depth[i] = depth[i].min(depth[i - 1] + 1);
+    for row in 0..h {
+        let base = row * w;
+        for col in 0..w {
+            let i = base + col;
+            if masks.protected(i) {
+                depth[i] = 0;
+                continue;
+            }
+            let mut d = depth[i];
+            if row > 0 {
+                d = d.min(depth[i - w] + 1);
+            }
+            if col > 0 {
+                d = d.min(depth[i - 1] + 1);
+            }
+            depth[i] = d;
         }
     }
-    for i in (0..n).rev() {
-        if i + w < n {
-            depth[i] = depth[i].min(depth[i + w] + 1);
-        }
-        if i % w + 1 < w {
-            depth[i] = depth[i].min(depth[i + 1] + 1);
+    let mut buckets: [Vec<usize>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for row in (0..h).rev() {
+        let base = row * w;
+        for col in (0..w).rev() {
+            let i = base + col;
+            let mut d = depth[i];
+            if row + 1 < h {
+                d = d.min(depth[i + w] + 1);
+            }
+            if col + 1 < w {
+                d = d.min(depth[i + 1] + 1);
+            }
+            depth[i] = d;
+            if (1..=BAND).contains(&d) && raw[i].is_some() {
+                buckets[(d - 1) as usize].push(i);
+            }
         }
     }
 
     // Work outwards. A strip of misplaced ink cannot validate itself.
     // Clearing a ratio preserves the approved flat field already in the layer.
     for d in (1..=BAND).rev() {
-        for i in 0..n {
-            if depth[i] != d {
-                continue;
-            }
+        for &i in &buckets[(d - 1) as usize] {
             let Some(center) = raw[i] else { continue };
             let consistent = |other: [f32; 3]| {
                 center
@@ -229,31 +273,56 @@ fn restore_local_shading(
     masks: &MaskBuffers,
     layer: &mut ColorLayer,
     colors: &BTreeMap<u16, [f32; 3]>,
+    src_lum: &mut [f32],
 ) {
+    let n = layer.alpha.len();
     let (width, height) = (masks.width as usize, masks.height as usize);
+    let mut base_lum = vec![0.0f32; n];
+    let mut field_lum = vec![0.0f32; n];
+    let mut last: Option<(u16, Option<[f32; 3]>)> = None;
+    for i in 0..n {
+        if layer.alpha[i] == 0 || source.alpha_is_zero(i) {
+            continue;
+        }
+        let id = masks.r[i];
+        let factor = match last {
+            Some((prev, c)) if prev == id => c,
+            _ => {
+                let c = colors.get(&id).copied();
+                last = Some((id, c));
+                c
+            }
+        };
+        if let Some(factor) = factor {
+            let rgb = source.linear_rgb(i);
+            let y = if src_lum[i] > 0.0 {
+                src_lum[i]
+            } else {
+                let y = relative_luminance(rgb);
+                src_lum[i] = y;
+                y
+            };
+            let a = layer.alpha[i];
+            base_lum[i] = baseline_luminance(rgb, y, factor, a);
+            field_lum[i] = baseline_luminance(rgb, y, layer.field_linear_rgb[i], a);
+        }
+    }
     let mut weights = Vec::new();
     visit_local_regions_where(
         masks,
         |i| !source.alpha_is_zero(i),
         |window, pixels| {
-            let Some(&factor) = colors.get(&masks.r[pixels[0]]) else {
+            if !colors.contains_key(&masks.r[pixels[0]]) {
                 return;
-            };
+            }
             let mut range = ToneRange::default();
             for &i in pixels {
-                let rgb = source.linear_rgb(i);
-                let y = relative_luminance(rgb);
-                let a = layer.alpha[i];
-                range.add([
-                    y,
-                    baseline_luminance(rgb, y, factor, a),
-                    baseline_luminance(rgb, y, layer.field_linear_rgb[i], a),
-                ]);
+                range.add([src_lum[i], base_lum[i], field_lum[i]]);
             }
             // Restore more contrast than QA requires, leaving room for output quantization.
             if range.lost(0.5) {
                 if weights.is_empty() {
-                    weights.resize(layer.alpha.len(), 0u8);
+                    weights.resize(n, 0u8);
                 }
                 for &i in pixels {
                     weights[i] = weights[i].max(window.blend_weight(i, width, height));
@@ -293,14 +362,20 @@ fn retain_source_shading(
     masks: &MaskBuffers,
     layer: &mut ColorLayer,
     epsilon: f32,
+    src_lum: &[f32],
 ) {
-    let log_source = |i| f64::from(relative_luminance(source.linear_rgb(i)).max(epsilon)).ln();
     let mut fits = BTreeMap::<u16, LogFit>::new();
     for (i, &field) in layer.field_linear_rgb.iter().enumerate() {
         if layer.alpha[i] != 0 && !source.alpha_is_zero(i) && relative_luminance(field) > epsilon {
-            fits.entry(masks.r[i])
-                .or_default()
-                .add(log_source(i), f64::from(relative_luminance(field)).ln());
+            let sy = if src_lum[i] > 0.0 {
+                src_lum[i]
+            } else {
+                relative_luminance(source.linear_rgb(i))
+            };
+            fits.entry(masks.r[i]).or_default().add(
+                f64::from(sy.max(epsilon)).ln(),
+                f64::from(relative_luminance(field)).ln(),
+            );
         }
     }
     let corrections: BTreeMap<_, _> = fits
@@ -311,12 +386,20 @@ fn retain_source_shading(
             (fit.variance > 1e-6 && slope < -0.3).then_some((id, (fit.source_mean, -0.3 - slope)))
         })
         .collect();
+    if corrections.is_empty() {
+        return;
+    }
     for (i, field) in layer.field_linear_rgb.iter_mut().enumerate() {
         if layer.alpha[i] != 0
             && !source.alpha_is_zero(i)
             && let Some(&(mean, slope)) = corrections.get(&masks.r[i])
         {
-            let scale = ((log_source(i) - mean) * slope).exp() as f32;
+            let sy = if src_lum[i] > 0.0 {
+                src_lum[i]
+            } else {
+                relative_luminance(source.linear_rgb(i))
+            };
+            let scale = ((f64::from(sy.max(epsilon)).ln() - mean) * slope).exp() as f32;
             let peak = field.iter().copied().fold(0.0, f32::max);
             if peak > 0.0 {
                 *field = field.map(|value| value * scale.min(1.0 / peak));

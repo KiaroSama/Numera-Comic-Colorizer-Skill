@@ -5,7 +5,6 @@ use crate::{
 use colorizer_ir::{ColorizerError, ColorizerResult};
 use image::{DynamicImage, GrayImage};
 use imageproc::region_labelling::{Connectivity, connected_components};
-use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProtectionKind {
@@ -33,21 +32,45 @@ struct Component {
     area: u32,
 }
 
-fn census(labels: &image::ImageBuffer<image::Luma<u32>, Vec<u32>>) -> BTreeMap<u32, Component> {
-    let mut components = BTreeMap::<u32, Component>::new();
-    for (x, y, pixel) in labels.enumerate_pixels() {
-        let k = pixel.0[0];
-        if k == 0 {
-            continue;
+fn census(labels: &image::ImageBuffer<image::Luma<u32>, Vec<u32>>) -> Vec<(u32, Component)> {
+    let width = labels.width() as usize;
+    let height = labels.height() as usize;
+    let raw = labels.as_raw();
+    let mut components = Vec::<Component>::new();
+    for y in 0..height {
+        let row = &raw[y * width..(y + 1) * width];
+        let yu = y as u32;
+        for (x, &k) in row.iter().enumerate() {
+            if k == 0 {
+                continue;
+            }
+            let idx = k as usize;
+            if idx >= components.len() {
+                components.resize(
+                    idx + 1,
+                    Component {
+                        bounds: [0, 0, 0, 0],
+                        area: 0,
+                    },
+                );
+            }
+            let xu = x as u32;
+            let row = &mut components[idx];
+            if row.area == 0 {
+                row.bounds = [xu, yu, 1, 1];
+            } else {
+                row.bounds = union(row.bounds, [xu, yu, 1, 1]);
+            }
+            row.area += 1;
         }
-        let row = components.entry(k).or_insert(Component {
-            bounds: [x, y, 1, 1],
-            area: 0,
-        });
-        row.bounds = union(row.bounds, [x, y, 1, 1]);
-        row.area += 1;
     }
     components
+        .into_iter()
+        .enumerate()
+        .skip(1)
+        .filter(|(_, c)| c.area > 0)
+        .map(|(id, c)| (id as u32, c))
+        .collect()
 }
 
 fn paint(mask: &mut [u8], width: u32, rect: Rect) {
@@ -189,24 +212,47 @@ pub fn detect_protection(img: &DynamicImage, halo: u32) -> ColorizerResult<Detec
     let mut uncertain = vec![0; pixels as usize];
     let mut shapes = Vec::new();
     let mut glyphs = Vec::new();
+    let luma_raw = luma.as_raw();
+    let w = size[0] as usize;
+    let h = size[1] as usize;
+    let mut binary = GrayImage::new(size[0], size[1]);
     for pass in 0..3 {
-        let binary = GrayImage::from_fn(size[0], size[1], |x, y| {
-            let v = luma.get_pixel(x, y).0[0];
-            // Local contrast recovers outlines merged with their fill by global Otsu.
-            let selected = match pass {
-                0 => v <= threshold,
-                1 => v > threshold,
-                _ => [
-                    (x.saturating_sub(1), y),
-                    ((x + 1).min(size[0] - 1), y),
-                    (x, y.saturating_sub(1)),
-                    (x, (y + 1).min(size[1] - 1)),
-                ]
-                .into_iter()
-                .any(|(nx, ny)| v.abs_diff(luma.get_pixel(nx, ny).0[0]) >= 40),
-            };
-            image::Luma([if selected { 255 } else { 0 }])
-        });
+        let bin_raw = binary.as_mut();
+        match pass {
+            0 => {
+                for (dst, &v) in bin_raw.iter_mut().zip(luma_raw) {
+                    *dst = if v <= threshold { 255 } else { 0 };
+                }
+            }
+            1 => {
+                for (dst, &v) in bin_raw.iter_mut().zip(luma_raw) {
+                    *dst = if v > threshold { 255 } else { 0 };
+                }
+            }
+            _ => {
+                for y in 0..h {
+                    let row = y * w;
+                    let up = y.saturating_sub(1) * w;
+                    let down = (y + 1).min(h - 1) * w;
+                    for x in 0..w {
+                        let v = luma_raw[row + x];
+                        let left = luma_raw[row + x.saturating_sub(1)];
+                        let right = luma_raw[row + (x + 1).min(w - 1)];
+                        let top = luma_raw[up + x];
+                        let bot = luma_raw[down + x];
+                        bin_raw[row + x] = if v.abs_diff(left) >= 40
+                            || v.abs_diff(right) >= 40
+                            || v.abs_diff(top) >= 40
+                            || v.abs_diff(bot) >= 40
+                        {
+                            255
+                        } else {
+                            0
+                        };
+                    }
+                }
+            }
+        }
         let labels = connected_components(&binary, Connectivity::Eight, image::Luma([0]));
         let components = census(&labels);
         for (id, c) in components {
@@ -274,19 +320,13 @@ pub fn detect_protection(img: &DynamicImage, halo: u32) -> ColorizerResult<Detec
     glyphs.dedup();
     marks(&mut protected, &mut shapes, glyphs, size, halo);
     for horizontal in [true, false] {
-        let (lines, along) = if horizontal {
-            (size[1], size[0])
-        } else {
-            (size[0], size[1])
-        };
-        let clear = |line| {
-            (0..along).all(|i| {
-                if horizontal {
-                    luma.get_pixel(i, line).0[0] >= 250
-                } else {
-                    luma.get_pixel(line, i).0[0] >= 250
-                }
-            })
+        let (lines, along) = if horizontal { (h, w) } else { (w, h) };
+        let clear = |line: usize| {
+            if horizontal {
+                luma_raw[line * w..(line + 1) * w].iter().all(|&v| v >= 250)
+            } else {
+                (0..h).all(|y| luma_raw[y * w + line] >= 250)
+            }
         };
         let mut pos = 0;
         while pos < lines {
@@ -300,9 +340,9 @@ pub fn detect_protection(img: &DynamicImage, halo: u32) -> ColorizerResult<Detec
             }
             if pos - start >= 2 && pos - start <= lines / 6 && (start > 0 || pos < lines) {
                 let bounds = if horizontal {
-                    [0, start, along, pos - start]
+                    [0, start as u32, along as u32, (pos - start) as u32]
                 } else {
-                    [start, 0, pos - start, along]
+                    [start as u32, 0, (pos - start) as u32, along as u32]
                 };
                 let bounds = pad(bounds, halo, size);
                 paint(&mut protected, size[0], bounds);

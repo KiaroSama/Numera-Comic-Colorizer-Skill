@@ -1,4 +1,4 @@
-use crate::{CoreError, CoreResult, srgb_to_linear};
+use crate::{CoreError, CoreResult, srgb_to_linear, srgb_u8_to_linear};
 use std::collections::BTreeMap;
 pub(crate) fn pixel_count(w: u32, h: u32) -> CoreResult<usize> {
     let n = u64::from(w) * u64::from(h);
@@ -69,14 +69,16 @@ impl CanonicalImage {
     }
     pub fn linear_rgb(&self, i: usize) -> [f32; 3] {
         let p = self.pixel_bytes(i);
-        std::array::from_fn(|c| {
-            srgb_to_linear(match self.depth {
-                BitDepth::Rgba8 => f32::from(p[c]) / 255.0,
-                BitDepth::Rgba16 => {
-                    f32::from(u16::from_le_bytes([p[2 * c], p[2 * c + 1]])) / 65535.0
-                }
-            })
-        })
+        match self.depth {
+            BitDepth::Rgba8 => [
+                srgb_u8_to_linear(p[0]),
+                srgb_u8_to_linear(p[1]),
+                srgb_u8_to_linear(p[2]),
+            ],
+            BitDepth::Rgba16 => std::array::from_fn(|c| {
+                srgb_to_linear(f32::from(u16::from_le_bytes([p[2 * c], p[2 * c + 1]])) / 65535.0)
+            }),
+        }
     }
 }
 #[derive(Clone, Debug)]

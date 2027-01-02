@@ -87,12 +87,14 @@ pub(crate) fn visit_local_regions_where(
     let (width, height) = (masks.width as usize, masks.height as usize);
     let mut visited = Vec::new();
     let mut component = Vec::new();
+    let mut queue = Vec::new();
     for size in [32usize, 64, 128] {
         let (w, h) = (width.min(size), height.min(size));
         visit_windows(
             masks,
             &mut visited,
             &mut component,
+            &mut queue,
             (w, h),
             size / 2,
             &eligible,
@@ -104,16 +106,20 @@ pub(crate) fn visit_local_regions_where(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn visit_windows(
     masks: &MaskBuffers,
     visited: &mut Vec<bool>,
     component: &mut Vec<usize>,
+    queue: &mut Vec<(usize, usize)>,
     (w, h): (usize, usize),
     step: usize,
     eligible: &impl Fn(usize) -> bool,
     visit: &mut impl FnMut(ToneWindow, &[usize]),
 ) {
     let (width, height) = (masks.width as usize, masks.height as usize);
+    let alpha = &masks.a;
+    let regions = &masks.r;
     visited.resize(w * h, false);
     for y in (0..height - h).step_by(step).chain([height - h]) {
         for x in (0..width - w).step_by(step).chain([width - w]) {
@@ -124,33 +130,83 @@ fn visit_windows(
                 width: w,
                 height: h,
             };
-            let global = |i: usize| (y + i / w) * width + x + i % w;
-            for start in 0..w * h {
-                let i = global(start);
-                if visited[start] || masks.a[i] == 0 || !eligible(i) {
-                    continue;
-                }
-                let region = masks.r[i];
-                component.clear();
-                component.push(start);
-                visited[start] = true;
-                let mut cursor = 0;
-                while cursor < component.len() {
-                    let j = component[cursor];
-                    for next in crate::field::neighbors(j, w, w * h).into_iter().flatten() {
-                        if !visited[next] {
-                            let k = global(next);
-                            if masks.a[k] != 0 && masks.r[k] == region && eligible(k) {
-                                visited[next] = true;
-                                component.push(next);
+            for sy in 0..h {
+                let row_local = sy * w;
+                let row_global = (y + sy) * width + x;
+                for sx in 0..w {
+                    let start = row_local + sx;
+                    let i = row_global + sx;
+                    if visited[start] || alpha[i] == 0 || !eligible(i) {
+                        continue;
+                    }
+                    let region = regions[i];
+                    component.clear();
+                    queue.clear();
+                    visited[start] = true;
+                    queue.push((sx, sy));
+                    component.push(i);
+                    let mut cursor = 0;
+                    while cursor < queue.len() {
+                        let (cx, cy) = queue[cursor];
+                        cursor += 1;
+                        let cl = cy * w + cx;
+                        let cg = (y + cy) * width + x + cx;
+                        if cx > 0 {
+                            let nl = cl - 1;
+                            let ng = cg - 1;
+                            if !visited[nl]
+                                && alpha[ng] != 0
+                                && regions[ng] == region
+                                && eligible(ng)
+                            {
+                                visited[nl] = true;
+                                queue.push((cx - 1, cy));
+                                component.push(ng);
+                            }
+                        }
+                        if cx + 1 < w {
+                            let nl = cl + 1;
+                            let ng = cg + 1;
+                            if !visited[nl]
+                                && alpha[ng] != 0
+                                && regions[ng] == region
+                                && eligible(ng)
+                            {
+                                visited[nl] = true;
+                                queue.push((cx + 1, cy));
+                                component.push(ng);
+                            }
+                        }
+                        if cy > 0 {
+                            let nl = cl - w;
+                            let ng = cg - width;
+                            if !visited[nl]
+                                && alpha[ng] != 0
+                                && regions[ng] == region
+                                && eligible(ng)
+                            {
+                                visited[nl] = true;
+                                queue.push((cx, cy - 1));
+                                component.push(ng);
+                            }
+                        }
+                        if cy + 1 < h {
+                            let nl = cl + w;
+                            let ng = cg + width;
+                            if !visited[nl]
+                                && alpha[ng] != 0
+                                && regions[ng] == region
+                                && eligible(ng)
+                            {
+                                visited[nl] = true;
+                                queue.push((cx, cy + 1));
+                                component.push(ng);
                             }
                         }
                     }
-                    component[cursor] = global(j);
-                    cursor += 1;
-                }
-                if component.len() > 1 {
-                    visit(window, component);
+                    if component.len() > 1 {
+                        visit(window, component);
+                    }
                 }
             }
         }

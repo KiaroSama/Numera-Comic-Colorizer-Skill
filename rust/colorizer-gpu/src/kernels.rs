@@ -18,11 +18,14 @@ pub struct GpuComputeKernel {
     dispatch: Mutex<Option<Readback>>,
 }
 struct Readback {
+    source: wgpu::Buffer,
+    field: wgpu::Buffer,
     result: wgpu::Buffer,
     staging: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
 }
 impl Readback {
-    fn new(device: &wgpu::Device, size: u64) -> Self {
+    fn new(device: &wgpu::Device, pipeline: &wgpu::ComputePipeline, size: u64) -> Self {
         let buffer = |usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
@@ -31,9 +34,26 @@ impl Readback {
                 mapped_at_creation: false,
             })
         };
+        let source = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
+        let field = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
+        let result = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        let staging = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[(0, &source), (1, &field), (2, &result)].map(|(binding, buf)| {
+                wgpu::BindGroupEntry {
+                    binding,
+                    resource: buf.as_entire_binding(),
+                }
+            }),
+        });
         Self {
-            result: buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC),
-            staging: buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST),
+            source,
+            field,
+            result,
+            staging,
+            bind_group,
         }
     }
 }
@@ -97,40 +117,16 @@ impl GpuComputeKernel {
         output: &mut [[f32; 4]],
     ) -> CoreResult<()> {
         let device = &self.device;
-        let input = |bytes: &[u8]| -> CoreResult<wgpu::Buffer> {
-            // wgpu's create_buffer_init panics if its mapped-range acquisition fails.
-            let buffer = scoped(device, || {
-                Ok(device.create_buffer(&wgpu::BufferDescriptor {
-                    label: None,
-                    size: bytes.len() as u64,
-                    usage: wgpu::BufferUsages::STORAGE,
-                    mapped_at_creation: true,
-                }))
-            })?;
-            let mut view = buffer.get_mapped_range_mut(..).map_err(backend)?;
-            view.copy_from_slice(bytes);
-            drop(view);
-            buffer.unmap();
-            Ok(buffer)
-        };
         let size = std::mem::size_of_val(source) as u64;
-        let source = input(bytemuck::cast_slice(source))?;
-        let field = input(bytemuck::cast_slice(field))?;
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &self.pipeline.get_bind_group_layout(0),
-            entries: &[(0, &source), (1, &field), (2, &readback.result)].map(
-                |(binding, buffer)| wgpu::BindGroupEntry {
-                    binding,
-                    resource: buffer.as_entire_binding(),
-                },
-            ),
-        });
+        self.queue
+            .write_buffer(&readback.source, 0, bytemuck::cast_slice(source));
+        self.queue
+            .write_buffer(&readback.field, 0, bytemuck::cast_slice(field));
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &group, &[]);
+            pass.set_bind_group(0, &readback.bind_group, &[]);
             pass.dispatch_workgroups((output.len() as u32).div_ceil(64), 1, 1);
         }
         encoder.copy_buffer_to_buffer(&readback.result, 0, &readback.staging, 0, size);
@@ -202,7 +198,7 @@ impl ComputeKernel for GpuComputeKernel {
         let result = (|| {
             if readback.is_none() {
                 *readback = Some(scoped(&self.device, || {
-                    Ok(Readback::new(&self.device, tile_bytes))
+                    Ok(Readback::new(&self.device, &self.pipeline, tile_bytes))
                 })?);
             }
             let buffers = readback

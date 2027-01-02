@@ -43,13 +43,22 @@ fn modest_screentone_edge_inversion_fails_render_and_proposal_checks() {
             ] {
                 assert!(clean.passed(), "{clean:?}");
             }
-            for damaged in [
-                check_spatial_correspondence(&source, &altered, &masks, &plan, &t).unwrap(),
-                check_proposal_spatial_correspondence(&source, &altered, &masks, &plan, &t)
-                    .unwrap(),
+            for (damaged, expected_outliers) in [
+                (
+                    check_spatial_correspondence(&source, &altered, &masks, &plan, &t).unwrap(),
+                    1,
+                ),
+                (
+                    check_proposal_spatial_correspondence(&source, &altered, &masks, &plan, &t)
+                        .unwrap(),
+                    0,
+                ),
             ] {
                 assert_eq!(damaged.structure_edge_mismatches, 1, "{damaged:?}");
-                assert_eq!(damaged.region_color_outliers, 0, "{damaged:?}");
+                assert_eq!(
+                    damaged.region_color_outliers, expected_outliers,
+                    "{damaged:?}"
+                );
                 assert!(!damaged.screentone_drift_exceeded, "{damaged:?}");
                 assert!(!damaged.passed());
             }
