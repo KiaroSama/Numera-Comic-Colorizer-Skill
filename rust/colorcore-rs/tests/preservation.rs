@@ -776,3 +776,80 @@ fn a_moderately_darker_host_sample_cannot_consume_a_one_pixel_highlight() {
     .unwrap();
     assert_eq!(output.bytes(), baseline.image.bytes());
 }
+
+#[test]
+fn invisible_source_rgb_cannot_change_visible_smooth_shading() {
+    let (_, masks, mut plan) = fixture(&[255; 3]);
+    plan.regions.insert(1, RegionColor::from_srgb([220; 3]));
+    for depth in [BitDepth::Rgba8, BitDepth::Rgba16] {
+        let max = match depth {
+            BitDepth::Rgba8 => u16::from(u8::MAX),
+            BitDepth::Rgba16 => u16::MAX,
+        };
+        let image = |mut samples: [(u8, u16); 3], hidden_index| {
+            samples.swap(2, hidden_index);
+            let bytes = match depth {
+                BitDepth::Rgba8 => samples
+                    .into_iter()
+                    .flat_map(|(g, a)| [g, g, g, a as u8])
+                    .collect(),
+                BitDepth::Rgba16 => samples
+                    .into_iter()
+                    .flat_map(|(g, a)| {
+                        let g = u16::from(g) * 257;
+                        [g, g, g, a].into_iter().flat_map(u16::to_le_bytes)
+                    })
+                    .collect(),
+            };
+            CanonicalImage::new(3, 1, depth, bytes).unwrap()
+        };
+        for hidden_index in [1, 2] {
+            let render = |gray, opacity, coverage: &MaskBuffers| {
+                let source = image([(200, max), (200, max), (gray, opacity)], hidden_index);
+                // This third raw ratio already exceeds 1.01 on main, independent
+                // of the proposed transparent-ratio rejection in the raw stage.
+                let proposal = image([(140, max), (140, max), (255, opacity)], hidden_index);
+                let layer = extract_smooth_field(
+                    &source,
+                    &proposal,
+                    coverage,
+                    &plan,
+                    &SmoothFieldConfig::default(),
+                )
+                .unwrap();
+                let output = compose_page(
+                    &source,
+                    coverage,
+                    &layer,
+                    &ComposeOptions::default(),
+                    &CpuComputeKernel,
+                )
+                .unwrap()
+                .image;
+                let stride = depth.bytes_per_pixel();
+                let alpha_start = stride * 3 / 4;
+                for i in 0..3 {
+                    assert_eq!(
+                        &output.pixel_bytes(i)[alpha_start..],
+                        &source.pixel_bytes(i)[alpha_start..]
+                    );
+                }
+                output
+            };
+            let baseline = render(200, 0, &masks);
+            let changed = render(150, 0, &masks);
+            let mut disconnected = masks.clone();
+            disconnected.a[hidden_index] = 0;
+            let masked = render(150, 0, &disconnected);
+            // A native alpha sample of one is still evidence, even in RGBA16.
+            let partial = render(150, 1, &masks);
+            let opaque = render(150, max, &masks);
+            for i in (0..3).filter(|&i| i != hidden_index) {
+                assert_eq!(baseline.pixel_bytes(i), changed.pixel_bytes(i));
+                assert_eq!(changed.pixel_bytes(i), masked.pixel_bytes(i));
+                assert_eq!(partial.pixel_bytes(i), opaque.pixel_bytes(i));
+                assert_ne!(partial.pixel_bytes(i), changed.pixel_bytes(i));
+            }
+        }
+    }
+}

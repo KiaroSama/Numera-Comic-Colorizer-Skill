@@ -1,4 +1,4 @@
-use crate::local_tone::{FEATHER_PIXELS, ToneRange, baseline_luminance, visit_local_regions};
+use crate::local_tone::{FEATHER_PIXELS, ToneRange, baseline_luminance, visit_local_regions_where};
 use crate::*;
 use std::collections::BTreeMap;
 
@@ -223,6 +223,16 @@ fn reject_unsupported_edge_ratios(
     }
 }
 
+// Native alpha, not rounded display opacity, determines whether source RGB
+// contributes visual evidence. Manual coverage can include transparent pixels.
+fn source_visible(source: &CanonicalImage, i: usize) -> bool {
+    let pixel = source.pixel_bytes(i);
+    match source.bit_depth() {
+        BitDepth::Rgba8 => pixel[3] != 0,
+        BitDepth::Rgba16 => pixel[6] != 0 || pixel[7] != 0,
+    }
+}
+
 fn restore_local_shading(
     source: &CanonicalImage,
     masks: &MaskBuffers,
@@ -231,31 +241,35 @@ fn restore_local_shading(
 ) {
     let (width, height) = (masks.width as usize, masks.height as usize);
     let mut weights = Vec::new();
-    visit_local_regions(masks, |window, pixels| {
-        let Some(&factor) = colors.get(&masks.r[pixels[0]]) else {
-            return;
-        };
-        let mut range = ToneRange::default();
-        for &i in pixels {
-            let rgb = source.linear_rgb(i);
-            let y = relative_luminance(rgb);
-            let a = layer.alpha[i];
-            range.add([
-                y,
-                baseline_luminance(rgb, y, factor, a),
-                baseline_luminance(rgb, y, layer.field_linear_rgb[i], a),
-            ]);
-        }
-        // Restore more contrast than QA requires, leaving room for output quantization.
-        if range.lost(0.5) {
-            if weights.is_empty() {
-                weights.resize(layer.alpha.len(), 0u8);
-            }
+    visit_local_regions_where(
+        masks,
+        |i| source_visible(source, i),
+        |window, pixels| {
+            let Some(&factor) = colors.get(&masks.r[pixels[0]]) else {
+                return;
+            };
+            let mut range = ToneRange::default();
             for &i in pixels {
-                weights[i] = weights[i].max(window.blend_weight(i, width, height));
+                let rgb = source.linear_rgb(i);
+                let y = relative_luminance(rgb);
+                let a = layer.alpha[i];
+                range.add([
+                    y,
+                    baseline_luminance(rgb, y, factor, a),
+                    baseline_luminance(rgb, y, layer.field_linear_rgb[i], a),
+                ]);
             }
-        }
-    });
+            // Restore more contrast than QA requires, leaving room for output quantization.
+            if range.lost(0.5) {
+                if weights.is_empty() {
+                    weights.resize(layer.alpha.len(), 0u8);
+                }
+                for &i in pixels {
+                    weights[i] = weights[i].max(window.blend_weight(i, width, height));
+                }
+            }
+        },
+    );
     for (i, weight) in weights.into_iter().enumerate().filter(|&(_, w)| w != 0) {
         let factor = colors[&masks.r[i]];
         let t = f32::from(weight) / FEATHER_PIXELS as f32;
@@ -292,7 +306,7 @@ fn retain_source_shading(
     let log_source = |i| f64::from(relative_luminance(source.linear_rgb(i)).max(epsilon)).ln();
     let mut fits = BTreeMap::<u16, LogFit>::new();
     for (i, &field) in layer.field_linear_rgb.iter().enumerate() {
-        if layer.alpha[i] != 0 && relative_luminance(field) > epsilon {
+        if layer.alpha[i] != 0 && source_visible(source, i) && relative_luminance(field) > epsilon {
             fits.entry(masks.r[i])
                 .or_default()
                 .add(log_source(i), f64::from(relative_luminance(field)).ln());
@@ -308,6 +322,7 @@ fn retain_source_shading(
         .collect();
     for (i, field) in layer.field_linear_rgb.iter_mut().enumerate() {
         if layer.alpha[i] != 0
+            && source_visible(source, i)
             && let Some(&(mean, slope)) = corrections.get(&masks.r[i])
         {
             let scale = ((log_source(i) - mean) * slope).exp() as f32;
