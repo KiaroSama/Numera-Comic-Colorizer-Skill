@@ -319,6 +319,73 @@ fn smooth_proposal_retains_one_copy_of_source_tone() {
         assert!((output.linear_rgb(i)[0] - s * s * expected(i)[0]).abs() > 0.04);
     }
     assert!(layer.field_linear_rgb[7][0] - layer.field_linear_rgb[1][0] > 0.19);
+    smooth_proposal_ignores_fully_transparent_samples();
+}
+
+fn smooth_proposal_ignores_fully_transparent_samples() {
+    let (_, masks, mut plan) = fixture(&[255; 2]);
+    plan.regions.insert(1, RegionColor::from_srgb([170; 3]));
+    for depth in [BitDepth::Rgba8, BitDepth::Rgba16] {
+        let max = match depth {
+            BitDepth::Rgba8 => u16::from(u8::MAX),
+            BitDepth::Rgba16 => u16::MAX,
+        };
+        let pair = |gray: [u8; 2], alpha: u16| {
+            let samples = [
+                (u16::from(gray[0]) * (max / 255), max),
+                (u16::from(gray[1]) * (max / 255), alpha),
+            ];
+            let bytes = match depth {
+                BitDepth::Rgba8 => samples
+                    .into_iter()
+                    .flat_map(|(rgb, a)| [rgb as u8, rgb as u8, rgb as u8, a as u8])
+                    .collect(),
+                BitDepth::Rgba16 => samples
+                    .into_iter()
+                    .flat_map(|(rgb, a)| [rgb, rgb, rgb, a].into_iter().flat_map(u16::to_le_bytes))
+                    .collect(),
+            };
+            CanonicalImage::new(2, 1, depth, bytes).unwrap()
+        };
+        // Keep manual coverage positive at both pixels. Only a zero native
+        // source or proposal alpha should invalidate the second ratio.
+        for (source_alpha, candidate_alpha) in [(0, max), (max, 0), (0, 0), (1, 1), (max, max)] {
+            let source = pair([255; 2], source_alpha);
+            let uniform = pair([170; 2], candidate_alpha);
+            let shifted = pair([170, 185], candidate_alpha);
+            let extract = |candidate: &CanonicalImage| {
+                extract_smooth_field(
+                    &source,
+                    candidate,
+                    &masks,
+                    &plan,
+                    &SmoothFieldConfig::default(),
+                )
+                .unwrap()
+            };
+            let (baseline, altered) = (extract(&uniform), extract(&shifted));
+            let render = |layer: &ColorLayer| {
+                compose_page(
+                    &source,
+                    &masks,
+                    layer,
+                    &ComposeOptions::default(),
+                    &CpuComputeKernel,
+                )
+                .unwrap()
+                .image
+            };
+            let (before, after) = (render(&baseline), render(&altered));
+            assert_eq!(baseline.alpha, altered.alpha);
+            if source_alpha == 0 || candidate_alpha == 0 {
+                assert_eq!(baseline.field_linear_rgb[0], altered.field_linear_rgb[0]);
+                assert_eq!(before.pixel_bytes(0), after.pixel_bytes(0));
+            } else {
+                assert!(altered.field_linear_rgb[0][0] - baseline.field_linear_rgb[0][0] > 0.02);
+                assert_ne!(before.pixel_bytes(0), after.pixel_bytes(0));
+            }
+        }
+    }
 }
 
 #[test]
