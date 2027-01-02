@@ -348,10 +348,10 @@ fn ink_control(
         measure(&good)?.passed()
             && erasure.ink_detail_losses > 0
             && erasure.structure_edge_mismatches > 0
-            && erasure.region_color_outliers == 0
+            && erasure.region_color_outliers > 0
             && chroma.region_color_outliers > 0
             && chroma.ink_detail_losses == 0,
-        "The intact fine line passes, erased ink fails with structural loss and no color outliers, and wrong color alone has no ink loss.",
+        "The intact fine line passes, erased ink fails with structural loss and rendered gain, and wrong color alone has no ink loss.",
     )
 }
 
