@@ -573,3 +573,4 @@ fn accumulating_material_banks_reject_oversized_writes_and_keep_review_usable() 
 
 #[path = "correspondence_final_review.rs"]
 mod correspondence_final_review;
+use correspondence_final_review::artifact_hashes;

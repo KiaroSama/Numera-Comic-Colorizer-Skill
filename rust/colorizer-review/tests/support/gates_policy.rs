@@ -31,7 +31,7 @@ fn publication_and_review_retain_the_same_workspace_lock() {
 
 #[test]
 fn checked_in_policy_is_exactly_the_builtin_policy() {
-    let text = include_str!("../../../config/qa-policy.json");
+    let text = include_str!("../../../../config/qa-policy.json");
     let policy = QaPolicy::from_json(text.as_bytes()).unwrap();
     assert_eq!(policy, QaPolicy::builtin().unwrap());
     assert_eq!(policy.defects.len(), 15);
@@ -74,13 +74,12 @@ fn detects_a_same_luminance_chromatic_edge() {
 
 #[test]
 fn mandatory_artwork_cannot_be_painted_out_of_the_editable_mask() {
-    let f = Fixture::new();
-    f.write_inputs(true);
-    f.refresh_author();
-    let report = f.qa();
-    assert_eq!(report.protected_changed_pixels, 0);
-    assert!(codes(&report).contains(&DefectCode::RegionUnresolved));
-    assert!(!publication_gate(&f.project, &f.root).unwrap().allowed);
+    mandatory_artwork::check_editable_mask();
+}
+
+#[test]
+fn mandatory_artwork_must_have_nonzero_native_source_alpha() {
+    mandatory_artwork::check_native_source_alpha();
 }
 
 #[test]

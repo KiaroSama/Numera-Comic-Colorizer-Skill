@@ -73,8 +73,15 @@ impl ToneWindow {
     }
 }
 
-pub(crate) fn visit_local_regions(
+pub(crate) fn visit_local_regions(masks: &MaskBuffers, visit: impl FnMut(ToneWindow, &[usize])) {
+    visit_local_regions_where(masks, |_| true, visit);
+}
+
+/// Exclude samples from both tonal evidence and component connectivity without
+/// changing the persisted masks or the unfiltered QA traversal.
+pub(crate) fn visit_local_regions_where(
     masks: &MaskBuffers,
+    eligible: impl Fn(usize) -> bool,
     mut visit: impl FnMut(ToneWindow, &[usize]),
 ) {
     let (width, height) = (masks.width as usize, masks.height as usize);
@@ -86,9 +93,9 @@ pub(crate) fn visit_local_regions(
             masks,
             &mut visited,
             &mut component,
-            w,
-            h,
+            (w, h),
             size / 2,
+            &eligible,
             &mut visit,
         );
         if w == width && h == height {
@@ -101,9 +108,9 @@ fn visit_windows(
     masks: &MaskBuffers,
     visited: &mut Vec<bool>,
     component: &mut Vec<usize>,
-    w: usize,
-    h: usize,
+    (w, h): (usize, usize),
     step: usize,
+    eligible: &impl Fn(usize) -> bool,
     visit: &mut impl FnMut(ToneWindow, &[usize]),
 ) {
     let (width, height) = (masks.width as usize, masks.height as usize);
@@ -120,7 +127,7 @@ fn visit_windows(
             let global = |i: usize| (y + i / w) * width + x + i % w;
             for start in 0..w * h {
                 let i = global(start);
-                if visited[start] || masks.a[i] == 0 {
+                if visited[start] || masks.a[i] == 0 || !eligible(i) {
                     continue;
                 }
                 let region = masks.r[i];
@@ -133,7 +140,7 @@ fn visit_windows(
                     for next in crate::field::neighbors(j, w, w * h).into_iter().flatten() {
                         if !visited[next] {
                             let k = global(next);
-                            if masks.a[k] != 0 && masks.r[k] == region {
+                            if masks.a[k] != 0 && masks.r[k] == region && eligible(k) {
                                 visited[next] = true;
                                 component.push(next);
                             }
@@ -147,5 +154,33 @@ fn visit_windows(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filtered_local_regions_do_not_connect_across_invisible_samples() {
+        let masks = MaskBuffers {
+            width: 5,
+            height: 1,
+            p: vec![0; 5],
+            e: vec![1; 5],
+            u: vec![0; 5],
+            a: vec![255; 5],
+            r: vec![1; 5],
+        };
+        let mut connected = Vec::new();
+        visit_local_regions(&masks, |_, pixels| connected.push(pixels.to_vec()));
+        assert_eq!(connected, [vec![0, 1, 2, 3, 4]]);
+        let mut visible = Vec::new();
+        visit_local_regions_where(
+            &masks,
+            |i| i != 2,
+            |_, pixels| visible.push(pixels.to_vec()),
+        );
+        assert_eq!(visible, [vec![0, 1], vec![3, 4]]);
     }
 }

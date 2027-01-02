@@ -1,6 +1,6 @@
 use super::*;
 
-fn artifact_hashes(f: &Flow) -> std::collections::BTreeMap<std::path::PathBuf, Sha256Digest> {
+pub(super) fn artifact_hashes(f: &Flow) -> std::collections::BTreeMap<std::path::PathBuf, Sha256Digest> {
     let mut hashes = std::collections::BTreeMap::new();
     let mut paths = [
         "project.json",
