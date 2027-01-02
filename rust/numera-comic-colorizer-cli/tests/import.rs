@@ -44,6 +44,20 @@ fn first_published_import_keeps_mixed_pages_editable_after_retry() {
     RgbImage::from_pixel(64, 64, Rgb([130, 124, 124]))
         .save(input.join("2.png"))
         .unwrap();
+    RgbImage::from_fn(64, 64, |x, y| {
+        if x < 32 {
+            Rgb([210, 40, 60])
+        } else {
+            let binary = if (x / 4 + y / 4).is_multiple_of(2) {
+                0
+            } else {
+                255
+            };
+            Rgb([binary; 3])
+        }
+    })
+    .save(input.join("3.png"))
+    .unwrap();
     let source = input.to_str().unwrap();
     let normal = ok(cwd, ["import", source, "--out", "Complete"]);
 
@@ -62,6 +76,8 @@ fn first_published_import_keeps_mixed_pages_editable_after_retry() {
         PageClassification::Monochrome
     );
     assert_eq!(first.pages[1].color_pixel_ratio, 0.0);
+    assert_eq!(first.pages[2].classification, PageClassification::Mixed);
+    assert_eq!(first.pages[2].color_pixel_ratio, 0.5);
     assert_eq!(normal["pages"], serde_json::to_value(&first.pages).unwrap());
     assert_eq!(normal["revision"], first.revision);
     let work = root.path();

@@ -16,12 +16,19 @@ pub fn classify_page_image(img: &DynamicImage) -> (PageClassification, Classific
     let mut colored = 0u64;
     let mut neutral_art = 0u64;
     let mut color_tiles = [false; 16];
+    let mut visible_tiles = [0u64; 16];
+    let mut binary_dark = [0u64; 16];
+    let mut binary_light = [0u64; 16];
+    let width = img.width() as usize;
+    let height = img.height() as usize;
     for (i, pixel) in img.to_rgba16().pixels().enumerate() {
         let [r, g, b, alpha] = pixel.0;
         if alpha == 0 {
             continue;
         }
         visible += 1;
+        let tile = ((i / width) * 4 / height) * 4 + (i % width) * 4 / width;
+        visible_tiles[tile] += 1;
         let high = r.max(g).max(b);
         let low = r.min(g).min(b);
         let spread = high - low;
@@ -31,12 +38,29 @@ pub fn classify_page_image(img: &DynamicImage) -> (PageClassification, Classific
         }
         if spread >= 2570 && u32::from(spread) * 12 >= u32::from(high) {
             colored += 1;
-            let w = img.width() as usize;
-            let x = (i % w) * 4 / w;
-            let y = (i / w) * 4 / img.height() as usize;
-            color_tiles[y * 4 + x] = true;
+            color_tiles[tile] = true;
         } else if high < 61_000 && high > 2_000 {
             neutral_art += 1;
+        } else if alpha == u16::MAX && spread < 257 {
+            if high <= 2_000 {
+                binary_dark[tile] += 1;
+            } else if high >= 61_000 {
+                binary_light[tile] += 1;
+            }
+        }
+    }
+    // A black/white artwork tile has no midtones to count. Require a
+    // substantial opaque population of both extremes and no detected
+    // chromatic artwork in that tile. Blank gutters or sparse ink alone
+    // are insufficient. These counts are disjoint from neutral_art above.
+    for tile in 0..16 {
+        let minimum = visible_tiles[tile].div_ceil(4);
+        if !color_tiles[tile]
+            && minimum != 0
+            && binary_dark[tile] >= minimum
+            && binary_light[tile] >= minimum
+        {
+            neutral_art += binary_dark[tile] + binary_light[tile];
         }
     }
     let ratio = if visible == 0 {
