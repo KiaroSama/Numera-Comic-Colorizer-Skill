@@ -138,7 +138,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
           gh api "repos/${GITHUB_REPOSITORY}/environments/numera-signing" \
             | jq -e '(.protection_rules | length) > 0 or .deployment_branch_policy != null' >/dev/null
-          rustup toolchain install 1.100.1 --profile minimal
+          rustup toolchain install 1.101.0 --profile minimal
           rustc --edition 2024 -D warnings -O .github/scripts/check-binary-logo.rs -o "$RUNNER_TEMP/check-binary-logo.exe"
           "$RUNNER_TEMP/check-binary-logo.exe" < bin/numera-comic-colorizer.exe
       - name: Sign and verify the Windows executable
@@ -202,7 +202,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rustup toolchain install 1.100.1 --profile minimal
+          rustup toolchain install 1.101.0 --profile minimal
           rustc --edition 2024 -D warnings -O .github/scripts/check-binary-logo.rs -o "$RUNNER_TEMP/check-binary-logo"
           for target in linux-x64 linux-arm64 windows-x64 windows-arm64; do
             if [[ "$target" == linux-* ]]; then
@@ -211,12 +211,12 @@ jobs:
               bin="release-input/colorizer-signed-${target}/numera-comic-colorizer.exe"
             fi
             "$RUNNER_TEMP/check-binary-logo" < "$bin"
-            cargo +1.100.1 run --locked -p xtask -- package \
+            cargo +1.101.0 run --locked -p xtask -- package \
               --target "$target" --version "$VERSION" --source-sha "$EXPECTED_SHA" \
               --binary "$bin" --out-dir dist
           done
           for flavor in plugin-portable plugin-antigravity; do
-            cargo +1.100.1 run --locked -p xtask -- package \
+            cargo +1.101.0 run --locked -p xtask -- package \
               --target "$flavor" --version "$VERSION" --source-sha "$EXPECTED_SHA" --out-dir dist
           done
       - name: Sign and verify archives and checksums

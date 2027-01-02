@@ -60,12 +60,12 @@ jobs:
           install -m 755 "$(find "$tools/actionlint" -type f -name actionlint)" "$tools/bin/actionlint"
           install -m 755 "$(find "$tools/zizmor" -type f -name zizmor)" "$tools/bin/zizmor"
           PATH="$tools/bin:$PATH" bash .github/scripts/check-workflows.sh --self-test
-      - name: Install Rust 1.100.1
+      - name: Install Rust 1.101.0
         shell: bash
         run: |
           set -euo pipefail
-          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
-          rustup default 1.100.1
+          rustup toolchain install 1.101.0 --profile minimal --component rustfmt --component clippy
+          rustup default 1.101.0
           rustc --version | grep -E '^rustc 1\.100\.1 '
       - name: Validate public Draft 2020-12 schemas and examples
         shell: bash
@@ -125,13 +125,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Rust 1.100.1
+      - name: Install Rust 1.101.0
         id: toolchain
         shell: bash
         run: |
           set -euo pipefail
-          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
-          rustup default 1.100.1
+          rustup toolchain install 1.101.0 --profile minimal --component rustfmt --component clippy
+          rustup default 1.101.0
       - name: Check formatting
         shell: bash
         run: cargo fmt --all --check
@@ -158,12 +158,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Rust 1.100.1
+      - name: Install Rust 1.101.0
         shell: bash
         run: |
           set -euo pipefail
-          rustup toolchain install 1.100.1 --profile minimal
-          rustup default 1.100.1
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
       - name: Run offline evaluation with the staged developer tool
         id: offline
         shell: bash
@@ -351,15 +351,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Rust 1.100.1
+      - name: Install Rust 1.101.0
         id: toolchain
         env:
           MATRIX_TARGET: ${{ matrix.target }}
         shell: bash
         run: |
           set -euo pipefail
-          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target "$MATRIX_TARGET"
-          rustup default 1.100.1
+          rustup toolchain install 1.101.0 --profile minimal --component rustfmt --component clippy --target "$MATRIX_TARGET"
+          rustup default 1.101.0
           rustc --version | grep -E '^rustc 1\.100\.1 '
       - name: Check formatting
         shell: bash

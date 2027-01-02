@@ -4,7 +4,7 @@ Numera Comic Colorizer Skill (`numera-comic-colorizer` / `numera-comic-colorizer
 
 - Repository: `https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill`
 - License: `GPL-3.0-or-later`
-- Toolchain: Rust `1.100.1`, edition `2024`, workspace resolver `3`
+- Toolchain: Rust `1.101.0`, edition `2024`, workspace resolver `3`
 - Release targets: Windows x64 (`x86_64-pc-windows-msvc`), Windows arm64 (`aarch64-pc-windows-msvc`), Linux x64 (`x86_64-unknown-linux-gnu`), and Linux arm64 (`aarch64-unknown-linux-gnu`). macOS and 32-bit targets are excluded.
 - Branding: `assets/Logo.png` is the official artwork. Windows MSVC builds embed a native executable icon, and other targets retain the embedded PNG bytes.
 - Upstream baseline: selective adaptation from `KiaroSama/Revayat-Comic-Skill` inspected through `e0da500fb0d4aba1c3a38e8ec2dc658ce8443941` (`v2.0.6`, compared against `8aa9809b156223e18c2b3dc858ce1b809fb766d2`).

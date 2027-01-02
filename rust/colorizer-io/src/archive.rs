@@ -198,7 +198,7 @@ pub(crate) fn extract_rar(
         .with_max_reader_workspace_bytes(MAX_PAGE_BYTES)
         .with_max_member_output_bytes(MAX_PAGE_BYTES)
         .with_max_total_output_bytes(MAX_TOTAL)
-        .with_rar50_dictionary_size_limit(MAX_PAGE_BYTES)
+        .with_max_rar50_dictionary_bytes(MAX_PAGE_BYTES)
         .with_threads(1);
     let bad = |e| {
         invalid(format!(

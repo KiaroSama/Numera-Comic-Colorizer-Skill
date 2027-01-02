@@ -16,7 +16,7 @@ members = [
 [workspace.package]
 version = "1.6.1"
 edition = "2024"
-rust-version = "1.100.1"
+rust-version = "1.101.0"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill"
 
@@ -34,9 +34,8 @@ percent-encoding = "2.3.2"
 pollster = "1.0"
 proptest = "1.12"
 pulldown-cmark = { version = "0.13.6", default-features = false }
-# 0.13.2 through 0.13.5 require unmaintained chrono on Windows (RUSTSEC-2026-0543).
-# Keep the last policy-compatible release until upstream removes that dependency.
-rars = { version = "=0.13.1", default-features = false }
+# 0.13.7 replaces unmaintained Windows chrono with time ^0.3.55.
+rars = { version = "0.13.7", default-features = false }
 same-file = "1.0.6"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip", "preserve_order"] }

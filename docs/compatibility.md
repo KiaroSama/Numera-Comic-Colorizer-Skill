@@ -11,7 +11,7 @@ The project releases Windows and Linux packages on x64 and arm64 only. There are
 | `linux-x64` | `x86_64-unknown-linux-gnu` | `numera-comic-colorizer` |
 | `linux-arm64` | `aarch64-unknown-linux-gnu` | `numera-comic-colorizer` |
 
-The source workspace pins Rust `1.100.1` and uses edition `2024` with Cargo resolver `3`. Rust is a source development requirement; the packaged CLI is a native executable.
+The source workspace pins Rust `1.101.0` and uses edition `2024` with Cargo resolver `3`. Rust is a source development requirement; the packaged CLI is a native executable.
 
 ## Compute backends
 

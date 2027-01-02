@@ -1,6 +1,6 @@
 # Implementation plan and task checklist
 
-Numera Comic Colorizer Skill (`KiaroSama/Numera-Comic-Colorizer-Skill`) uses Rust `1.100.1` and `GPL-3.0-or-later`. The four release targets are Windows x64 and arm64, and Linux x64 and arm64.
+Numera Comic Colorizer Skill (`KiaroSama/Numera-Comic-Colorizer-Skill`) uses Rust `1.101.0` and `GPL-3.0-or-later`. The four release targets are Windows x64 and arm64, and Linux x64 and arm64.
 
 - [x] T01: Set up the Rust workspace. Add `Cargo.toml`, `rust-toolchain.toml`, `deny.toml`, `LICENSE`, and `docs/upstream-provenance.md`. Give `colorizer-ir` atomic project writes, a journal, locks, and redacted logs with four levels. Add the CLI logging skeleton and unit tests.
 - [x] T02: Import PNG, JPEG, WebP, folders, CBZ, CBR, and PDF through `colorizer-io`. Keep original bytes, order pages naturally, retain EXIF, alpha, and 16-bit metadata, and bound allocations. Classify pages with `colorizer-vision` and cover import with integration tests.

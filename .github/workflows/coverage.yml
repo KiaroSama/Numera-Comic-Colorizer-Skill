@@ -28,7 +28,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --component llvm-tools-preview
+          rustup toolchain install 1.101.0 --profile minimal --component rustfmt --component clippy --component llvm-tools-preview
           archive="$RUNNER_TEMP/cargo-llvm-cov.tar.gz"
           curl --fail --silent --show-error --location --retry 3 --proto '=https' \
             'https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz' \
